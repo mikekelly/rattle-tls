@@ -61,7 +61,7 @@ git_override(
 
 # D2: the programme's shared crate (I0/I1: DnsName, role keys, CryptoLog, sign/verify_tls_cv) and
 # B's PKI (I2: validate_server), unpublished siblings by local_path_override, at the revisions
-# recorded in SOURCES.md for each build (rattle-http e8a359b's shared/, rattle-pki d582498).
+# recorded in SOURCES.md for each build (rattle-http fbe939b's shared/, rattle-pki d582498).
 bazel_dep(name = "rattle_http_shared")
 local_path_override(
     module_name = "rattle_http_shared",

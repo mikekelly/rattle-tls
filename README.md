@@ -247,7 +247,7 @@ X25519MLKEM768 (RFC 10024, rattle-x25519mlkem768), ML-DSA-65 CertificateVerify a
 issuers through the programme's shared crate (I1: `sign_tls_cv`/`verify_tls_cv` with each
 connection's own `CryptoLog`), the server chain validated by rattle-pki's `validate_server` (I2),
 ALPN `http/1.1`, SNI, no PSK, tickets, early data, HelloRetryRequest or KeyUpdate (the profile's
-deviations D-T1–D-T9, PROFILE.md revision 4).
+deviations D-T1–D-T9, PROFILE.md revision 5).
 
 | Crate | What it computes |
 |---|---|
@@ -261,56 +261,94 @@ What is proved about D2, and what is not. Every D2 crate passes Rattle's proof c
 declares no axioms; the driver `tlscli` links all of them, so its verdict covers the engines.
 Steps that reach a provider (rattle-mldsa through I1, the hybrid exchange, `validate_server`)
 are `#[partial]`: their contracts hold **if they return**, and termination is not claimed.
+**The I3 theorems themselves are open**: the programme's exit criterion asks for proved client
+and server contracts over event histories (PLAN-D2 §5.1, §5.6), and what is proved below are
+narrower state invariants and component equalities, stated as they are. The independent D2
+review at bce83b1 (Astra 6.3 high, `docs/REVIEWS.md` §11) found the earlier wording of this
+table overclaimed; the rows below follow its dispositions.
 
 | Claim | Status | Where |
 |---|---|---|
 | The handshake-message parsers and extension decoders compute the RFC 9846 §4 twin exactly (total; `decode_error` for malformed input), and so does the extension classifier (PLAN-D2 §4.1: duplicates and misplaced types 47, unsolicited 110) | **Proved** | `tls/msg/src/lib.rt`; twin `tls/msg/spec/specs/Msg.antt` |
-| Parses consume exactly and keep the received bytes; our serializers' output parses back to the message meant, for all inputs of the profile's lengths | **Proved** on the twin | `tls/msg/spec/lemmas/{Inverse,RoundTrip,Fuel}.antt` |
-| The message twin agrees with The Illustrated TLS 1.3 Connection and a pinned live OpenSSL 3.5.5 X25519MLKEM768/ML-DSA session, message by message (88 checks) | **Proved**, by `refl` | `tls/msg/spec/lemmas/Kats.antt` |
-| Record dispatch (plaintext records; the dummy CCS dropped only inside its window and before any deprotection; outer and inner types; application data only when connected and no handshake message is partial) computes the twin of RFC 9846 §5–§5.1, §6 and PLAN-D2 §4.8 | **Proved**; 30 record checks by `refl` | `tls/rec/src/lib.rt`; twin `tls/rec/spec/specs/Records.antt` |
-| Reassembly checks the permitted type and the 32,772-byte body limit when a header completes, before buffering; refusals change nothing; at most 32,775 bytes are held (a type invariant); emitted messages followed by the held bytes are the pushed fragments | **Proved** (the last on the twin); 31 checks by `refl` | `tls/rec/src/lib.rt` (`Reassembler`), `tls/rec/spec/lemmas/Stream.antt` |
-| The acceptance matrix — PLAN-D2 §4.2 rows 1–20, §4.3 rows 1–9, §4.4, §4.5's Certificate and CertificateVerify rows, `ValidationError` and hybrid outcomes to alerts, §4.6's permitted types — is computed exactly, rows in §4.0's stage order | **Proved**; 123 hand-written checks by `refl`, one or more per row with the precedence cases | `tls/accept/src/lib.rt`; twin `tls/accept/spec/specs/Accept.antt` |
-| The matrix twin says what the frozen PLAN-D2 §4 says (reviewed six times by Astra before it was frozen) | **Reviewed** | `docs/PLAN-D2.md` §4, `docs/REVIEWS.md` §4–§9 |
-| Every traffic secret, key, IV and finished key is rfc9846keys' Derive-Secret or Expand-Label over the actual transcript messages, at the four checkpoints; the transcript digest is SHA-384 of exactly the absorbed messages | **Proved** | `tls/hscrypto/src/lib.rt`; twin and checks `tls/hscrypto/spec/` |
-| CertificateVerify checking and signing carry I1's exact log equations with the connection's own `CryptoLog`: an `ok` entry at the returned index over `tls_cv` of the transcript through Certificate, under the validated leaf's key or the configured key; `decrypt_error` with an `ok = false` entry, `internal_error` with the log unchanged; the server flight is signed before anything is returned. That the primitive is ML-DSA is rattle-mldsa's (H-MLDSA-*), behind the shared crate's reviewed bridges (H-WRAP-*) | **Proved** (O1, O2 above the wrapper) | `tls/hscrypto/src/lib.rt` (`verify_server_cv`, `server_auth`) |
-| Finished: accepted exactly when the body is verify_data over the transcript before it (50 for a length other than 48, 51 otherwise); ours is under our finished key | **Proved** | `verify_finished_message`, `finished_message`, `server_auth` |
-| The engine's output queue, closure states, failure rule (an alert only when nothing generated is outstanding, the write side is open and two seals are left; otherwise none) and all-or-nothing `AppSend` (the last seal and a closure record reserved) equal the PLAN-D2 §5.5 twin, new state and actions | **Proved**; 25 checks by `refl` | `tls/engine/src/conn.rt`; twin `tls/engine/spec/specs/Conn.antt` |
-| Client I3 (1)(a)–(d) and (2): `HandshakeComplete(f)` is emitted only in `Connected`, where the state's invariants give: ServerHello and EncryptedExtensions in this connection's transcript passed §4.3–§4.4; `f.peer` is the `Ok` of this connection's `validate_server` on the received chain with the configured anchor and name (B's framing, its two entries in this connection's log); the entry at `f.cv_index` is an `ok` `Verify, TlsServerCv` under the peer's key over `tls_cv(TH_cert)`; the received server Finished is verify_data under the server finished key over the transcript through CertificateVerify; the client Finished sent is ours over the transcript through the server Finished; version, suite and group are taken from the received ServerHello (provenance) | **Proved**, as engine state invariants and the precondition of the only emitter — not as a step-level simulation of a twin of `step` | `tls/engine/src/lib.rt` (`ClientState`, `complete_client`), `tls/engine/specs/Lib.antt` |
-| No `AppData` before `HandshakeComplete`: the only emitter requires `Connected` and completion | **Proved** | `deliver` |
-| Server mirror: the CertificateVerify sent is this connection's `sign_tls_cv` entry over `TH_cert` with the configured key, whose public key is the leaf's SPKI key (a `ServerConfig` invariant); the ClientHello was accepted by §4.2 (SNI and session id taken from it); the client Finished is verified before `Connected` | **Proved** | `ServerState`, `ServerConfig`, `complete_server` |
-| Every read-key change requires the end-of-record flag | **Proved** that `set_read` requires it; how the flag is computed has no contract yet (planted bug 3b below is not refused) | `set_read` |
-| I3 (3): the delivered application stream is the admitted plaintexts, in order | **Tested only** (a pass-through from D1's `open`, `classify_inner` and `deliver`) | `tests/handshakes.py`, `tests/engine_events.py` |
-| I3 (4): `AppSend` is sealed under our application key, after our Finished | **Tested only** (acceptance requiring `Connected` is proved; the write key in that epoch is set by code) | the same |
-| No duplicate completion; no completion in a step that fails | **Tested only** | the same |
+| Parses consume exactly and keep the received bytes; our serializers' output parses back to the message meant, for the covered structures at the profile's lengths (a discarded ticket's parser returns unit) | **Proved** on the twin | `tls/msg/spec/lemmas/{Inverse,RoundTrip,Fuel}.antt` |
+| The message twin agrees with The Illustrated TLS 1.3 Connection and a pinned live OpenSSL 3.5.5 X25519MLKEM768/ML-DSA session, message by message (88 checks, synthetic and negative cases included) | **Proved**, by `refl` | `tls/msg/spec/lemmas/Kats.antt` |
+| Record dispatch (plaintext records; the dummy CCS dropped only inside its window and before any deprotection; outer and inner types; application data only when connected and no handshake message is partial) computes the twin of RFC 9846 §5–§5.1, §6 and PLAN-D2 §4.8; and the engine's record input (stage 1) equals the twin `open_record` built from those classifiers and D1's `open`, so a dropped CCS leaves the read state, sequence number included, unchanged | **Proved**; 30 record checks by `refl` | `tls/rec/src/lib.rt`, twin `tls/rec/spec/specs/Records.antt`; `open_record` in `tls/engine/src/lib.rt` |
+| Reassembly checks the permitted type and the 32,772-byte body limit when a header completes, before buffering; refusals change nothing; at most 32,775 bytes are held (a type invariant); emitted messages followed by the held bytes are the pushed fragments (for one permitted set) | **Proved** (the last on the twin); 31 checks by `refl` | `tls/rec/src/lib.rt` (`Reassembler`), `tls/rec/spec/lemmas/Stream.antt` |
+| The acceptance matrix — PLAN-D2 §4.2 rows 1–20 (stage-6 order 5, 6, 7, 9, 8, 10, …, as PROFILE.md and RFC 9846 §9.2 require), §4.3 rows 1–9, §4.4, §4.5's Certificate and CertificateVerify rows, `ValidationError` and hybrid outcomes to alerts, §4.6's permitted types — is computed exactly, rows in §4.0's stage order; the server's accepted name is the canonical `dns_name_from_wire` result | **Proved** against the acceptance twin; 125 hand-written checks by `refl`, one or more per row with the precedence cases | `tls/accept/src/lib.rt`; twin `tls/accept/spec/specs/Accept.antt` |
+| The matrix twin says what PLAN-D2 §4 says (six plan reviews before it was frozen; row 8's place corrected after the D2 review) | **Reviewed** | `docs/PLAN-D2.md` §4, `docs/REVIEWS.md` §4–§11 |
+| Every traffic secret, key, IV and finished key is rfc9846keys' Derive-Secret or Expand-Label over the transcript messages supplied, at the four checkpoints; the transcript digest is SHA-384 of exactly the absorbed messages | **Proved** for supplied inputs; that the checkpoints see the connection's actual messages is part of the open I3 (1) | `tls/hscrypto/src/lib.rt`; twin and checks `tls/hscrypto/spec/` |
+| CertificateVerify checking carries I1's exact log equations with the given `CryptoLog`: an `ok` entry at the returned index over `tls_cv` of the transcript through Certificate under the validated leaf's key; `decrypt_error` with an `ok = false` entry; `internal_error` with the log unchanged. Signing (`server_auth`): success is one `ok` entry at `cv_index` under the configured key, signed before anything is returned; every failure is `internal_error` (80), with the log unchanged if a serializer refused or the log was full, and with exactly one new `ok = false` entry for any other signing error. That the primitive is ML-DSA is rattle-mldsa's (H-MLDSA-*), behind the shared crate's reviewed bridges (H-WRAP-*) | **Proved** (O1, O2 above the wrapper) | `tls/hscrypto/src/lib.rt` (`verify_server_cv`, `server_auth`) |
+| Finished: accepted exactly when the body is verify_data over the transcript before it (50 for a length other than 48, 51 otherwise); ours is under our finished key | **Proved** for supplied keys, messages and transcripts | `verify_finished_message`, `finished_message`, `server_auth` |
+| The engine's output queue (49,920 bytes, PROFILE.md), closure states, failure rule (an alert only when nothing generated is outstanding, the write side is open and two seals are left; otherwise none) and all-or-nothing `AppSend` (the last seal and a 24-byte closure record reserved: on an empty queue 49,808 bytes are accepted, 49,809 refused) equal the PLAN-D2 §5.5 component twin, new state and actions | **Proved**; 27 checks by `refl`, the boundaries among them | `tls/engine/src/conn.rt`; twin `tls/engine/spec/specs/Conn.antt` |
+| The connection's log: each role state records the log's id and its length at construction (`log_id`, `log_start`); the log keeps that id through every provider call (`ident`), and a role past its first phase started from an empty log (`fresh`; a non-empty log fails at the first step with 80), so every entry, `cv_index` and B's two among them, was appended during this connection. That only this connection's calls append rests on the log being owned by move and the providers' append-only contracts | **Proved** as state invariants (not a history theorem) | `ClientState`, `ServerState` in `tls/engine/src/lib.rt` |
+| Client state invariants: ServerHello and EncryptedExtensions bodies in the held transcript passed §4.3–§4.4 (`ShOk`, `EeOk`); the peer is the `Ok` of `validate_server` on a Certificate-shaped part of it with the configured anchor and name, its two entries in the log (`ValOk`); the transcript through Certificate ends with an accepted Certificate (`CertEnd`); the entry at `cv_index` is an `ok` `Verify, TlsServerCv` under the peer's key over `tls_cv` of that prefix, and the CertificateVerify held parses with scheme 0x0905 to exactly the logged signature (`CvOk`, `CvEncodes`); in `Connected` the server Finished verified and our Finished is ours (`DoneOk`). `complete_client` requires them | **Proved** as state invariants and the emitter's precondition. Each states its own decomposition of the transcript; one ordered decomposition (CH ‖ SH ‖ EE ‖ Cert ‖ CV ‖ sFin ‖ cFin) tied to the received messages, the secrets' derivation from this connection's exchange and the outbound queue's correspondence are not proved | `tls/engine/src/lib.rt` (`ClientState`, `complete_client`), `tls/engine/specs/Lib.antt` |
+| Server state invariants: the CertificateVerify sent is this connection's `sign_tls_cv` entry over `TH_cert` with the configured key, whose public key is the leaf's (`SignOk`, a `ServerConfig` invariant); the ClientHello was accepted by §4.2; the client Finished verified before `Connected` (`ClientFinOk`) | **Proved** as state invariants; that the decomposition is the flight actually queued is not | `ServerState`, `ServerConfig`, `complete_server` |
+| I3 client (1)(a)–(d) and (2), and the server mirror, as stated in INTERFACES.md (over the actual messages and the provider calls of this connection) | **Open** (the rows above are the proved parts) | — |
+| I3 (4): in `Connected` a running client writes under the client application key and IV of its `AppSecrets`, and the server under its server application key from its flight on (`EngOk`); those secrets are H5's `ApSecrets` of the handshake secret over a prefix of the held transcript (`AppOk`); sealing advances only the sequence number | **Proved** as an engine invariant; which prefix (through the server Finished) and the handshake secret's derivation from the exchange are not stated, so full I3 (4) is **open** | `Engine`'s `epochs` invariant, `tls/engine/spec/lemmas/Keys.antt` |
+| No `AppData` before `HandshakeComplete`: the only emitter requires `Connected` and the completion flag | **Proved** for `deliver`; that completion was emitted earlier in the observable history has no history theorem (**open**) | `deliver` |
+| A failed or closed connection keeps no secrets: when a step leaves the connection not running, the role state holds no hybrid private state (zeroed), handshake or application secrets, peer or unused entropy, (RFC 9846 §6; the §5.5 twin's failure transition also drops both record epochs); the log, transcript and configuration stay as evidence. This is unreachability, not wiping | **Proved** (`ensures retired` on both `step`s) | `Client::step`, `Server::step`, `Engine::retire` |
+| Every read-key change requires the end-of-record flag, and a message handled with the flag set leaves no byte of its record after it and an empty reassembler | **Proved** as `set_read`'s and `message`'s preconditions; that the flag's `end` is exactly the message's end comes from the loop's arithmetic over `push_one`'s count, without a loop invariant | `set_read`, `message` |
+| I3 (3): the delivered application stream is the admitted plaintexts, in order | **Tested only** | `tests/handshakes.py`, `tests/engine_events.py` |
+| No duplicate completion; no completion in a step that fails | **Tested only** (every test checks each session's ordered actions) | the same |
 | The I3 theorems as induction over event histories against a twin of `step` (PLAN-D2 §5.1, §5.6) | **Open** | — |
-| The driver, linked with every D1 and D2 crate, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR | **Proved**: the driver's verdict | `cli/` |
-| The handshakes and refusals of `tests/handshakes.py`, `tests/matrix.py` and `tests/engine_events.py` | **Tested only** | below |
+| The driver, linked with every D1 and D2 crate, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR; it reaches every public D2 parser (`hs-header`, `parse-extensions`, `parse-finished`, `hybrid-alert`, `reassemble`) | **Proved**: the driver's verdict | `cli/` |
+| The handshakes, refusals and event sequences of `tests/handshakes.py`, `tests/matrix.py` and `tests/engine_events.py` | **Tested only** | below |
 
 The tests (each `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; `tests/requirements.txt` pins
-`cryptography`; the OpenSSL peers are OpenSSL 3.5.5 on 127.0.0.1 with ephemeral ports):
+`cryptography`; the OpenSSL peers are OpenSSL 3.5.5 on 127.0.0.1 with ephemeral ports). The
+helper `tests/peers.py` is transport only: it writes only what the transport takes of each
+exposure and reports exactly that with `write-completed`, keeps unconsumed input across calls,
+and keeps every step's actions in order; `check_history` rejects a second completion, `AppData`
+before completion, anything after `Fail` but its alert's write and `Close`, anything after
+`Close`, and an exposure that drops outstanding bytes.
 
-- `tests/handshakes.py`: the three working pairings — Rattle client ↔ Rattle server, Rattle client
-  → `openssl s_server`, `openssl s_client` → Rattle server — with rattle-pki's chain (ML-DSA-87
-  root and intermediate, ML-DSA-65 leaf for `example.test`, made through I1), the server flight
-  fragmented, application bytes both ways and `close_notify` closure; each side's negotiated
-  facts are checked (0x0304, 0x1302, 0x11EC, 0x0905, 0x0906, `http/1.1`, `example.test`), and
-  OpenSSL's own report (`Verification: OK`, `X25519MLKEM768`, `mldsa65`). The must-fail rows,
-  each with the deciding endpoint, the alert, what the peer saw, and no completion or data after:
-  a classical-only group (40), a 0x1303-only suite (40), no 0x0906 through the
-  `signature_algorithms` fallback (40), a wrong SNI (112), KeyUpdate from `s_client` (10) and from
-  `s_server` (10), a wrong anchor with another subject (48) and with the same subject but another
-  key (42), and a wrong certificate identity (42). 12 of 12.
+- `tests/handshakes.py`: the three positive pairings — Rattle client ↔ Rattle server over
+  loopback TCP, Rattle client → `openssl s_server`, `openssl s_client` → Rattle server — with
+  rattle-pki's chain (ML-DSA-87 root and intermediate, ML-DSA-65 leaf for `example.test`, made
+  through I1), application bytes both ways and `close_notify` both ways. Each checks the
+  negotiated facts (0x0304, 0x1302, 0x11EC, 0x0905, 0x0906, `http/1.1`, `example.test`), and from
+  the wire: the ClientHello's record version 0x0301 and session id, the ServerHello's echo, the
+  server's dummy CCS (none for our empty session id; exactly one, right after the ServerHello,
+  for `s_client`'s), and the protected flight's records (more than 2^14 bytes over several
+  records, each ≤ 2^14 + 17). From OpenSSL: `Verification: OK`, the group, the suite, `Peer
+  signature type: mldsa65`, ALPN, and two certificates (`-showcerts`). The must-fail rows each
+  check the deciding endpoint's ordered actions (`Fail(a)`, the alert written, `Close`, no
+  completion unless the row needs one first, no data) and the alert record on the wire
+  (plaintext `15 03 03 00 02 02 a` before keys; a 24-byte protected record after), and what
+  the peer observed: OpenSSL's `SSL alert number a`, with `-msg` showing the KeyUpdate sent; or
+  the Rattle peer failing on the received alert without sending one. The rows: a classical-only
+  group (40), a 0x1303-only suite (40), no 0x0906 through the `signature_algorithms` fallback
+  (40), a wrong SNI (112), KeyUpdate from `s_client` (10) and from `s_server` (10), a wrong
+  anchor with another subject (48) and with the same subject but another key (42), and a wrong
+  certificate identity (42). 12 of 12.
 - `tests/matrix.py`: PLAN-D2 §4.2's ClientHello rows on the executable — our own ClientHello
-  edited row by row, with the alert written by hand from the frozen matrix and the plaintext
-  alert record checked byte for byte; and a CCS before the ClientHello. 27 of 27.
-- `tests/engine_events.py`: random segmentation of both directions gives identical facts and
-  application streams; injected dummy CCS records are dropped, a CCS of value 02 is refused;
-  an `AppSend` larger than the queue is refused whole; EOF in the middle of the server flight
-  fails without an alert, and later input is ignored. 9 of 9 (3 seeds).
+  edited row by row, with the alert written by hand from the frozen matrix and the server's
+  plaintext alert record checked byte for byte — including the discriminating row-17 case
+  (explicit cert list without 0x0906, ordinary list with it), row 9 before row 8 and row 8 after
+  it, a ClientHello over two records, a CCS before the ClientHello, and §4.6's rule at both
+  plaintext key changes (a complete and a partial message after the ClientHello, and after the
+  ServerHello, in the same record: 10). 35 of 35.
+- `tests/engine_events.py`, both engines from fixed test entropy so that runs compare byte for
+  byte: 8 random segmentations, every record header cut at 1–4 bytes and every plaintext
+  handshake header at 1–3, partial writes and zero progress, all giving identical bytes, facts,
+  streams and closure; dummy CCS records before the ServerHello, between its two fragments,
+  between protected records and before the client Finished dropped (the later records still
+  open); a CCS of value 02 and a CCS after the peer's Finished on either side refused (10);
+  the 49,920-byte queue's AppSend boundary; failure with pending output (no alert) and without
+  (the protected alert); closure before completion (the client before any key, whose plaintext
+  `close_notify` the server refuses (10) with no alert while its flight is outstanding; the
+  client after the ServerHello, which the server abandons in order; the server before the
+  ClientHello); EOF mid-flight (no alert, no completion, later input not consumed). 30 of 30.
+- `tests/protocol.py` drives the new parser commands with answers written by hand.
+
+Not covered by tests (twin-level KATs and proofs only, or open): extra bytes after the server
+Finished or the client Finished (protected records the scripts cannot make), a full
+`CryptoLog`, provider failures, receive exhaustion and the last-seal reservation in a live run.
 
 Planted bugs in D2, each alone in a disposable copy and then reverted; "proofs" means the
-crate's build refused it (the goal is in the workers' reports and `rattle/logs/tls-d2/`), and
-"tests" means the D2 suites on an unproved build of the driver:
+crate's build refused it (the goal is in the workers' reports and `rattle/logs/tls-d2/`),
+"tests" means a D2 suite failing on a build of the planted driver, and *neither* means
+neither refused it:
 
 | Bug | Proofs | Tests |
 |---|---|---|
@@ -321,15 +359,26 @@ crate's build refused it (the goal is in the workers' reports and `rattle/logs/t
 | A classical group accepted by the server | refused | `matrix.py` (row 12) |
 | 0x1303 accepted by the client | refused (`sh_negotiate`) | none (OpenSSL cannot be made to choose a suite not offered) |
 | `signature_algorithms_cert` fallback inverted | refused | — |
+| early_data (row 8) back before row 9: in the code; in the twin | refused (`server_negotiate`); the twin by `kat-ch-row9-before-row8` | `matrix.py` (row 9 before row 8) |
+| The SNI fact kept in its wire spelling: in the code; in the twin | refused (`lowered_or_empty`); the twin by `kat-ch-row20-case` | — |
 | CertificateVerify verified over the transcript through CertificateVerify instead of Certificate | refused (`verify_server_cv`) | — |
 | CertificateVerify verdict replaced by `true` | refused | none (no available peer signs wrongly) |
+| CertificateVerify verified under another key (a fixed fixture key instead of the validated leaf's) | refused (`verify_server_cv`: the appended entry must be under the peer's key) | — |
+| The CertificateVerify decision taken from another operation's log entry (`cv_index − 1`, B's validation entry) | refused (`client_message`: `CvOk`'s entry at `cv_index`) | — |
+| A pre-existing log entry used: the `log_start` guard bypassed in `new` and at the first message | refused (the `fresh` invariant has nothing to establish `log_start ≡ 0`) | — |
+| The log replaced by a fresh `CryptoLog` after validation, before the CertificateVerify | refused (`ident: log.id ≡ log_id`, and `ValOk`'s log prefix) | — |
+| A dropped dummy CCS changing the read state: in the code (the read `Protection` closed; D1 has no call that only advances the sequence number); in the twin (the sequence number advanced) | refused (`open_record` equals its twin) | `engine_events.py`'s CCS placements would fail if a later record did not open |
+| `HandshakeFacts.group` from a constant (0x11EC) instead of the ServerHello: in the server; in the client | ***neither***: the server's facts group has no invariant, and the client's is provably the received group's under the singleton profile (row 8 accepts only 0x11EC); a control plant with 0x001D was refused | ***neither*** (`handshakes.py` 12/12, `matrix.py` 35/35 on both planted drivers) |
 | Finished verification skipped; Finished compared over 47 bytes | refused (`verify_finished_message`) | the skip: none against honest peers; with a fixture server whose Finished uses the client's key, the intact client refuses it (51) and the planted client accepts it |
 | The server signing over the transcript through EncryptedExtensions only; its Finished under the client's key (tls_hscrypto); and one in its twin | refused | the second: `handshakes.py` (both Rattle↔Rattle and `s_client` refuse) |
+| The server's signing capacity check off by one (refusing at 255 entries without signing) | refused by the exact failure contract (`server_auth`); the earlier contract accepted it (review finding 11) | — |
 | The client entering `Connected` before the server Finished verifies; the `AppData` gate removed | refused (`client_message`, `deliver`'s `requires`) | — |
+| The client writing application data under the server's application key | refused (`client_message`, I3 (4)'s epoch clause) | — |
+| The `log_start` guard removed | refused (the `fresh` invariant) | — |
+| The client's secrets kept when it stops running (`retire` skipped) | refused (`retire`'s `Scrubbed` ensures) | — |
 | The end-of-record check at a read-key change removed | refused (`set_read`'s `requires`) | — |
-| The end-of-record flag computed as `true` | **not refused**: its computation has no contract | none (no peer sends a message after a key change in the same record) |
-| A protected dummy CCS passed to `open` | **not refused**: the record-input path has no contract tying it to tls_rec's twin | `handshakes.py`: both OpenSSL pairings and both KeyUpdate rows fail (OpenSSL sends a dummy CCS in the protected epoch, which the planted engine opens: `bad_record_mac`) |
-| `HandshakeFacts.group` from the configuration | not a bug: provably equal to the received group under the profile (H3's row 8); a control plant with 0x001D was refused | — |
+| The end-of-record flag computed as `true` | refused (`message`'s `requires`; it was not refused before the review) | — |
+| A protected dummy CCS passed to `open` | refused (`open_record` equals its twin; it was not refused before the review) | `handshakes.py`: both OpenSSL pairings and both KeyUpdate rows fail (OpenSSL sends a dummy CCS in the protected epoch, which the planted engine opens: `bad_record_mac`) |
 
 ## Layout
 
@@ -345,7 +394,7 @@ crate's build refused it (the goal is in the workers' reports and `rattle/logs/t
 | `testdata/` | NIST's CAVP vectors, Wycheproof's, and the Illustrated TLS 1.3 session, pinned ([SOURCES.md](SOURCES.md)) |
 | `third_party/` | The pinned RFCs, the Verilith files the twins' decomposition follows, licences |
 | `tools/` | The CAVP reader and the KAT generators (`rfc9846keys_*`, `fips197_model.py`) |
-| `docs/` | [PLAN.md](docs/PLAN.md) (the workstream plan and D1's design), [PLAN-D2.md](docs/PLAN-D2.md) (D2's plan, not yet executed), [REVIEWS.md](docs/REVIEWS.md) (the reviews and their disposition), [SPEC-REVIEW.md](docs/SPEC-REVIEW.md) (the twins against the standards, and the source-level shape), [PORTING.md](docs/PORTING.md) (what came from donors) |
+| `docs/` | [PLAN.md](docs/PLAN.md) (the workstream plan and D1's design), [PLAN-D2.md](docs/PLAN-D2.md) (D2's plan and frozen acceptance matrix), [DESIGN-D2.md](docs/DESIGN-D2.md) (how D2 was built), [REVIEWS.md](docs/REVIEWS.md) (the reviews and their disposition), [SPEC-REVIEW.md](docs/SPEC-REVIEW.md) (the twins against the standards, and the source-level shape), [PORTING.md](docs/PORTING.md) (what came from donors) |
 
 ## Building and testing
 
@@ -368,13 +417,18 @@ python3 -I tests/records.py bazel-bin/cli/tlscli
 python3 -I tests/differential.py bazel-bin/cli/tlscli 2000 1   # count, seed
 python3 -I tests/openssl_session.py bazel-bin/cli/tlscli      # needs the openssl command, 3.5 or later
 python3 -I tests/protocol.py bazel-bin/cli/tlscli
+python3 -I tests/handshakes.py bazel-bin/cli/tlscli          # D2; needs openssl 3.5 or later
+python3 -I tests/matrix.py bazel-bin/cli/tlscli
+python3 -I tests/engine_events.py bazel-bin/cli/tlscli
 ```
 
 From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a shared machine
-(under `nice`), most of it checking Rattle's standard library; the driver's executable had
-SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1` (after the review's
-changes to the driver; the first verdict build's was `73e1061c…6e0b`). The tests need
-Python 3 with `cryptography` (46.0.5 here, over OpenSSL 3.5.5). Settings for one machine, such
+(under `nice`) at D1, most of it checking Rattle's standard library. D1's verdict driver had
+SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1`; the D2 driver,
+which links every D1 and D2 crate, has SHA-256
+`e7956b0597d195a909a0350a91e072ab11e40ddb41fc2a23bf3067ec3a185182`, built against rattle-http's shared crate
+at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`). The tests
+need Python 3 with `cryptography` (46.0.5 here, over OpenSSL 3.5.5). Settings for one machine, such
 as `--jobs`, go in an untracked `user.bazelrc`.
 
 ## What to trust

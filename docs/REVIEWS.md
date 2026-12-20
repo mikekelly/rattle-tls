@@ -207,3 +207,32 @@ gates of PLAN-D2 §3.
   followed by `tls_hscrypto` and `tls_engine`.
 - D2's I3 TLS spellings as built are recorded for F as a D-note in WORKSTREAMS.md (no frozen
   change).
+
+## 11. Independent D2 conformance review, 20 December 2026
+
+Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on commit bce83b1 (question,
+events and verdict in `rattle/logs/astra-tls-d2-review/`). The reviewer found most of the frozen
+matrix faithfully implemented, the provider calls and the server key binding substantially
+correct, and no prohibited proof escape; it reproduced two defects on the driver (the queue
+bound, and partial-write behaviour the old helper could not show).
+
+**Verdict: revise.** Fixes landed in 57d9877 (code, driver, tests) and the documentation
+commit after it.
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | The required I3 theorems (refinement of `step`, histories) are outstanding | must-fix | **Open.** Not provable by the 00:30 time box; the README states the I3 theorems as open and a programme decision on D2's exit criterion (proved I3 contracts) is requested in the D2 report |
+| 2 | The client and server invariants are weaker than claimed (no single ordered decomposition, CV encoding, provider provenance, queue correspondence) | must-fix | **Partly fixed, rest open.** `CertEnd` and `CvEncodes` added to `CvOk`/`DoneOk`; I3 (4)'s epoch invariant (`EngOk`, `AppOk`) proved. The README classifies full I3 (1)(a)–(d), (2), (4) and the server mirror as open, with the narrower invariants as proved subclaims, and names what is missing |
+| 3 | Pending-output limit 131,072 instead of PROFILE's 49,920 | must-fix | **Fixed** in code and twin; boundary KATs (49,808 accepted, 49,809 refused on an empty queue); `engine_events.py` checks the boundary on the driver |
+| 4 | Log identity and provenance missing | must-fix | **Fixed as invariants**: `log_id`, `log_start`, `ident`, `fresh` and a runtime guard (a non-empty log fails with 80). "Only this connection's calls append" rests on ownership by move, not a history theorem (stated) |
+| 5 | Failure retains secret state | must-fix | **Fixed**: `Engine::retire` and `ensures retired` (`Scrubbed`) on both `step`s — unreachability, not wiping |
+| 6 | Early-data precedence conflicts with PROFILE and §9.2 | must-fix | **Fixed**: row 8 after row 9 in twin and code; KATs and `matrix.py` rows for both orders; PLAN-D2 §4.2 corrected |
+| 7 | Negative tests do not establish the observations | must-fix | **Fixed**: every must-fail row asserts the ordered history, the alert record written, the peer's observation (`SSL alert number`, `-msg` KeyUpdate, the Rattle peer's received alert) and prior completion where required |
+| 8 | The transport helper acknowledges writes it did not make and loses held input and duplicates | must-fix | **Fixed**: `tests/peers.py` rewritten (exposure model, real socket counts, held input in the session, ordered steps, `check_history`) |
+| 9 | Interop and matrix coverage incomplete | must-fix | **Fixed for what the scripts can reach**: Rattle↔Rattle over loopback TCP; session-id echo, CCS, flight records, `-showcerts`, signature type, `close_notify`; deterministic segmentation and header splits; partial and zero-progress writes; CCS placements; closure before completion; the discriminating row 17; §4.6 at both plaintext key changes. Protected-epoch boundaries remain KAT- and proof-level (stated) |
+| 10 | Mandatory plants missing or misclassified | must-fix | **See the README's plant table**: different key, another operation's / pre-existing / replaced log, the CCS sequence plant and the group plant run on the fixed revision and recorded as proof / test / *neither* |
+| 11 | `server_auth`'s failure contract loses I1's distinction | should-fix | **Fixed**: exact `full` and `failed` clauses; a capacity off-by-one plant is now refused (the old contract accepted it) |
+| 12 | Facts provenance (SNI spelling, hard-coded schemes) and `ClientEntropy: Copy` | should-fix | **Fixed**: canonical SNI; facts read back from the messages sent or accepted (by construction, not proved); `ClientEntropy` consumed by move |
+| 13 | Whole-record consumption vs terminal discard | should-fix | **Fixed**: only processed records are consumed; after `Fail`, `Close` or `AppEof` later input is not consumed and the driver drops it; a transport EOF after our queued `close_notify` before completion drains it |
+| 14 | Driver reachability; stale README references | should-fix | **Fixed**: `hs-header`, `parse-extensions`, `parse-finished`, `hybrid-alert`, `reassemble` in the driver, with hand-written cases in `protocol.py`; README references updated |
+| 15–17 | Matrix faithful; providers and key binding correct; no proof escape | note | — |

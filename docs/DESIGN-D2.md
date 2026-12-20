@@ -50,3 +50,22 @@ configuration.
 10. **Fixtures**: B's chain2 (`testdata/pki`), its leaf key rebuilt from the public seed by the
     shared crate for Rattle and by `openssl genpkey -pkeyopt hexseed:` for OpenSSL. Tests fix
     `now` at 2026-12-20T13:00:00Z (OpenSSL with `-attime`).
+11. **After the D2 review** (bce83b1, `docs/REVIEWS.md` §11):
+    - **Consumption** (H4, finding 13): `NetInput` counts only the whole records it processed,
+      including the one that failed or closed the read side; after `Fail`, `Close` or `AppEof`
+      later input returns 0 and the driver drops the unconsumed suffix itself.
+    - **Fresh logs** (H4, finding 4): a role records its log's id and length at construction;
+      a non-empty log fails the first step with 80 (no ClientHello is queued).
+    - **Retirement** (H4, finding 5): when a step leaves the connection not running, the role's
+      private exchange state, handshake and application secrets, peer and unused entropy are
+      dropped (`Engine::retire`); the log, transcript and configuration stay as evidence.
+    - **Entropy by move** (H4, finding 12): `ClientEntropy` is `Drop` only, not `Clone`/`Copy`.
+    - **Facts** (H4/H3, finding 12): the client's certificate scheme is the validated leaf's
+      outer algorithm; the server's version, suite and group are read back from the
+      ServerHello sent, its CertificateVerify scheme from the CertificateVerify sent; the SNI
+      fact is the canonical `dns_name_from_wire` name.
+    - **The queue** is PROFILE.md's 49,920 bytes (finding 3).
+    - **The test helper** (`tests/peers.py`, findings 7–9) models the exposure exactly: it
+      writes only what the transport accepts, reports exactly that, keeps unconsumed input in
+      the session, and keeps every action in order. Tests that compare runs use fixed test
+      entropy (`peers.fixed_entropy`), never used by the interop rows.
