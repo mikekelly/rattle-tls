@@ -30,7 +30,7 @@ from Rattle.tls_rec_spec.specs.Records use
 from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
-from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, Connected, Phase
+from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
 from Rattle.tls_engine.types use C, Machine, S
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
@@ -38,11 +38,14 @@ from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 use Rattle.x25519mlkem768.specs as hy
 from RattleGenerated.Prelude use ◌⊎◌
-from RattleGenerated.Prelude use Bool, cond, length, ltb, eqb
+from RattleGenerated.Prelude use Bool, cond, length, ltb, eqb, not, ◌&&◌, ◌+◌, true
 from native.List use get_or
 from Rattle.tls_msg_spec.specs.Msg use alpn
 from RattleGenerated.Prelude use Option, None
-from RattleGenerated.Prelude use Ok, []
+from RattleGenerated.Prelude use Ok, [], ⊤, ◌∷◌
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
+from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient
+from Rattle.rattle_http_shared.specs.Sig use log
 
 -- The transcript T ends with a Certificate message cm whose body §4.5 accepted (the prefix
 -- through the actual Certificate, finding 2 of the D2 review).
@@ -333,3 +336,135 @@ ServerHsOk th name hs =
         × (r : List ℕ) × (sid : List ℕ) × (body : List ℕ)
         × (server_hello_out r sid ss ≡ Some body) × (handshake_message 2 body ≡ Some shm)
     ]
+
+-- ── I3 client completions over a run (coordinator ruling CR-6) ────────────────────────────
+
+-- The facts of a client completion f against a client's configuration (anchor, expected name),
+-- its log and its transcript (INTERFACES.md I3 client (1)(a)–(d) and (2); PLAN-D2 §5.1):
+-- (1)(a) an accepted ServerHello carrying f's version, suite and group, and an accepted
+-- EncryptedExtensions, in the transcript; (1)(b) f's peer p is the `Ok` of validate_server on
+-- the chain of an accepted Certificate of the transcript, under the configured anchor and name,
+-- framed in this log; the handshake secrets h are this connection's (the hybrid exchange over
+-- ClientHello … ServerHello); and over a prefix th0 of the transcript and a prefix l0 of the
+-- log, DoneOk: (1)(c) entry f.cv_index is the ok verification under p's key over the
+-- transcript through the accepted Certificate, with the signature that the CertificateVerify
+-- carries, (1)(d) the received Finished is verify_data_h(fk_s, TH_cv), (2) the Finished sent
+-- is the one under fk_c over TH_sfin. Every part is stable as the log and transcript grow.
+abbrev pub PeerFacts : List ℕ × List ℕ × List ℕ → List ℕ → Log → List ℕ → ℕ → Option Peer → Type 0
+PeerFacts anchor expected lg th i peer =
+    (t : ℕ) × ValOk anchor expected t th lg.entries peer
+    × (key : List ℕ) × (elim peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ key ])
+    × (h : HandshakeSecrets) × (priv : List ℕ) × ClientHsOk th priv (Some h)
+    × (rest : List ℕ) × (th0 : List ℕ) × (th ≡ th0 ++ rest)
+    × (l0 : List Entry) × (more : List Entry) × (lg.entries ≡ l0 ++ more)
+    × DoneOk (log lg.id l0) th0 key i h.server_finished h.client_finished
+
+abbrev pub CFacts : List ℕ × List ℕ × List ℕ → List ℕ → Log → List ℕ → Facts → Type 0
+CFacts anchor expected lg th f =
+    (f.role ≡ RoleClient) × ShOk th f.version f.suite f.group × EeOk th
+    × PeerFacts anchor expected lg th f.cv_index f.peer
+
+-- What a role machine's completion facts are checked against: the client's own state.
+abbrev pub Pm : Machine → Facts → Type 0
+Pm (C c) f = CFacts c.cfg.anchor c.cfg.expected c.log c.th f
+Pm (S s) f = ⊤
+
+-- m' extends m: the same role and configuration, the same log id, the log and the transcript
+-- only appended to.
+abbrev pub Extends : Machine → Machine → Type 0
+Extends (C c) (C c') =
+    (c'.cfg ≡ c.cfg) × (c'.log.id ≡ c.log.id) × (xs : List Entry) × (c'.log.entries ≡ c.log.entries ++ xs)
+    × (ys : List ℕ) × (c'.th ≡ c.th ++ ys)
+Extends (C c) (S s) = ⊥
+Extends (S s) (C c) = ⊥
+Extends (S s) (S s') = ⊤
+
+-- Every completion in a list of actions satisfies P.
+abbrev pub done_ok : (Facts → Type 0) → Action → Type 0
+done_ok P NeedInput = ⊤
+done_ok P (NetWrite _) = ⊤
+done_ok P (HandshakeComplete f) = P f
+done_ok P (AppData _) = ⊤
+done_ok P (AppEof _) = ⊤
+done_ok P Close = ⊤
+done_ok P (Fail _) = ⊤
+
+abbrev pub AllDone : (Facts → Type 0) → List Action → Type 0
+AllDone P [] = ⊤
+AllDone P (a ∷ rest) = done_ok P a × AllDone P rest
+
+-- A finite run of engine steps after a state m0: each step's actions and resulting role state,
+-- related as every `Client::step` guarantees (its `history` and `extends` ensures): the state
+-- extends the previous one, and the step's completions satisfy Pm of the state it ends in.
+abbrev pub StepsOk : Machine → List (List Action × Machine) → Type 0
+StepsOk m0 [] = ⊤
+StepsOk m0 (st ∷ rest) = Extends m0 st.1 × AllDone (Pm st.1) st.0 × StepsOk st.1 rest
+
+-- The state a run ends in.
+abbrev pub final : Machine → List (List Action × Machine) → Machine
+final m0 [] = m0
+final m0 (st ∷ rest) = final st.1 rest
+
+-- Every action the run emitted, in order.
+abbrev pub emitted : List (List Action × Machine) → List Action
+emitted [] = []
+emitted (st ∷ rest) = st.0 ++ emitted rest
+
+-- How many completions, and how many AppData, a list of actions holds.
+abbrev pub hcs : List Action → ℕ
+hcs [] = 0
+hcs (NeedInput ∷ r) = hcs r
+hcs (NetWrite _ ∷ r) = hcs r
+hcs (HandshakeComplete _ ∷ r) = 1 + hcs r
+hcs (AppData _ ∷ r) = hcs r
+hcs (AppEof _ ∷ r) = hcs r
+hcs (Close ∷ r) = hcs r
+hcs (Fail _ ∷ r) = hcs r
+
+abbrev pub apps : List Action → ℕ
+apps [] = 0
+apps (NeedInput ∷ r) = apps r
+apps (NetWrite _ ∷ r) = apps r
+apps (HandshakeComplete _ ∷ r) = apps r
+apps (AppData _ ∷ r) = 1 + apps r
+apps (AppEof _ ∷ r) = apps r
+apps (Close ∷ r) = apps r
+apps (Fail _ ∷ r) = apps r
+
+-- One engine operation's effect on completion (PLAN-D2 §5.1): `complete` (HandshakeComplete
+-- has been emitted) never reverts, and the operation emits exactly one completion iff it sets
+-- `complete`, else none.
+abbrev pub Once : Bool → Bool → List Action → List Action → Type 0
+Once was now old new =
+    (was ≡ true → now ≡ true) × (hcs new ≡ hcs old + cond (not was && now) 1 0)
+
+-- `complete` is set only in Connected (it persists through retirement, whose phase permits
+-- nothing): so a completion is emitted only by a machine that had not completed.
+abbrev pub Completes : Machine → Bool → Type 0
+Completes (C c) b = b ≡ true → (c.phase ≡ Connected) ⊎ (c.phase ≡ AwaitClientHello)
+Completes (S s) b = b ≡ true → (s.phase ≡ Connected) ⊎ (s.phase ≡ AwaitServerHello)
+
+-- A finite run seen through `complete`: each step's actions and the `complete` it ends with,
+-- related as every `Client::step` guarantees (its `once` ensures).
+abbrev pub OnceRun : Bool → List (List Action × Bool) → Type 0
+OnceRun c0 [] = ⊤
+OnceRun c0 (st ∷ rest) = Once c0 st.1 [] st.0 × OnceRun st.1 rest
+
+abbrev pub lastc : Bool → List (List Action × Bool) → Bool
+lastc c0 [] = c0
+lastc c0 (st ∷ rest) = lastc st.1 rest
+
+abbrev pub emittedc : List (List Action × Bool) → List Action
+emittedc [] = []
+emittedc (st ∷ rest) = st.0 ++ emittedc rest
+
+-- AppData only once `complete` was already set (within an operation that does not itself set
+-- it): no application data before HandshakeComplete.
+abbrev pub AppOrd : Bool → List Action → List Action → Type 0
+AppOrd was old new = (apps new ≡ apps old) ⊎ (was ≡ true)
+
+-- A run's steps through `complete`, each ordered as every `Client::step` guarantees (its
+-- `order` ensures): AppData only in a step that began with `complete` set.
+abbrev pub AppRun : Bool → List (List Action × Bool) → Type 0
+AppRun c0 [] = ⊤
+AppRun c0 (st ∷ rest) = AppOrd c0 [] st.0 × AppRun st.1 rest

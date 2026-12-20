@@ -16,25 +16,33 @@ from Rattle.tls_engine.crate.needs use
     server_message-invariant_of-s-in-AwaitClientFinished-goal, server_message-invariant_of-s-in-AwaitClientHello-goal,
     client_message-invariant_of-c-in-AwaitServerHello-goal, client_message-invariant_of-c-in-AwaitEncryptedExtensions-goal,
     client_message-invariant_of-c-in-AwaitCertificate-goal, client_message-invariant_of-c-in-Err-2-goal,
-    client_message-complete_client-requires-goal, impl-Engine-send-invariant_of-self-goal
+    client_message-complete_client-requires-goal, client_message-returns-in-AwaitServerHello-clause-ext-goal, client_message-returns-in-AwaitServerHello-clause-hist-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-ext-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-hist-goal, client_message-returns-in-Err-10-clause-ext-goal, client_message-returns-in-Err-10-clause-hist-goal, client_message-returns-in-AwaitCertificate-clause-ext-goal, client_message-returns-in-AwaitCertificate-clause-hist-goal, client_message-returns-in-Err-13-clause-ext-goal, client_message-returns-in-Err-13-clause-hist-goal, client_message-returns-in-AwaitCertificateVerify-clause-ext-goal, client_message-returns-in-AwaitCertificateVerify-clause-hist-goal, client_message-returns-then-not-accept-clause-ext-goal, client_message-returns-then-not-accept-clause-hist-goal, client_message-returns-in-AwaitFinished-clause-ext-goal, client_message-returns-in-AwaitFinished-clause-hist-goal, impl-Engine-completed-returns-clause-hist-goal, impl-Engine-send-returns-clause-hist-goal, impl-Engine-close-returns-clause-hist-goal, impl-Engine-finish-returns-clause-hist-goal, impl-Engine-fail-returns-clause-hist-goal, impl-Engine-apply-returns-clause-hist-goal, impl-Engine-send-invariant_of-self-goal
 from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ChOk, AppOk, EngOk, CvEncodes, SentSh, SentEe, ClientHsOk, ServerHsOk
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 from Rattle.tls_engine.types use C, Machine, S
-from Rattle.tls_engine_spec.specs.Conn use Conn, Keeps, app_send
+from Rattle.tls_engine_spec.specs.Conn use Conn, Keeps, app_send, seal_all, accept, accept_alert, apply, completed, fail, finish, queue_close, VFatal, VGo, VSilent, Verdict
 from Rattle.tls_engine_spec.specs.Lemmas.Keys use app_send-keeps
+from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases as opt-cases'
+from Rattle.tls_engine_spec.specs.Conn use MAX_FRAGMENT
+from Rattle.rfc9846record.specs.Record use fragments
 from Rattle.tls_hscrypto.types use AppSecrets
-from std.Path use subst, sym
+from std.Path use subst, sym, ap
 from RattleGenerated.Prelude use Result, Err
 from Rattle.tls_msg_spec.specs.Msg use parse_client_hello
 from Rattle.tls_accept_spec.specs.Accept use server_accept
-from Rattle.pki_validate.specs use Peer, check
+from Rattle.pki_validate.specs use Peer, check, Framed
+from Rattle.pki_validate.types use ValidationError
 from Rattle.rattle_http_shared.specs.Sig use Entry
 from Rattle.tls_msg_spec.specs.Msg use parse_certificate
 from Rattle.tls_accept_spec.specs.Accept use client_accept_cert
 from RattleGenerated.Prelude use Option, None
 from Rattle.tls_msg_spec.specs.Msg use parse_server_hello, parse_encrypted_extensions
 from Rattle.tls_accept_spec.specs.Accept use client_accept_sh, client_accept_ee
-from RattleGenerated.Prelude use Ok
+from RattleGenerated.Prelude use Ok, Bool, ⊤, cond, not, ◌&&◌
+from Rattle.tls_engine.specs use AppRun, AppOrd, OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from Rattle.rattle_http_shared.specs.Sig use log
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
+from Rattle.rattle_http_shared.specs.Sig use Log
 
 -- The engine's write-epoch invariant survives every record-level operation that keeps the
 -- write epoch (Rattle.tls_engine_spec.specs.Lemmas.Keys).
@@ -42,7 +50,6 @@ pub eng-keeps : (c c' : Conn) (m : Machine) → EngOk c m → Keeps c c' → Eng
 eng-keeps c c' (C x) h k = λ r p. let kk = k r in grind (h kk.0 p, kk.1)
 eng-keeps c c' (S x) h k = λ r p. let kk = k r in grind (h kk.0 p, kk.1)
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc)
 
 -- (1)(a)'s facts survive the transcript's growth.
 pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
@@ -452,12 +459,426 @@ server_message-invariant_of-s-in-AwaitClientHello known =
           grind (known.sent_alpn.ensures.value, known.as_slice-in-AwaitClientHello-5.ensures.value, known.in-Some-sent_alpn.is)));
     }
 
+pub alldone-app : (P : Facts → Type 0) (xs ys : List Action) → AllDone P xs → AllDone P ys → AllDone P (xs ++ ys)
+alldone-app P [] ys hx hy = hy
+alldone-app P (a ∷ xs) ys hx hy = (hx.0, alldone-app P xs ys hx.1 hy)
+
+pub alldone-map : (P Q : Facts → Type 0) → ((f : Facts) → P f → Q f) → (xs : List Action) → AllDone P xs → AllDone Q xs
+alldone-map P Q g [] h = tt
+alldone-map P Q g (NeedInput ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (NetWrite n ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (HandshakeComplete f ∷ xs) h = (g f h.0, alldone-map P Q g xs h.1)
+alldone-map P Q g (AppData d ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (AppEof b ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (Close ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (Fail a ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+
+pub alldone-top : (xs : List Action) → AllDone (λ _. ⊤) xs
+alldone-top [] = tt
+alldone-top (NeedInput ∷ xs) = (tt, alldone-top xs)
+alldone-top (NetWrite n ∷ xs) = (tt, alldone-top xs)
+alldone-top (HandshakeComplete f ∷ xs) = (tt, alldone-top xs)
+alldone-top (AppData d ∷ xs) = (tt, alldone-top xs)
+alldone-top (AppEof b ∷ xs) = (tt, alldone-top xs)
+alldone-top (Close ∷ xs) = (tt, alldone-top xs)
+alldone-top (Fail a ∷ xs) = (tt, alldone-top xs)
+
+pub peerfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (i : ℕ)
+    (peer : Option Peer) → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs
+    → PeerFacts a e lg th i peer → PeerFacts a e lg' (th ++ ys) i peer
+peerfacts-grow a e lg lg' th ys xs i peer idq enq h =
+    (h.0,
+     rw enq (valok-log a e h.0 (th ++ ys) lg.entries xs peer (valok-th a e h.0 th ys lg.entries peer h.1)),
+     h.2, h.3, h.4, h.5, clienths-grow th ys h.5 (Some h.4) h.6,
+     h.7 ++ ys, h.8, grind (append_assoc, h.9),
+     h.10, h.11 ++ xs, grind (append_assoc, enq, h.12),
+     subst (λ k. DoneOk (log k h.10) h.8 h.2 i h.4.server_finished h.4.client_finished) (sym idq) h.13)
+
+pub cfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (f : Facts)
+    → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs → CFacts a e lg th f → CFacts a e lg' (th ++ ys) f
+cfacts-grow a e lg lg' th ys xs f idq enq h =
+    (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
+     peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
+
+pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
+pm-grow (C c) (C c') f e h =
+    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
+pm-grow (C c) (S s) f e h = absurd e
+pm-grow (S s) (C c) f e h = absurd e
+pm-grow (S s) (S s') f e h = tt
+
+pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDone (Pm m) xs → AllDone (Pm m') xs
+alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
+
+pub extends-refl : (m : Machine) → Extends m m
+extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
+extends-refl (S s) = tt
+
+pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
+extends-trans (C x) (C y) (C z) e1 e2 =
+    (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
+     grind (append_assoc, e1.5, e2.5))
+extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
+extends-trans (C x) (S y) d e1 e2 = absurd e1
+extends-trans (S x) (C y) d e1 e2 = absurd e1
+extends-trans (S x) (S y) (C z) e1 e2 = absurd e2
+extends-trans (S x) (S y) (S z) e1 e2 = tt
+
+-- The record-level operations append only NetWrite, Close and Fail.
+pub fail-acts : (P : Facts → Type 0) (c : Conn) (code : ℕ) (send : Bool) (acts : List Action)
+    → AllDone P acts → AllDone P (fail c code send acts).1
+fail-acts P c code send acts h = grind (h, alldone-app P acts (Fail code ∷ []) h (tt, tt))
+
+pub apply-acts : (P : Facts → Type 0) (c : Conn) (v : Verdict) (acts : List Action)
+    → AllDone P acts → AllDone P (apply c v acts).1
+apply-acts P c VGo acts h = h
+apply-acts P c (VFatal a) acts h = fail-acts P c a true acts h
+apply-acts P c (VSilent a) acts h = fail-acts P c a false acts h
+
+pub queue_close-acts : (P : Facts → Type 0) (c : Conn) (acts : List Action)
+    → AllDone P acts → AllDone P (queue_close c acts).1
+queue_close-acts P c acts h = grind (h, fail-acts P (accept_alert c 1 0).0 80 false acts h)
+
+pub completed-acts : (P : Facts → Type 0) (c : Conn) (k : ℕ) (acts : List Action)
+    → AllDone P acts → AllDone P (completed c k acts).1
+completed-acts P c k acts h = grind (h, fail-acts P c 80 false acts h)
+
+pub finish-acts : (P : Facts → Type 0) (c : Conn) (acts : List Action)
+    → AllDone P acts → AllDone P (finish c acts).1
+finish-acts P c acts h =
+    grind (h, alldone-app P acts (Close ∷ []) h (tt, tt), alldone-app P acts (NetWrite (length c.queue) ∷ []) h (tt, tt))
+
+pub app_send-acts : (P : Facts → Type 0) (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action)
+    → AllDone P acts → AllDone P (app_send c b k acts).2
+app_send-acts P c b k acts h = grind (h, fail-acts P (accept c 23 3 b).0 80 false acts h)
+
+-- ── The history theorem (CR-6, T5 (1)) ───────────────────────────────────────────────────
+
+pub run-extends : (m0 : Machine) (ss : List (List Action × Machine)) → StepsOk m0 ss → Extends m0 (final m0 ss)
+run-extends m0 [] h = extends-refl m0
+run-extends m0 (st ∷ rest) h = extends-trans m0 st.1 (final st.1 rest) h.0 (run-extends st.1 rest h.2)
+
+-- I3 client (1)(a)–(d) and (2) over any finite run: every completion that any step of the run
+-- emitted satisfies the facts against the client state that the run ends in (its log,
+-- transcript and configuration), so against the run's own history.
+pub client-history : (m0 : Machine) (ss : List (List Action × Machine)) → StepsOk m0 ss
+    → AllDone (Pm (final m0 ss)) (emitted ss)
+client-history m0 [] h = tt
+client-history m0 (st ∷ rest) h =
+    alldone-app (Pm (final st.1 rest)) st.0 (emitted rest)
+      (alldone-ext st.1 (final st.1 rest) st.0 (run-extends st.1 rest h.2) h.1)
+      (client-history st.1 rest h.2)
+
+
+pub impl-Engine-completed-returns-clause-hist {𝓁} : impl-Engine-completed-returns-clause-hist-goal {𝓁}
+impl-Engine-completed-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.completed.ensures.value))
+      (completed-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.k known.args.actions.old h))
+
+pub impl-Engine-send-returns-clause-hist {𝓁} : impl-Engine-send-returns-clause-hist-goal {𝓁}
+impl-Engine-send-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.2) known.app_send.ensures.value))
+      (app_send-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.b.now known.connected-c.result known.args.actions.old h))
+
+pub impl-Engine-close-returns-clause-hist {𝓁} : impl-Engine-close-returns-clause-hist-goal {𝓁}
+impl-Engine-close-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.queue_close.ensures.value))
+      (queue_close-acts (Pm known.args.self.old.m) known.args.self.old.conn  known.args.actions.old h))
+
+pub impl-Engine-finish-returns-clause-hist {𝓁} : impl-Engine-finish-returns-clause-hist-goal {𝓁}
+impl-Engine-finish-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.finish.ensures.value))
+      (finish-acts (Pm known.args.self.old.m) known.args.self.old.conn  known.args.actions.old h))
+
+pub impl-Engine-fail-returns-clause-hist {𝓁} : impl-Engine-fail-returns-clause-hist-goal {𝓁}
+impl-Engine-fail-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.fail.ensures.value))
+      (fail-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.code known.args.send known.args.actions.old h))
+
+pub impl-Engine-apply-returns-clause-hist {𝓁} : impl-Engine-apply-returns-clause-hist-goal {𝓁}
+impl-Engine-apply-returns-clause-hist known = λ h.
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.apply.ensures.value))
+      (apply-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.v known.args.actions.old h))
+
+pub alldone-snoc : (P : Facts → Type 0) (xs : List Action) (a : Action) → AllDone P xs → done_ok P a → AllDone P (xs ++ (a ∷ []))
+alldone-snoc P xs a hx ha = alldone-app P xs (a ∷ []) hx (ha, tt)
+
+-- Logs that validate_server or verify_tls_cv returned extend the logs they were given.
+pub framed-ext : (a : List ℕ × List ℕ × List ℕ) (ch : List (List ℕ)) (e : List ℕ) (old new : List Entry)
+    (r : Result Peer ValidationError) (limit : ℕ) → Framed a ch e old new r limit → (xs : List Entry) × (new ≡ old ++ xs)
+framed-ext a ch e old new r limit h =
+    elim h [
+      inl x ↦ ([], grind (append-nil, x.2))
+    | inr h2 ↦ elim h2 [
+        inl x ↦ (_, x.2)
+      | inr h3 ↦ elim h3 [ inl x ↦ (_, x.2) | inr h4 ↦ elim h4 [ inl x ↦ (_, x.2) | inr x ↦ (_, x.1) ] ]
+      ]
+    ]
+
+pub client_message-returns-in-AwaitServerHello-clause-ext {𝓁} : client_message-returns-in-AwaitServerHello-clause-ext-goal {𝓁}
+client_message-returns-in-AwaitServerHello-clause-ext known =
+    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb.ensures.value)
+
+pub client_message-returns-in-AwaitServerHello-clause-hist {𝓁} : client_message-returns-in-AwaitServerHello-clause-hist-goal {𝓁}
+client_message-returns-in-AwaitServerHello-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-AwaitServerHello-clause-ext known) h)
+
+pub client_message-returns-in-AwaitEncryptedExtensions-clause-ext {𝓁} : client_message-returns-in-AwaitEncryptedExtensions-clause-ext-goal {𝓁}
+client_message-returns-in-AwaitEncryptedExtensions-clause-ext known =
+    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb-in-AwaitEncryptedExtensions.ensures.value)
+
+pub client_message-returns-in-AwaitEncryptedExtensions-clause-hist {𝓁} : client_message-returns-in-AwaitEncryptedExtensions-clause-hist-goal {𝓁}
+client_message-returns-in-AwaitEncryptedExtensions-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-AwaitEncryptedExtensions-clause-ext known) h)
+
+pub client_message-returns-in-Err-10-clause-ext {𝓁} : client_message-returns-in-Err-10-clause-ext-goal {𝓁}
+client_message-returns-in-Err-10-clause-ext known =
+    let chk = check known.args.c.old.cfg.anchor known.in-Ok-client_accept_cert.field-0 known.as_slice-in-AwaitCertificate.result.now known.args.now in
+    let vx : (xs : List Entry) × (known.borrow-validate_peer.new.entries ≡ known.args.c.old.log.entries ++ xs) =
+      elim (opt-cases chk) [
+        inl n ↦ framed-ext known.args.c.old.cfg.anchor known.in-Ok-client_accept_cert.field-0
+                   known.as_slice-in-AwaitCertificate.result.now known.args.c.old.log.entries known.borrow-validate_peer.new.entries
+                   known.validate_peer.result LOG_LIMIT (known.validate_peer.ensures.signed n)
+      | inr ks ↦ ([], grind (append-nil, (known.validate_peer.ensures.structural ks.0 ks.1).1))
+      ] in
+    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, [], grind (append-nil))
+
+pub client_message-returns-in-Err-10-clause-hist {𝓁} : client_message-returns-in-Err-10-clause-hist-goal {𝓁}
+client_message-returns-in-Err-10-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-Err-10-clause-ext known) h)
+
+pub client_message-returns-in-AwaitCertificate-clause-ext {𝓁} : client_message-returns-in-AwaitCertificate-clause-ext-goal {𝓁}
+client_message-returns-in-AwaitCertificate-clause-ext known =
+    let chk = check known.args.c.old.cfg.anchor known.in-Ok-client_accept_cert.field-0 known.as_slice-in-AwaitCertificate.result.now known.args.now in
+    let vx : (xs : List Entry) × (known.borrow-validate_peer.new.entries ≡ known.args.c.old.log.entries ++ xs) =
+      elim (opt-cases chk) [
+        inl n ↦ framed-ext known.args.c.old.cfg.anchor known.in-Ok-client_accept_cert.field-0
+                   known.as_slice-in-AwaitCertificate.result.now known.args.c.old.log.entries known.borrow-validate_peer.new.entries
+                   known.validate_peer.result LOG_LIMIT (known.validate_peer.ensures.signed n)
+      | inr ks ↦ ([], grind (append-nil, (known.validate_peer.ensures.structural ks.0 ks.1).1))
+      ] in
+    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, known.args.msg.now, known.absorb-in-AwaitCertificate.ensures.value)
+
+pub client_message-returns-in-AwaitCertificate-clause-hist {𝓁} : client_message-returns-in-AwaitCertificate-clause-hist-goal {𝓁}
+client_message-returns-in-AwaitCertificate-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-AwaitCertificate-clause-ext known) h)
+
+pub client_message-returns-in-Err-13-clause-ext {𝓁} : client_message-returns-in-Err-13-clause-ext-goal {𝓁}
+client_message-returns-in-Err-13-clause-ext known =
+    let old = known.args.c.old.log.entries in
+    let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
+    let vx : (xs : List Entry) × (known.borrow-verify_server_cv.new.entries ≡ old ++ xs) =
+      elim cases [
+        inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
+      | inr full ↦ ([], grind (append-nil, (known.verify_server_cv.ensures.full full).0))
+      ] in
+    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, [], grind (append-nil, known.verify_server_cv.ensures.kept known.in-Err-verify_server_cv.field-0 known.in-Err-verify_server_cv.is))
+
+pub client_message-returns-in-Err-13-clause-hist {𝓁} : client_message-returns-in-Err-13-clause-hist-goal {𝓁}
+client_message-returns-in-Err-13-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-Err-13-clause-ext known) h)
+
+pub client_message-returns-in-AwaitCertificateVerify-clause-ext {𝓁} : client_message-returns-in-AwaitCertificateVerify-clause-ext-goal {𝓁}
+client_message-returns-in-AwaitCertificateVerify-clause-ext known =
+    let old = known.args.c.old.log.entries in
+    let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
+    let vx : (xs : List Entry) × (known.borrow-verify_server_cv.new.entries ≡ old ++ xs) =
+      elim cases [
+        inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
+      | inr full ↦ ([], grind (append-nil, (known.verify_server_cv.ensures.full full).0))
+      ] in
+    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, known.args.msg.now, known.verify_server_cv.ensures.absorbed known.in-Ok-verify_server_cv.field-0 known.in-Ok-verify_server_cv.is)
+
+pub client_message-returns-in-AwaitCertificateVerify-clause-hist {𝓁} : client_message-returns-in-AwaitCertificateVerify-clause-hist-goal {𝓁}
+client_message-returns-in-AwaitCertificateVerify-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-in-AwaitCertificateVerify-clause-ext known) h)
+
+pub client_message-returns-then-not-accept-clause-ext {𝓁} : client_message-returns-then-not-accept-clause-ext-goal {𝓁}
+client_message-returns-then-not-accept-clause-ext known =
+    let th1 : known.borrow-verify_finished_message.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
+    let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
+      grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
+    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2)
+
+pub client_message-returns-then-not-accept-clause-hist {𝓁} : client_message-returns-then-not-accept-clause-hist-goal {𝓁}
+client_message-returns-then-not-accept-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old (client_message-returns-then-not-accept-clause-ext known) h)
+
+pub client_message-returns-in-AwaitFinished-clause-ext {𝓁} : client_message-returns-in-AwaitFinished-clause-ext-goal {𝓁}
+client_message-returns-in-AwaitFinished-clause-ext known =
+    let th1 : known.borrow-verify_finished_message.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
+    let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
+      grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
+    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2)
+
+pub client_message-returns-in-AwaitFinished-clause-hist {𝓁} : client_message-returns-in-AwaitFinished-clause-hist-goal {𝓁}
+client_message-returns-in-AwaitFinished-clause-hist known =
+    λ h.
+    let th1 : known.borrow-verify_finished_message.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
+    let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
+      grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
+    let ext : Extends (C known.args.c.old) (C known.args.c.new) =
+      rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2) in
+    let h1 = alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old ext h in
+    let inv = client_message-invariant_of-c-in-AwaitFinished known.at-invariant_of-c-in-AwaitFinished in
+    let req = client_message-complete_client-requires known.at-complete_client-requires in
+    let sh : ShOk known.borrow-finished_message.new known.args.c.old.version known.args.c.old.suite known.args.c.old.group =
+      elim inv.hello [ inl e ↦ absurd (grind (e)) | inr r ↦ elim r [ inl e ↦ absurd (grind (e)) | inr x ↦ x ] ] in
+    let ee : EeOk known.borrow-finished_message.new =
+      elim inv.extensions [
+        inl e ↦ absurd (grind (e))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e)) | inr r2 ↦ elim r2 [ inl e ↦ absurd (grind (e)) | inr x ↦ x ] ]
+      ] in
+    let hs : ClientHsOk known.borrow-finished_message.new known.args.c.old.private known.args.c.old.hs =
+      elim inv.derived [ inl e ↦ absurd (grind (e)) | inr r ↦ elim r [ inl e ↦ absurd (grind (e)) | inr x ↦ x ] ] in
+    let dn = inv.done refl in
+    rw (known.end-c, known.complete_client.ensures.value)
+      (alldone-snoc _ _ _ (subst (λ x. AllDone (Pm (C x)) known.args.actions.old) known.end-c h1)
+        (refl, sh, ee,
+         (known.args.c.old.validated_at, rw (← known.as_slice-in-AwaitFinished-5.ensures.value) req.7,
+          known.args.c.old.peer_key, rw (← known.as_slice-in-AwaitFinished-4.ensures.value) req.6,
+          known.in-Some-hs.field-0, known.args.c.old.private, subst (λ x. ClientHsOk known.borrow-finished_message.new known.args.c.old.private x) known.in-Some-hs.is hs,
+          [], known.borrow-finished_message.new, grind (append-nil),
+          known.args.c.old.log.entries, [], grind (append-nil),
+          subst (λ x. elim x as (λ _. Type 0) [
+                   None ↦ ⊥
+                 | Some g ↦ DoneOk known.args.c.old.log known.borrow-finished_message.new known.args.c.old.peer_key
+                              known.args.c.old.cv_index g.server_finished g.client_finished ])
+            known.in-Some-hs.is dn)))
+
+-- ── Completion counting (CR-6) ───────────────────────────────────────────────────────────
+
+pub hcs-app : (xs ys : List Action) → hcs (xs ++ ys) ≡ hcs xs + hcs ys
+hcs-app [] ys = grind
+hcs-app (NeedInput ∷ xs) ys = hcs-app xs ys
+hcs-app (NetWrite n ∷ xs) ys = hcs-app xs ys
+hcs-app (HandshakeComplete f ∷ xs) ys = grind (hcs-app xs ys)
+hcs-app (AppData d ∷ xs) ys = hcs-app xs ys
+hcs-app (AppEof b ∷ xs) ys = hcs-app xs ys
+hcs-app (Close ∷ xs) ys = hcs-app xs ys
+hcs-app (Fail a ∷ xs) ys = hcs-app xs ys
+
+pub apps-app : (xs ys : List Action) → apps (xs ++ ys) ≡ apps xs + apps ys
+apps-app [] ys = grind
+apps-app (NeedInput ∷ xs) ys = apps-app xs ys
+apps-app (NetWrite n ∷ xs) ys = apps-app xs ys
+apps-app (HandshakeComplete f ∷ xs) ys = apps-app xs ys
+apps-app (AppData d ∷ xs) ys = grind (apps-app xs ys)
+apps-app (AppEof b ∷ xs) ys = apps-app xs ys
+apps-app (Close ∷ xs) ys = apps-app xs ys
+apps-app (Fail a ∷ xs) ys = apps-app xs ys
+
+pub once-refl : (b : Bool) (xs : List Action) → Once b b xs xs
+once-refl true xs = (λ e. e, grind)
+once-refl false xs = (λ e. e, grind)
+
+pub once-trans : (a b c : Bool) (xs ys zs : List Action) → Once a b xs ys → Once b c ys zs → Once a c xs zs
+once-trans true true true xs ys zs o1 o2 = (λ e. e, grind (o1.1, o2.1))
+once-trans true true false xs ys zs o1 o2 = absurd (grind (o2.0 refl))
+once-trans true false c xs ys zs o1 o2 = absurd (grind (o1.0 refl))
+once-trans false true true xs ys zs o1 o2 = (λ e. absurd (grind (e)), grind (o1.1, o2.1))
+once-trans false true false xs ys zs o1 o2 = absurd (grind (o2.0 refl))
+once-trans false false true xs ys zs o1 o2 = (λ e. absurd (grind (e)), grind (o1.1, o2.1))
+once-trans false false false xs ys zs o1 o2 = (λ e. e, grind (o1.1, o2.1))
+
+-- Appending an action that is not a completion leaves the count unchanged.
+pub once-quiet : (b : Bool) (xs : List Action) (a : Action) → hcs (a ∷ []) ≡ 0 → Once b b xs (xs ++ (a ∷ []))
+once-quiet b xs a h1 = (λ e. e, grind (hcs-app xs (a ∷ []), h1))
+
+-- The record-level operations keep `complete`.
+pub accept-complete : (c : Conn) (t m : ℕ) (st : List ℕ) → (accept c t m st).0.complete ≡ c.complete
+accept-complete c t m st =
+    elim (opt-cases' (fragments st MAX_FRAGMENT)) [
+      inl n ↦ grind (n)
+    | inr x ↦ elim (opt-cases' c.write) [
+        inl w ↦ grind (x.1, w)
+      | inr w ↦ elim (opt-cases' (seal_all w.0 t x.0 []).1) [ inl o ↦ grind (x.1, w.1, o) | inr o ↦ grind (x.1, w.1, o.1) ]
+      ]
+    ]
+
+pub app_send-complete : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → (app_send c b k acts).0.complete ≡ c.complete
+app_send-complete c b k acts = grind (accept-complete c 23 3 b)
+
 pub impl-Engine-send-invariant_of-self {𝓁} : impl-Engine-send-invariant_of-self-goal {𝓁}
 impl-Engine-send-invariant_of-self known =
     let old = known.args.self.old.conn in
     let eq : known.borrow-app_send-2.new ≡ (app_send old known.args.b.now known.connected-c.result known.args.actions.old).0 =
       grind (known.app_send.ensures.value) in
     record {
+      completes =
+        let ceq : known.borrow-app_send-2.new.complete ≡ old.complete =
+          grind (eq, app_send-complete old known.args.b.now known.connected-c.result known.args.actions.old) in
+        subst (λ b. Completes known.args.self.old.m b) (sym ceq) known.ranges.self-invariant.completes;
       epochs = eng-keeps old known.borrow-app_send-2.new known.args.self.old.m known.ranges.self-invariant.epochs
         (subst (λ x. Keeps old x) (sym eq) (app_send-keeps old known.args.b.now known.connected-c.result known.args.actions.old));
     }
+
+-- ── History lemmas (CR-6): completions' facts are stable as the run goes on ───────────────
+
+
+pub ccs-complete : (c : Conn) (b : Bool) → (cond b (accept c 20 3 (1 ∷ [])) (c, true)).0.complete ≡ c.complete
+ccs-complete c true = accept-complete c 20 3 (1 ∷ [])
+ccs-complete c false = refl
+
+-- ── At most one completion over a run (CR-6) ──────────────────────────────────────────────
+
+pub bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+pub oncerun-mono : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss → c0 ≡ true → lastc c0 ss ≡ true
+oncerun-mono c0 [] h e = e
+oncerun-mono c0 (st ∷ rest) h e = oncerun-mono st.1 rest h.1 (h.0.0 e)
+
+-- Over any finite run, the completions emitted are exactly one if `complete` went from false
+-- to true, else none: so at most one, and from a fresh client (complete false) exactly one iff
+-- the run ends complete.
+pub client-at-most-once : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss
+    → hcs (emittedc ss) ≡ cond (not c0 && lastc c0 ss) 1 0
+client-at-most-once c0 [] h = grind
+client-at-most-once true (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    let c1 : st.1 ≡ true = h.0.0 refl in
+    grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+client-at-most-once false (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    elim (bool-cases st.1) [
+      inl c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+    | inr c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1)
+    ]
+
+pub apporder-trans : (a : Bool) (xs ys zs : List Action) → AppOrd a xs ys → AppOrd a ys zs → AppOrd a xs zs
+apporder-trans a xs ys zs o1 o2 =
+    elim o1 [ inl e1 ↦ elim o2 [ inl e2 ↦ inl (grind (e1, e2)) | inr t ↦ inr t ] | inr t ↦ inr t ]
+
+pub apporder-refl : (a : Bool) (xs : List Action) → AppOrd a xs xs
+apporder-refl a xs = inl refl
+
+-- ── No AppData before the completion (CR-6) ───────────────────────────────────────────────
+
+pub oncerun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → OnceRun c0 (pre ++ rest)
+    → OnceRun c0 pre × OnceRun (lastc c0 pre) rest
+oncerun-split c0 [] rest h = (tt, h)
+oncerun-split c0 (st ∷ pre) rest h =
+    let r = oncerun-split st.1 pre rest h.1 in ((h.0, r.0), r.1)
+
+pub apprun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → AppRun c0 (pre ++ rest) → AppRun (lastc c0 pre) rest
+apprun-split c0 [] rest h = h
+apprun-split c0 (st ∷ pre) rest h = apprun-split st.1 pre rest h.1
+
+-- I3 client (3)'s ordering: in any finite run of a fresh client (complete false), a step that
+-- emits AppData comes after the run's one completion: the steps before it emitted exactly one
+-- HandshakeComplete.
+pub client-no-early-appdata : (pre : List (List Action × Bool)) (st : List Action × Bool) (post : List (List Action × Bool))
+    → OnceRun false (pre ++ (st ∷ post)) → AppRun false (pre ++ (st ∷ post)) → (apps st.0 ≡ 0 → ⊥)
+    → hcs (emittedc pre) ≡ 1
+client-no-early-appdata pre st post ho ha napp =
+    let os = oncerun-split false pre (st ∷ post) ho in
+    let ord = (apprun-split false pre (st ∷ post) ha).0 in
+    let lt : lastc false pre ≡ true = elim ord [ inl e ↦ absurd (napp (grind (e))) | inr t ↦ t ] in
+    grind (client-at-most-once false pre os.0, lt)
+
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl)

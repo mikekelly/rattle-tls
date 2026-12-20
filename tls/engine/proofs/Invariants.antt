@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, conn-plain_all-given, conn-seal_all-given
+from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, impl-Engine-input-given, conn-plain_all-given, conn-seal_all-given
 from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌
 use Rattle.tls_engine_spec.specs.Conn as sp
 use Rattle.tls_engine.specs as es
@@ -22,5 +22,18 @@ conn-seal_all = record {
 
 abbrev pub impl-Engine-handshake {𝓁} : impl-Engine-handshake-given {𝓁, _}
 impl-Engine-handshake = record {
-  messages = λ now. es.EngOk now.self.old.conn now.self.old.m;
+  messages = λ now. es.EngOk now.self.old.conn now.self.old.m × es.Completes now.self.old.m now.self.old.conn.complete
+    × (es.apps now.actions.old ≡ es.apps now.args.actions.old)
+    × es.Extends now.args.self.old.m now.self.old.m
+    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
+    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old;
+}
+
+abbrev pub impl-Engine-input {𝓁} : impl-Engine-input-given {𝓁, _}
+impl-Engine-input = record {
+  records = λ now. es.Extends now.args.self.old.m now.self.old.m
+    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
+    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old
+    × (now.self.old.conn.complete ≡ now.args.self.old.conn.complete)
+    × es.AppOrd now.args.self.old.conn.complete now.args.actions.old now.actions.old;
 }
