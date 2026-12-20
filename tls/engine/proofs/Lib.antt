@@ -20,8 +20,11 @@ from Rattle.tls_engine.crate.needs use
 from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ChOk, AppOk, EngOk, CvEncodes, SentSh, SentEe, ClientHsOk, ServerHsOk
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 from Rattle.tls_engine.types use C, Machine, S
-from Rattle.tls_engine_spec.specs.Conn use Conn, Keeps, app_send, accept, accept_alert, apply, completed, fail, finish, queue_close, VFatal, VGo, VSilent, Verdict
+from Rattle.tls_engine_spec.specs.Conn use Conn, Keeps, app_send, seal_all, accept, accept_alert, apply, completed, fail, finish, queue_close, VFatal, VGo, VSilent, Verdict
 from Rattle.tls_engine_spec.specs.Lemmas.Keys use app_send-keeps
+from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases as opt-cases'
+from Rattle.tls_engine_spec.specs.Conn use MAX_FRAGMENT
+from Rattle.rfc9846record.specs.Record use fragments
 from Rattle.tls_hscrypto.types use AppSecrets
 from std.Path use subst, sym, ap
 from RattleGenerated.Prelude use Result, Err
@@ -35,8 +38,8 @@ from Rattle.tls_accept_spec.specs.Accept use client_accept_cert
 from RattleGenerated.Prelude use Option, None
 from Rattle.tls_msg_spec.specs.Msg use parse_server_hello, parse_encrypted_extensions
 from Rattle.tls_accept_spec.specs.Accept use client_accept_sh, client_accept_ee
-from RattleGenerated.Prelude use Ok, Bool, ⊤
-from Rattle.tls_engine.specs use AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from RattleGenerated.Prelude use Ok, Bool, ⊤, cond, not, ◌&&◌
+from Rattle.tls_engine.specs use OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 from Rattle.rattle_http_shared.specs.Sig use Log
@@ -456,18 +459,6 @@ server_message-invariant_of-s-in-AwaitClientHello known =
           grind (known.sent_alpn.ensures.value, known.as_slice-in-AwaitClientHello-5.ensures.value, known.in-Some-sent_alpn.is)));
     }
 
-pub impl-Engine-send-invariant_of-self {𝓁} : impl-Engine-send-invariant_of-self-goal {𝓁}
-impl-Engine-send-invariant_of-self known =
-    let old = known.args.self.old.conn in
-    let eq : known.borrow-app_send-2.new ≡ (app_send old known.args.b.now known.connected-c.result known.args.actions.old).0 =
-      grind (known.app_send.ensures.value) in
-    record {
-      epochs = eng-keeps old known.borrow-app_send-2.new known.args.self.old.m known.ranges.self-invariant.epochs
-        (subst (λ x. Keeps old x) (sym eq) (app_send-keeps old known.args.b.now known.connected-c.result known.args.actions.old));
-    }
-
--- ── History lemmas (CR-6): completions' facts are stable as the run goes on ───────────────
-
 pub alldone-app : (P : Facts → Type 0) (xs ys : List Action) → AllDone P xs → AllDone P ys → AllDone P (xs ++ ys)
 alldone-app P [] ys hx hy = hy
 alldone-app P (a ∷ xs) ys hx hy = (hx.0, alldone-app P xs ys hx.1 hy)
@@ -758,4 +749,105 @@ client_message-returns-in-AwaitFinished-clause-hist known =
                               known.args.c.old.cv_index g.server_finished g.client_finished ])
             known.in-Some-hs.is dn)))
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans)
+-- ── Completion counting (CR-6) ───────────────────────────────────────────────────────────
+
+pub hcs-app : (xs ys : List Action) → hcs (xs ++ ys) ≡ hcs xs + hcs ys
+hcs-app [] ys = grind
+hcs-app (NeedInput ∷ xs) ys = hcs-app xs ys
+hcs-app (NetWrite n ∷ xs) ys = hcs-app xs ys
+hcs-app (HandshakeComplete f ∷ xs) ys = grind (hcs-app xs ys)
+hcs-app (AppData d ∷ xs) ys = hcs-app xs ys
+hcs-app (AppEof b ∷ xs) ys = hcs-app xs ys
+hcs-app (Close ∷ xs) ys = hcs-app xs ys
+hcs-app (Fail a ∷ xs) ys = hcs-app xs ys
+
+pub apps-app : (xs ys : List Action) → apps (xs ++ ys) ≡ apps xs + apps ys
+apps-app [] ys = grind
+apps-app (NeedInput ∷ xs) ys = apps-app xs ys
+apps-app (NetWrite n ∷ xs) ys = apps-app xs ys
+apps-app (HandshakeComplete f ∷ xs) ys = apps-app xs ys
+apps-app (AppData d ∷ xs) ys = grind (apps-app xs ys)
+apps-app (AppEof b ∷ xs) ys = apps-app xs ys
+apps-app (Close ∷ xs) ys = apps-app xs ys
+apps-app (Fail a ∷ xs) ys = apps-app xs ys
+
+pub once-refl : (b : Bool) (xs : List Action) → Once b b xs xs
+once-refl true xs = (λ e. e, grind)
+once-refl false xs = (λ e. e, grind)
+
+pub once-trans : (a b c : Bool) (xs ys zs : List Action) → Once a b xs ys → Once b c ys zs → Once a c xs zs
+once-trans true true true xs ys zs o1 o2 = (λ e. e, grind (o1.1, o2.1))
+once-trans true true false xs ys zs o1 o2 = absurd (grind (o2.0 refl))
+once-trans true false c xs ys zs o1 o2 = absurd (grind (o1.0 refl))
+once-trans false true true xs ys zs o1 o2 = (λ e. absurd (grind (e)), grind (o1.1, o2.1))
+once-trans false true false xs ys zs o1 o2 = absurd (grind (o2.0 refl))
+once-trans false false true xs ys zs o1 o2 = (λ e. absurd (grind (e)), grind (o1.1, o2.1))
+once-trans false false false xs ys zs o1 o2 = (λ e. e, grind (o1.1, o2.1))
+
+-- Appending an action that is not a completion leaves the count unchanged.
+pub once-quiet : (b : Bool) (xs : List Action) (a : Action) → hcs (a ∷ []) ≡ 0 → Once b b xs (xs ++ (a ∷ []))
+once-quiet b xs a h1 = (λ e. e, grind (hcs-app xs (a ∷ []), h1))
+
+-- The record-level operations keep `complete`.
+pub accept-complete : (c : Conn) (t m : ℕ) (st : List ℕ) → (accept c t m st).0.complete ≡ c.complete
+accept-complete c t m st =
+    elim (opt-cases' (fragments st MAX_FRAGMENT)) [
+      inl n ↦ grind (n)
+    | inr x ↦ elim (opt-cases' c.write) [
+        inl w ↦ grind (x.1, w)
+      | inr w ↦ elim (opt-cases' (seal_all w.0 t x.0 []).1) [ inl o ↦ grind (x.1, w.1, o) | inr o ↦ grind (x.1, w.1, o.1) ]
+      ]
+    ]
+
+pub app_send-complete : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → (app_send c b k acts).0.complete ≡ c.complete
+app_send-complete c b k acts = grind (accept-complete c 23 3 b)
+
+pub impl-Engine-send-invariant_of-self {𝓁} : impl-Engine-send-invariant_of-self-goal {𝓁}
+impl-Engine-send-invariant_of-self known =
+    let old = known.args.self.old.conn in
+    let eq : known.borrow-app_send-2.new ≡ (app_send old known.args.b.now known.connected-c.result known.args.actions.old).0 =
+      grind (known.app_send.ensures.value) in
+    record {
+      completes =
+        let ceq : known.borrow-app_send-2.new.complete ≡ old.complete =
+          grind (eq, app_send-complete old known.args.b.now known.connected-c.result known.args.actions.old) in
+        subst (λ b. Completes known.args.self.old.m b) (sym ceq) known.ranges.self-invariant.completes;
+      epochs = eng-keeps old known.borrow-app_send-2.new known.args.self.old.m known.ranges.self-invariant.epochs
+        (subst (λ x. Keeps old x) (sym eq) (app_send-keeps old known.args.b.now known.connected-c.result known.args.actions.old));
+    }
+
+-- ── History lemmas (CR-6): completions' facts are stable as the run goes on ───────────────
+
+
+pub ccs-complete : (c : Conn) (b : Bool) → (cond b (accept c 20 3 (1 ∷ [])) (c, true)).0.complete ≡ c.complete
+ccs-complete c true = accept-complete c 20 3 (1 ∷ [])
+ccs-complete c false = refl
+
+-- ── At most one completion over a run (CR-6) ──────────────────────────────────────────────
+
+pub bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+pub oncerun-mono : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss → c0 ≡ true → lastc c0 ss ≡ true
+oncerun-mono c0 [] h e = e
+oncerun-mono c0 (st ∷ rest) h e = oncerun-mono st.1 rest h.1 (h.0.0 e)
+
+-- Over any finite run, the completions emitted are exactly one if `complete` went from false
+-- to true, else none: so at most one, and from a fresh client (complete false) exactly one iff
+-- the run ends complete.
+pub client-at-most-once : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss
+    → hcs (emittedc ss) ≡ cond (not c0 && lastc c0 ss) 1 0
+client-at-most-once c0 [] h = grind
+client-at-most-once true (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    let c1 : st.1 ≡ true = h.0.0 refl in
+    grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+client-at-most-once false (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    elim (bool-cases st.1) [
+      inl c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+    | inr c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1)
+    ]
+
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete)

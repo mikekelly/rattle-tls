@@ -30,7 +30,7 @@ from Rattle.tls_rec_spec.specs.Records use
 from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
-from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, Connected, Phase
+from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
 from Rattle.tls_engine.types use C, Machine, S
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
@@ -38,7 +38,7 @@ from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 use Rattle.x25519mlkem768.specs as hy
 from RattleGenerated.Prelude use ◌⊎◌
-from RattleGenerated.Prelude use Bool, cond, length, ltb, eqb
+from RattleGenerated.Prelude use Bool, cond, length, ltb, eqb, not, ◌&&◌, ◌+◌, true
 from native.List use get_or
 from Rattle.tls_msg_spec.specs.Msg use alpn
 from RattleGenerated.Prelude use Option, None
@@ -409,3 +409,51 @@ final m0 (st ∷ rest) = final st.1 rest
 abbrev pub emitted : List (List Action × Machine) → List Action
 emitted [] = []
 emitted (st ∷ rest) = st.0 ++ emitted rest
+
+-- How many completions, and how many AppData, a list of actions holds.
+abbrev pub hcs : List Action → ℕ
+hcs [] = 0
+hcs (NeedInput ∷ r) = hcs r
+hcs (NetWrite _ ∷ r) = hcs r
+hcs (HandshakeComplete _ ∷ r) = 1 + hcs r
+hcs (AppData _ ∷ r) = hcs r
+hcs (AppEof _ ∷ r) = hcs r
+hcs (Close ∷ r) = hcs r
+hcs (Fail _ ∷ r) = hcs r
+
+abbrev pub apps : List Action → ℕ
+apps [] = 0
+apps (NeedInput ∷ r) = apps r
+apps (NetWrite _ ∷ r) = apps r
+apps (HandshakeComplete _ ∷ r) = apps r
+apps (AppData _ ∷ r) = 1 + apps r
+apps (AppEof _ ∷ r) = apps r
+apps (Close ∷ r) = apps r
+apps (Fail _ ∷ r) = apps r
+
+-- One engine operation's effect on completion (PLAN-D2 §5.1): `complete` (HandshakeComplete
+-- has been emitted) never reverts, and the operation emits exactly one completion iff it sets
+-- `complete`, else none.
+abbrev pub Once : Bool → Bool → List Action → List Action → Type 0
+Once was now old new =
+    (was ≡ true → now ≡ true) × (hcs new ≡ hcs old + cond (not was && now) 1 0)
+
+-- `complete` is set only in Connected (it persists through retirement, whose phase permits
+-- nothing): so a completion is emitted only by a machine that had not completed.
+abbrev pub Completes : Machine → Bool → Type 0
+Completes (C c) b = b ≡ true → (c.phase ≡ Connected) ⊎ (c.phase ≡ AwaitClientHello)
+Completes (S s) b = b ≡ true → (s.phase ≡ Connected) ⊎ (s.phase ≡ AwaitServerHello)
+
+-- A finite run seen through `complete`: each step's actions and the `complete` it ends with,
+-- related as every `Client::step` guarantees (its `once` ensures).
+abbrev pub OnceRun : Bool → List (List Action × Bool) → Type 0
+OnceRun c0 [] = ⊤
+OnceRun c0 (st ∷ rest) = Once c0 st.1 [] st.0 × OnceRun st.1 rest
+
+abbrev pub lastc : Bool → List (List Action × Bool) → Bool
+lastc c0 [] = c0
+lastc c0 (st ∷ rest) = lastc st.1 rest
+
+abbrev pub emittedc : List (List Action × Bool) → List Action
+emittedc [] = []
+emittedc (st ∷ rest) = st.0 ++ emittedc rest

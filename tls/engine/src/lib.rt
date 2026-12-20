@@ -463,6 +463,7 @@ struct Engine {
     /// A failure at construction (a log with entries, or no ClientHello) still to be reported.
     report: bool,
     ghost epochs: { specs.EngOk conn m },
+    ghost completes: { specs.Completes m conn.complete },
 }
 
 impl Engine {
@@ -514,6 +515,7 @@ impl Engine {
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
         ensures hist { specs.AllDone (specs.Pm self.new.m) result.actions }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete [] result.actions }
     {
         let mut actions = self.start();
         let consumed = self.event(ev, now, &mut actions);
@@ -526,6 +528,7 @@ impl Engine {
     fn start(&mut self) -> Vec<TlsAction>
         ensures hist { specs.AllDone (specs.Pm self.new.m) result }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { (self.new.conn.complete ≡ self.old.conn.complete) × (specs.hcs result ≡ 0) }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
@@ -541,6 +544,7 @@ impl Engine {
     fn end(&mut self)
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { self.new.conn ≡ self.old.conn }
     {
         if !self.conn.running() {
             self.retire();
@@ -553,6 +557,7 @@ impl Engine {
     fn event(&mut self, ev: TlsEvent, now: u64, actions: &mut Vec<TlsAction>) -> usize
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -582,6 +587,7 @@ impl Engine {
         requires { sp.running self.old.conn ≡ false }
         ensures { (sp.running self.new.conn ≡ false) × specs.Scrubbed self.new.m }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures same { self.new.conn ≡ self.old.conn }
     {
         match &mut self.m {
             Machine::C(c) => retire_client(c),
@@ -595,6 +601,7 @@ impl Engine {
     fn completed(&mut self, k: usize, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         self.conn.completed(k, actions);
     }
@@ -602,6 +609,7 @@ impl Engine {
     fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         let c = self.connected();
         self.conn.app_send(b, c, actions)
@@ -610,6 +618,7 @@ impl Engine {
     fn close(&mut self, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         self.conn.queue_close(actions);
     }
@@ -617,6 +626,7 @@ impl Engine {
     fn finish(&mut self, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         self.conn.finish(actions);
     }
@@ -624,6 +634,7 @@ impl Engine {
     fn fail(&mut self, code: u8, send: bool, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         self.conn.fail(code, send, actions);
     }
@@ -631,6 +642,7 @@ impl Engine {
     fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         self.conn.apply(v, actions);
     }
@@ -639,6 +651,7 @@ impl Engine {
     fn eof(&mut self, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         if !self.conn.running() {
             return;
@@ -669,6 +682,7 @@ impl Engine {
     fn alert(&mut self, desc: u8, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -694,6 +708,7 @@ impl Engine {
     fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         match item {
             Item::Handshake(f) => {
@@ -736,6 +751,7 @@ impl Engine {
     fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -777,6 +793,7 @@ impl Engine {
     /// type, deprotection and the inner type.
     fn open(&mut self, record: &[u8]) -> Item
         ensures same { self.new.m ≡ self.old.m }
+        ensures done { self.new.conn.complete ≡ self.old.conn.complete }
     {
         if record.len() < 5 {
             return Item::Fail(Verdict::Silent(80));
@@ -797,6 +814,7 @@ impl Engine {
     fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -847,6 +865,7 @@ impl Engine {
         requires { at_end ≡ true → (length f.now ≤ end) × (ra.is_empty self.old.reasm ≡ true) }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -934,6 +953,7 @@ fn set_read(conn: &mut Conn, p: Protection, at_end: bool)
 fn retire_client(c: &mut ClientState)
     ensures { (c.new.hs ≡ None) × (c.new.app ≡ None) × (c.new.peer ≡ None) × (c.new.private ≡ replicate 2432 0) }
     ensures keeps { (c.new.log ≡ c.old.log) × (c.new.th ≡ c.old.th) × (c.new.cfg ≡ c.old.cfg) }
+    ensures dead { c.new.phase ≡ acc.AwaitClientHello }
 {
     c.phase = Phase::AwaitClientHello;
     c.private = [0u8; 2432];
@@ -945,6 +965,7 @@ fn retire_client(c: &mut ClientState)
 /// The server's terminal state (see `Engine::retire`): AwaitServerHello is no server phase.
 fn retire_server(s: &mut ServerState)
     ensures { (s.new.entropy ≡ None) × (s.new.secrets ≡ None) × (s.new.app ≡ None) }
+    ensures dead { s.new.phase ≡ acc.AwaitServerHello }
 {
     s.phase = Phase::AwaitServerHello;
     s.entropy = None;
@@ -1015,6 +1036,34 @@ fn sent_cv_scheme(msg: &[u8]) -> Option<u16>
         Err(_) => None,
         Ok(cv) => Some(cv.0),
     }
+}
+
+/// The server's protected flight, each message accepted in turn (sealed under the write epoch).
+fn accept_flight(conn: &mut Conn, ee: &[u8], cert: &[u8], cv: &[u8], fin: &[u8]) -> bool
+    ensures { conn.new.complete ≡ conn.old.complete }
+{
+    if !conn.accept(22, 3, ee) {
+        return false;
+    }
+    if !conn.accept(22, 3, cert) {
+        return false;
+    }
+    if !conn.accept(22, 3, cv) {
+        return false;
+    }
+    conn.accept(22, 3, fin)
+}
+
+/// The server's one dummy CCS after ServerHello, when the client's session id was non-empty
+/// (§4.9): a plaintext record of type 20 holding 0x01.
+fn accept_ccs_if(conn: &mut Conn, needed: bool) -> bool
+    ensures { (conn.new, result) ≡ cond needed (sp.accept conn.old 20 3 [ 1 ]) (conn.old, true) }
+{
+    if needed {
+        let ccs = [1u8];
+        return conn.accept(20, 3, &ccs);
+    }
+    true
 }
 
 /// Whether `p` is `Connected`.
@@ -1104,9 +1153,12 @@ fn client_message(
     now: u64,
     actions: &mut Vec<TlsAction>,
 ) -> Handled
+    requires completes { conn.old.complete ≡ true → (c.old.phase ≡ acc.Connected) ⊎ (c.old.phase ≡ acc.AwaitClientHello) }
+    ensures completes { conn.new.complete ≡ true → (c.new.phase ≡ acc.Connected) ⊎ (c.new.phase ≡ acc.AwaitClientHello) }
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
     ensures ext { specs.Extends (C c.old) (C c.new) }
+    ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1305,9 +1357,12 @@ fn server_message(
     at_end: bool,
     actions: &mut Vec<TlsAction>,
 ) -> Handled
+    requires completes { conn.old.complete ≡ true → (s.old.phase ≡ acc.Connected) ⊎ (s.old.phase ≡ acc.AwaitServerHello) }
+    ensures completes { conn.new.complete ≡ true → (s.new.phase ≡ acc.Connected) ⊎ (s.new.phase ≡ acc.AwaitServerHello) }
     ensures epoch { specs.EpochS conn.old s.old.phase s.old.app → specs.EpochS conn.new s.new.phase s.new.app }
     ensures hist { specs.AllDone (specs.Pm (S s.old)) actions.old → specs.AllDone (specs.Pm (S s.new)) actions.new }
     ensures ext { specs.Extends (S s.old) (S s.new) }
+    ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1367,18 +1422,17 @@ fn server_message(
             if !conn.accept(22, 3, hello.message.as_slice()) {
                 return Handled::Fatal(80);
             }
-            if sel.session_id.len() > 0 {
-                let ccs = [1u8];
-                if !conn.accept(20, 3, &ccs) {
-                    return Handled::Fatal(80);
-                }
+            if !accept_ccs_if(conn, sel.session_id.len() > 0) {
+                return Handled::Fatal(80);
             }
             conn.write = Some(protection(&hello.secrets.server_key, &hello.secrets.server_iv));
-            if !conn.accept(22, 3, auth.encrypted_extensions.as_slice())
-                || !conn.accept(22, 3, auth.certificate.as_slice())
-                || !conn.accept(22, 3, auth.certificate_verify.as_slice())
-                || !conn.accept(22, 3, auth.finished.as_slice())
-            {
+            if !accept_flight(
+                conn,
+                auth.encrypted_extensions.as_slice(),
+                auth.certificate.as_slice(),
+                auth.certificate_verify.as_slice(),
+                auth.finished.as_slice(),
+            ) {
                 return Handled::Fatal(80);
             }
             conn.write = Some(protection(&app.server_key, &app.server_iv));
@@ -1507,6 +1561,7 @@ impl Client {
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
         ensures history { specs.AllDone (specs.Pm self.new.e.m) result.actions }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
+        ensures once { specs.Once self.old.e.conn.complete self.new.e.conn.complete [] result.actions }
     {
         self.e.step(ev, now)
     }

@@ -22,13 +22,15 @@ conn-seal_all = record {
 
 abbrev pub impl-Engine-handshake {𝓁} : impl-Engine-handshake-given {𝓁, _}
 impl-Engine-handshake = record {
-  messages = λ now. es.EngOk now.self.old.conn now.self.old.m
+  messages = λ now. es.EngOk now.self.old.conn now.self.old.m × es.Completes now.self.old.m now.self.old.conn.complete
     × es.Extends now.args.self.old.m now.self.old.m
-    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old);
+    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
+    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old;
 }
 
 abbrev pub impl-Engine-input {𝓁} : impl-Engine-input-given {𝓁, _}
 impl-Engine-input = record {
   records = λ now. es.Extends now.args.self.old.m now.self.old.m
-    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old);
+    × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
+    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old;
 }
