@@ -142,7 +142,7 @@ fragment         ensures { result ≡ rec.fragments stream.now max }
 | `Protection`, `split_record` and `fragment` compute the twin of RFC 9846 §5 exactly, every refusal and transition of the table above included; the effect of each kind of outcome on the state (advance, unchanged, terminal) holds as theorems of the twin, while which error each input gets comes from the step definitions and the code's equalities with them; `split` ignores bytes after its first frame (M4) | **Proved** | `record/src/lib.rt`, `record/proofs/`, `rfc9846/record/lemmas/Machine.antt` |
 | On the twin: an active direction that seals a record, and an active direction with the same key, IV and sequence number that opens it, give back its type and content (M4); a stream cut by `fragments … 2^14`, sealed as handshake records in sequence and opened in sequence with the budget left, gives back its pieces, whose concatenation is the stream (M5) | **Proved**, with no hypothesis on the AEAD (from M2d) | `rfc9846/record/lemmas/RoundTrip.antt`, `Flight.antt`, `Facts.antt` |
 | All of `aes256`, `aesgcm`, `tls13keys` and `tls13record` is `#[total]`: no panic, every index in bounds, no arithmetic overflow, every loop terminates. Every precondition is on a private function and proved at every call | **Proved** | `*/src/` |
-| 105 known-answer and boundary checks, proved by kernel computation, including published vectors and independently generated examples: FIPS 197 (2001) C.3 and the A.3 expanded key, 4 AESAVS entries; McGrew–Viega GCM cases 13–16 (seal and open), 2 Wycheproof vectors, GHASH intermediates and a GF(2^128) identity; the SHA-384 key schedule and both Finished values of a real session (The Illustrated TLS 1.3 Connection; the server handshake key and IV only, the other three pairs being tested on the executable), a 100-byte HKDF-Expand (all of T(1) and T(2) and 4 bytes of T(3), against `cryptography`) and `traffic upd` (against an independent Python model, since the session has no KeyUpdate); 50 record-layer checks (nonces, padding scans, framing, fragmentation, refusals of each kind, worked by hand) and 19 record-level AES-GCM checks (trace records opened and resealed byte for byte; authenticated malformed records sealed by `cryptography`). Not every refusal has a kernel check (an authenticated oversized inner plaintext, for one, is tested on the executable only) | **Proved**, by `refl`: AnTT's kernel runs the twin | `*/lemmas/Kats.antt`, `rfc9846/record/kats/lemmas/Records.antt` |
+| 105 known-answer and boundary checks, proved by kernel computation, including published vectors and independently generated examples: FIPS 197 (2001) C.3 and the A.3 expanded key, 4 AESAVS entries; McGrew–Viega GCM cases 13–16 (seal and open), 2 Wycheproof vectors, GHASH intermediates and a GF(2^128) identity; the SHA-384 key schedule and both Finished values of a real session (The Illustrated TLS 1.3 Connection; the server handshake key and IV only, the other three pairs being tested on the executable), a 100-byte HKDF-Expand (all of T(1) and T(2) and 4 bytes of T(3), against `cryptography`) and `traffic upd` (against an independent Python model, since the session has no KeyUpdate); 50 record-layer checks (nonces, padding scans, framing, fragmentation, refusals of each kind, worked by hand) and 19 record-level AES-GCM checks (trace records opened and resealed byte for byte; authenticated malformed records sealed by `cryptography`). Not every refusal has a kernel check (an authenticated oversized inner plaintext, for one, is tested on the executable only) | **Proved**, by `refl`: AnTT's kernel runs the twin; all 105 are in the proved driver's dependency closure (`tlscli` depends on the record KATs' crate `//rfc9846/record/kats:rfc9846recordkats` directly since the final library review) | `*/lemmas/Kats.antt`, `rfc9846/record/kats/lemmas/Records.antt` |
 | The twins say what FIPS 197, SP 800-38D, RFC 5869 and RFC 9846 say | **Reviewed** definition by definition | [docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md) |
 | The test driver, linked with the libraries, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR, up to the aborts for lack of a resource that the backend theorem allows | **Proved**: the driver's verdict | `cli/` |
 | The driver parses requests, prints answers, exits 2 at a malformed request and 1 at input that is not UTF-8 | **Tested only** | `tests/protocol.py` |
@@ -199,46 +199,70 @@ last run):
   the whole programme profile (ALPN, SNI and the extension policy are D2's); the four records
   and 17.9 KB are one run's observations, the test requiring over 17,000 bytes in at least two
   records. 10 checks pass.
-- `tests/protocol.py`: 60 malformed requests each stop the driver with status 2 after it has
+- `tests/protocol.py`: malformed requests each stop the driver with status 2 after it has
   answered the request before; 5 lines that are not UTF-8 stop it with status 1; empty lines,
-  upper-case hex, `-` fields, refusals and a missing final newline are answered. 80 cases.
+  upper-case hex, `-` fields, refusals and a missing final newline are answered. At D1, 60
+  malformed and 80 cases in all; with D2's commands, 90 malformed, 5 not UTF-8 and 51 accepted:
+  146 cases.
 
 What no test reaches: the 2^24-record send budget and the sequence number 2^64 − 1; lengths
 near SP 800-38D's limits (a text of 2^36 − 32 bytes, AAD of 2^61 − 1); and that a refused
 `expand_label` or `derive_secret` leaves its output unchanged (the driver passes a fresh
 buffer, so nothing can observe it). The proofs cover them.
 
-Planted bugs, by hand, one at a time in the code or the twin (the patches are not in this
-repository), each refused by the proofs or the kernel's known answers, then reverted. For the
-first nine code bugs, the tests were also run on an executable built without proofs (a
-temporary `proved = False` driver in a disposable worktree, not kept; differential with 300
-rounds of seed 1), to show that the tests bite independently of the proofs:
+Planted bugs, one at a time in the code or the twin, each refused by the proofs or the kernel's
+known answers, then reverted. Their exact replacements are in `tools/plants.py`; they were re-run
+on 20 December 2026 after the final library review, in a disposable worktree, and
+`docs/plants/D1.md` records each replacement verbatim with the build's refusal diagnostic (the
+first D1 run, by the D1 workers, recorded them in prose):
 
-| Bug | Refused by the proofs in | Executable tests that failed |
-|---|---|---|
-| AES-256's extra SubWord at i mod 8 = 4 dropped | `key_temp`'s goal (`aes/src/lib.rt`) | all seven (AES KATs 0 of 407 agree) |
-| One S-box table byte (SBOX[0x53] 0xed → 0xee) | `sbox-returns` (`aes/proofs/Lib.antt`), by computation | not run |
-| ShiftRows of row 3 rotated by 1 | `shift_rows`'s goal | not run |
-| XTIMES's reduction 0x1b → 0x1a | `xtimes`'s goal | not run |
-| In the twin, the affine constant 0x63 → 0x62 | all 6 AES KATs and `table_agrees-256` | — |
-| The GHASH reduction constant R changed (0xe1 → 0xe0) | `gf_mul`'s loop invariant (`loop-i-preserved`) | CAVP GCM (215 of 750 agree), Wycheproof, illustrated, records, differential; AES KATs and protocol passed |
-| The data counter starting at J0 instead of J0 + 1 | `seal`'s goals | CAVP GCM (450 of 750), Wycheproof, illustrated, records, differential |
-| Only 15 tag bytes compared | `open`'s loop | Wycheproof (4 modified tags accepted), records (1), differential (2); CAVP GCM passed (its FAIL cases differ in more than the last byte) and so did illustrated |
-| The guarded decryption called before the tag comparison | `decrypt_verified`'s `requires` at the early call | not run: the function's results are unchanged, so no functional test can see it |
-| len(A) and len(C) swapped in the length block | `compute_tag` | not run |
-| In the twin, R = 0xe0 · 2^120 | the GHASH and GCM KATs | — |
-| "tls13" without its space in HkdfLabel (0x20 → 0x00 in the code) | `label_input`'s goal | illustrated (8 of 15), differential; the AEAD and record suites passed |
-| `derive_secret` always returning false | `derive_secret`'s `accepts` clause | differential only (illustrated passes: the driver's `schedule` uses the named-secret functions) |
-| Expand's counter byte 0 instead of 1 | `label_input`'s goal | not run |
-| `verify_finished` comparing 47 bytes | `verify_finished`'s ↔ clause | not run |
-| In the twin, the label "derived" misspelt | 3 key-schedule KATs | — |
-| A successful open not incrementing the sequence number | `open`'s goal | illustrated, records, differential |
-| The sequence number XORed into IV bytes 0–7 instead of 4–11 (the nonce at the wrong offset; for the executable run, IV byte 0 flipped) | `nonce-returns` | illustrated, records, differential |
-| The padding scan from the front | `unpad`'s goals | not run |
-| The padding scan's content off by one (the type byte kept in the content) | `unpad`'s goal | records (163 of 181), illustrated (11 of 15), differential |
-| The padding scan stopping one byte early (byte 0 never examined) | `unpad`'s goal | none: an all-zero inner plaintext then yields type 0, refused with the same `unexpected_message`, so `open`'s results are unchanged and only `unpad`'s own contract sees it |
-| `>=` for `>` at 2^14 + 256 | `open`'s goal | records only: the body of exactly 16,640 unauthenticated bytes gave `record_overflow` instead of `bad_record_mac` |
-| In the twin, the padded sequence number with its zeros last | 3 nonce KATs (at sequence numbers 1, 3 and 0x0102030405060708; at 0 both encodings are twelve zero bytes) and the lemma `nonce-elems` | — |
+| Plant (`tools/plants.py` id) | Refused by the proofs in |
+|---|---|
+| AES-256's extra SubWord at i mod 8 = 4 dropped (`D1-aes-subword`) | `key_temp`'s goal (`aes/src/lib.rt`) |
+| One S-box table byte, SBOX[0x53] 0xed → 0xee (`D1-aes-sbox`) | `sbox-returns` (`aes/proofs/Lib.antt`), by computation |
+| ShiftRows of row 3 rotated by 1 (`D1-aes-shiftrows`) | `shift_rows`'s goal |
+| XTIMES's reduction 0x1b → 0x1a (`D1-aes-xtimes`) | `xtimes`'s goal |
+| In the twin, the affine constant 0x63 → 0x62 (`D1-fips197-affine`) | the AES KATs and `table_agrees-256` |
+| The GHASH reduction constant R 0xe1 → 0xe0 (`D1-gcm-r`) | `gf_mul` |
+| The data counter starting at J0 instead of J0 + 1 (`D1-gcm-counter`) | `seal`'s goals |
+| Only 15 tag bytes compared (`D1-gcm-tag15`) | `open`'s loop |
+| The guarded decryption called before the tag comparison (`D1-gcm-early-decrypt`) | `decrypt_verified`'s `requires` at the early call |
+| len(A) and len(C) swapped in the length block (`D1-gcm-lengths`) | `compute_tag` |
+| In the twin, R = 0xe0 · 2^120 (`D1-sp80038d-r`) | the GHASH and GCM KATs |
+| "tls13" without its space in HkdfLabel, 0x20 → 0x00 (`D1-keys-tls13space`) | `label_input`'s goal |
+| `derive_secret` always returning false (`D1-keys-derive-false`) | `derive_secret`'s `accepts` clause |
+| Expand's counter byte 0 instead of 1 (`D1-keys-counter0`) | `label_input`'s goal |
+| `verify_finished` comparing 47 bytes (`D1-keys-finished47`) | `verify_finished`'s ↔ clause |
+| In the twin, the label "derived" misspelt (`D1-rfc9846keys-derived`) | the key-schedule KATs |
+| A successful open not incrementing the sequence number (`D1-record-seq`) | `open`'s goal |
+| The sequence number XORed into IV bytes 0–7 instead of 4–11 (`D1-record-nonce-offset`) | `nonce-returns` |
+| The padding scan from the front (`D1-record-unpad-front`) | `unpad`'s goals |
+| The padding scan's content off by one, the type byte kept (`D1-record-unpad-content`) | `unpad`'s goal |
+| The padding scan stopping one byte early, byte 0 never examined (`D1-record-unpad-early`) | `unpad`'s goal |
+| `>=` for `>` at 2^14 + 256 in `open` (`D1-record-overflow-ge`) | `open`'s goal |
+| In the twin, the padded sequence number with its zeros last (`D1-rfc9846record-padded-seq`) | the nonce KATs and `nonce-elems` |
+
+Executable experiments, separate from the proof plants (historical, D1, 20 December: run once on
+an executable built without proofs, a temporary `proved = False` driver in a disposable worktree,
+not kept, with differential at 300 rounds of seed 1, to show that the tests bite independently of
+the proofs; the mutations were the plants above except where stated):
+
+| Mutation | Executable tests that failed |
+|---|---|
+| AES-256's SubWord at i mod 8 = 4 dropped | all seven (AES KATs 0 of 407 agree) |
+| The GHASH constant R 0xe1 → 0xe0 | CAVP GCM (215 of 750 agree), Wycheproof, illustrated, records, differential; AES KATs and protocol passed |
+| The data counter starting at J0 | CAVP GCM (450 of 750), Wycheproof, illustrated, records, differential |
+| Only 15 tag bytes compared | Wycheproof (4 modified tags accepted), records (1), differential (2); CAVP GCM passed (its FAIL cases differ in more than the last byte) and so did illustrated |
+| "tls13" without its space | illustrated (8 of 15), differential; the AEAD and record suites passed |
+| `derive_secret` always returning false | differential only (illustrated passes: the driver's `schedule` uses the named-secret functions) |
+| A successful open not incrementing the sequence number | illustrated, records, differential |
+| **A surrogate, not the nonce-offset plant:** IV byte 0 flipped in the nonce | illustrated, records, differential |
+| The padding scan's content off by one | records (163 of 181), illustrated (11 of 15), differential |
+| The padding scan stopping one byte early | none: an all-zero inner plaintext then yields type 0, refused with the same `unexpected_message`, so `open`'s results are unchanged and only `unpad`'s own contract sees it |
+| `>=` for `>` at 2^14 + 256 | records only: the body of exactly 16,640 unauthenticated bytes gave `record_overflow` instead of `bad_record_mac` |
+
+The other plants were not run on an executable; for the guarded decryption before the comparison,
+no functional test can see it (the function's results are unchanged).
 
 ## D2: the client and server
 
@@ -261,10 +285,17 @@ What is proved about D2, and what is not. Every D2 crate passes Rattle's proof c
 declares no axioms; the driver `tlscli` links all of them, so its verdict covers the engines.
 Steps that reach a provider (rattle-mldsa through I1, the hybrid exchange, `validate_server`)
 are `#[partial]`: their contracts hold **if they return**, and termination is not claimed.
-**The I3 theorems are partly proved** (programme ruling CR-6: D2 hands off on this basis): the
-client's I3 (1)(a)–(d) and (2), at-most-once completion and no early `AppData` are proved over
-abstract runs whose step relation is `Client::step`'s contract; an exact step twin over
-concrete traces, the server mirror over runs and the outbound-queue correspondence are open.
+**The I3 theorems are partly proved** (programme ruling CR-6: D2 hands off on this basis).
+What is proved over abstract runs whose step relation is `Client::step`'s contract is `CFacts`
+for every completion the client emits (the role, `ShOk` for the facts' version, suite and group,
+`EeOk`, and `PeerFacts`: `ValOk`, the peer's key, `ClientHsOk` and `DoneOk`), at most one
+completion, and no `AppData` before it. That is narrower than I3 client (1)(a)–(d) and (2), which
+stay **open** under CR-6 in what `CFacts` does not say: the provenance of the facts' CV scheme,
+certificate scheme, ALPN and SNI (`CFacts` leaves them unconstrained); one transcript
+decomposition common to `ValOk` and `DoneOk` (each has its own); a validation time that is not
+existential; and the link from the transcript to the consumed input bytes. An exact step twin
+over concrete traces, the server mirror over runs and the outbound-queue correspondence are open
+too.
 The rest below are state invariants and component equalities, stated as they are. The independent D2
 review at bce83b1 (Astra 6.3 high, `docs/REVIEWS.md` §11) found the earlier wording of this
 table overclaimed; the rows below follow its dispositions.
@@ -281,19 +312,20 @@ table overclaimed; the rows below follow its dispositions.
 | Every traffic secret, key, IV and finished key is rfc9846keys' Derive-Secret or Expand-Label over the transcript messages supplied, at the four checkpoints; the transcript digest is SHA-384 of exactly the absorbed messages | **Proved** for supplied inputs; that the checkpoints see the connection's actual messages is part of the open I3 (1) | `tls/hscrypto/src/lib.rt`; twin and checks `tls/hscrypto/spec/` |
 | CertificateVerify checking carries I1's exact log equations with the given `CryptoLog`: an `ok` entry at the returned index over `tls_cv` of the transcript through Certificate under the validated leaf's key; `decrypt_error` with an `ok = false` entry; `internal_error` with the log unchanged. Signing (`server_auth`): success is one `ok` entry at `cv_index` under the configured key, signed before anything is returned; every failure is `internal_error` (80), with the log unchanged if a serializer refused or the log was full, and with exactly one new `ok = false` entry for any other signing error. That the primitive is ML-DSA is rattle-mldsa's (H-MLDSA-*), behind the shared crate's reviewed bridges (H-WRAP-*) | **Proved** (O1, O2 above the wrapper) | `tls/hscrypto/src/lib.rt` (`verify_server_cv`, `server_auth`) |
 | Finished: accepted exactly when the body is verify_data over the transcript before it (50 for a length other than 48, 51 otherwise); ours is under our finished key | **Proved** for supplied keys, messages and transcripts | `verify_finished_message`, `finished_message`, `server_auth` |
-| The engine's output queue (49,920 bytes, PROFILE.md), closure states, failure rule (an alert only when nothing generated is outstanding, the write side is open and two seals are left; otherwise none) and all-or-nothing `AppSend` (the last seal and a 24-byte closure record reserved: on an empty queue 49,808 bytes are accepted, 49,809 refused) equal the PLAN-D2 §5.5 component twin, new state and actions | **Proved**; 27 checks by `refl`, the queue boundaries among them, and 6 seal-budget boundary checks (`Budget.antt`) | `tls/engine/src/conn.rt`; twin `tls/engine/spec/specs/Conn.antt` |
+| The engine's output queue (49,920 bytes, PROFILE.md), closure states, failure rule (an alert only when nothing generated is outstanding, the write side is open and two seals are left; otherwise none) and all-or-nothing `AppSend` (the last seal and a 24-byte closure record reserved: on an empty queue of a running, connected connection whose write side is open under a protected write epoch with at least five seals left, 49,808 bytes are accepted and 49,809 refused; the accepting side is the `fits` and `app_send` twin's arithmetic, not a kernel-evaluated seal) equal the PLAN-D2 §5.5 component twin, new state and actions | **Proved**; 27 checks by `refl`, the queue boundaries among them, and 6 seal-budget boundary checks (`Budget.antt`) | `tls/engine/src/conn.rt`; twin `tls/engine/spec/specs/Conn.antt` |
 | The connection's log: each role state records the log's id and its length at construction (`log_id`, `log_start`, from `log.id()` and `log.len()`); the log keeps that id through every provider call (`ident`, from the providers' `id` ensures), and a role past its first phase has `log_start ≡ 0` (`fresh`; a non-empty log fails at the first step with 80). That every entry, `cv_index` and B's two among them, was appended during this connection further relies on that initialization, the recorded values never changing, the log being owned by move and the providers' append-only contracts; the state predicates do not quantify over an initial state | **Proved** as state invariants (not a history theorem) | `ClientState`, `ServerState` in `tls/engine/src/lib.rt` |
 | Client state invariants, each over its own decomposition of the held transcript: ServerHello and EncryptedExtensions bodies (after their 4 header bytes) in it passed §4.3–§4.4 (`ShOk`, `EeOk`); the peer is the `Ok` of `validate_server` on a Certificate-shaped part of it with the configured anchor and name, its two entries in the log (`ValOk`); the prefix through Certificate ends with a part whose body parses and passes certificate acceptance (`CertEnd`; not shown to be `ValOk`'s chain); the entry at `cv_index` is an `ok` `Verify, TlsServerCv` under the peer's key over `tls_cv` of that prefix, and the CertificateVerify-shaped part that follows parses, with scheme 0x0905, to exactly the logged signature (`CvOk`, `CvEncodes`); in `Connected` the server Finished verified and our Finished is ours (`DoneOk`). `complete_client` directly requires the phase, the facts' role, version, suite, group and CV index equal to the state's, the peer-key relation and `ValOk`; the others hold as the state's invariants there | **Proved** as state invariants and that precondition. One ordered decomposition (CH ‖ SH ‖ EE ‖ Cert ‖ CV ‖ sFin ‖ cFin) with headers tied to the received messages and the outbound queue's correspondence are not proved; the handshake secrets' derivation is the next row | `tls/engine/src/lib.rt` (`ClientState`, `complete_client`), `tls/engine/specs/Lib.antt` |
 | Server state invariants: the log's entry at `cv_index` is an `ok` `sign_tls_cv` entry with the configured key (whose public key is the leaf's: `ConfigOk`, a `ServerConfig` invariant) over `tls_cv` of a prefix of the held transcript, followed in it by the CertificateVerify message, header included, carrying that signature, whose scheme decodes to the state's `cv_scheme` (`SignOk`; the prefix is not shown to end with the Certificate); from the flight on, a ServerHello-shaped and an EncryptedExtensions-shaped part of the transcript (each in its own decomposition, the 4 header bytes skipped, not shown to be the generated messages or `ServerHsOk`'s ServerHello) decode back to the state's version, suite, group and ALPN (`negotiated`: `SentSh`, `SentEe`, through H1's parsers); the ClientHello was accepted by §4.2; in `Connected` the held transcript ends with a message whose body (after 4 header bytes) is verify_data under the client finished key over the hash of everything before it (`ClientFinOk`). `complete_server` requires `Connected`, the server role, and the facts' CV index, version, suite, group, CertificateVerify scheme and ALPN equal to the state's (not `SentSh`, `SentEe` or `SignOk` themselves, nor the certificate scheme or SNI) | **Proved** as state invariants and that precondition; that the prefix is `TH_cert` and that the held messages are the flight actually queued and sent are not | `ServerState`, `ServerConfig`, `complete_server` |
 | Handshake secrets: the client's `hs` satisfies H5's `HsSecrets` (Handshake Secret, both handshake traffic secrets, keys, IVs and finished keys) for a success of the X25519MLKEM768 twin's `client_finish` on the state's retained private input and the share of a ServerHello-shaped part of the transcript that `client_accept_sh` accepted, over the transcript through that part (`ClientHsOk`); the server's `secrets` satisfy `HsSecrets` for a success of `server_respond` on an accepted ClientHello-shaped part's share, over the transcript through an encoded ServerHello that follows it and carries the response share (`ServerHsOk`). The ML-KEM acceptance bit, ciphertext and contribution, the server's X25519 input and the ServerHello's random and session id are existential (not tied to `ServerEntropy` or the selection's session id), and the outputs' length equations are not restated; the proofs construct these witnesses from the actual calls | **Proved** as relational state invariants (`derived`); the historical identity of every exchange input and output — the client's private state as the source of its ClientHello's share, the server's inputs as its entropy, an empty transcript before the ClientHello — is **open** | `tls/engine/specs/Lib.antt` (`ClientHsOk`, `ServerHsOk`), `ClientState`, `ServerState` |
-| I3 client (1)(a)–(d) and (2) over runs: `Client::step` ensures `history` — every `HandshakeComplete(f)` among the step's actions satisfies `CFacts` against the new state's configuration, log and transcript: the client role, `ShOk` for the facts' version, suite and group, `EeOk`, and `PeerFacts` (`ValOk` for the configured anchor and name at some validation time `t`, the peer's key, `ClientHsOk`, and `DoneOk` over a prefix of the transcript and of the log, with `cv_index`) — and `extends` (the same configuration and log id; log and transcript only appended to). `client-history`: in any finite run whose consecutive states are related by those ensures (`StepsOk`), every completion emitted satisfies `CFacts` against the run's final configuration, log and transcript | **Proved, over abstract runs whose step relation is `Client::step`'s contract** (`client-history`, `tls/engine/proofs/Lib.antt`; the step ensures in `tls/engine/src/lib.rt`) | `tls/engine/specs/Lib.antt` (`CFacts`, `Pm`, `Extends`, `StepsOk`) |
+| `CFacts` over runs (the proved part of I3 client (1)(a)–(d) and (2); the rest is the open row below): `Client::step` ensures `history` — every `HandshakeComplete(f)` among the step's actions satisfies `CFacts` against the new state's configuration, log and transcript: the client role, `ShOk` for the facts' version, suite and group, `EeOk`, and `PeerFacts` (`ValOk` for the configured anchor and name at some validation time `t`, the peer's key, `ClientHsOk`, and `DoneOk` over a prefix of the transcript and of the log, with `cv_index`) — and `extends` (the same configuration and log id; log and transcript only appended to). `client-history`: in any finite run whose consecutive states are related by those ensures (`StepsOk`), every completion emitted satisfies `CFacts` against the run's final configuration, log and transcript | **Proved, over abstract runs whose step relation is `Client::step`'s contract** (`client-history`, `tls/engine/proofs/Lib.antt`; the step ensures in `tls/engine/src/lib.rt`) | `tls/engine/specs/Lib.antt` (`CFacts`, `Pm`, `Extends`, `StepsOk`) |
 | At most one completion in any client run (`client-at-most-once`, from the step's `once` ensures); no `AppData` before the completion in any client run (`client-no-early-appdata`, from its `order` ensures) | **Proved, over abstract runs whose step relation is `Client::step`'s contract** | `tls/engine/proofs/Lib.antt` |
 | A run from `new` (CR-8 follow-up): `Client::new` ensures the machine is a client under `cfg` (`CCfgIs`), `complete ≡ false`, and the log's id and starting length as given (`mlog_start ≡ length log.entries`, so 0 for a fresh `new_log`) — the premises `client-history`, `client-at-most-once` and `client-no-early-appdata` need of a concrete fold over `new` and `step`. The run lemmas are exported as `Rattle.tls_engine.specs.Lemmas.Run` (`tls/engine/lemmas/Run.antt`: the transcript- and log-growth lemmas, `pm-grow`, `alldone-ext`, `extends-refl`, `extends-trans`, `run-extends`, `client-history`, the completion counting with `client-at-most-once` and `client-no-early-appdata`, and `server-config-run`), copied with their proofs; the crate's `proofs/` keep their own, unchanged | **Proved** (a wrong `new` ensures and a wrong exported conclusion are each refused) | `Client::new`; `tls/engine/lemmas/Run.antt` |
-| Still open for the client history (as H4 states them): (1) there is no exact functional step twin — the step postconditions are relational; (2) nothing links the transcript to the consumed input bytes; (3) "no completion in a failing step" is not proved; (4) in (1)(b) the validation time is an existential `t`; (5) the theorems are over abstract runs whose step relation is `Client::step`'s ensures, not over a concrete fold of `new` and `step` | **Open** | — |
+| Still open for the client history under CR-6 (I3 client (1)(a)–(d) and (2) beyond `CFacts`): the provenance of the completion facts' CV scheme, certificate scheme, ALPN and SNI, which `CFacts` leaves unconstrained; one transcript decomposition common to `ValOk` and `DoneOk`; and, as H4 states them: (1) there is no exact functional step twin — the step postconditions are relational; (2) nothing links the transcript to the consumed input bytes; (3) "no completion in a failing step" is not proved; (4) in (1)(b) the validation time is an existential `t`; (5) the theorems are over abstract runs whose step relation is `Client::step`'s ensures, not over a concrete fold of `new` and `step` | **Open** | — |
 | The server mirror as stated in INTERFACES.md, over runs; the outbound queue's correspondence | **Open** (the server state invariants above are the proved parts) | — |
 | Server configuration reuse (F-CR7, CR-8): `Server::new(cfg, log, e)` ensures the state's configuration is `cfg` (`CfgIs`); `Server::step` ensures `Extends`, whose server case is now configuration equality; `Server::retire(self) -> ServerConfig`, in any state (after a failure included), ensures it returns the state's configuration; `server-config-run`: the configuration given to `new` is the one `retire` returns after any run of steps. A `Server` invariant (`IsServer`) makes `retire`'s client arm unreachable (proved, and load-bearing: removing it is refused). `ConfigOk` (the leaf's SPKI key is the key's public key) is `ServerConfig`'s type invariant. Each connection takes fresh `ServerEntropy` and a log that must be empty; `retire` consumes the server, so none of the connection's secrets, entropy, transcript or log stays reachable | **Proved** | `Server::new`, `Server::step`, `Server::retire`; `tls/engine/specs/Lib.antt` (`CfgIs`, `IsServer`), `tls/engine/proofs/Lib.antt` (`cfgis-ext`, `isserver-ext`, `server-config-run`) |
 | Public observations (F-CR9, in part, CR-8): `HandshakeFacts`' accessors equal their fields; on both roles `log_id` and `log_start` equal the state's recorded log id and starting length (with `ident`/`fresh` above), and `write_side`, `read_side`, `status` and `complete` equal the §5.5 twin's `wside`, `rside`, `status` and `complete`; the client's `validation_error()` is the `ValidationError` recorded when `validate_server` refused the chain (`mrefused`), a category finer than the alert (several refusals share `bad_certificate`) | **Proved** (projections: each `ensures` equality with the model) | `tls/engine/src/lib.rt` |
 | F-CR9's remaining requests: (1) the link from `validation_error() ≡ Some e` to "this connection emitted `Fail(validation_alert e)`" is proved in `client_message`, not at `Client::step`; (2) there is no general failure-stage category; (3) admitted `AppData` and accepted sends have no count or accessor beyond the `AppOrd` ordering | **Open** | — |
+| Public guarantees not exported (Astra's final library review, finding 6): neither public `step` constrains `consumed` against the event (it is the internal queue and record equations that do); `output()` and `log()` have no projection postconditions; `Server::new` states no starting log identity or length (unlike `Client::new`); and the server's `Extends` preserves only the configuration, not the log and transcript as the client's does | **Open** | — |
 | I3 (4): in `Connected` a running client writes under the client application key and IV of its `AppSecrets`, and the server under its server application key from its flight on (`EngOk`); those secrets are H5's `ApSecrets` of the handshake secret over a prefix of the held transcript (`AppOk`); sealing advances only the sequence number | **Proved** as an engine invariant; which prefix (through the server Finished) is not stated, and the handshake secret's derivation (the `derived` row above) has its stated gaps, so full I3 (4) is **open** | `Engine`'s `epochs` invariant, `tls/engine/spec/lemmas/Keys.antt` |
 | No `AppData` before `HandshakeComplete`: the only emitter requires `Connected` and the completion flag | **Proved** for `deliver`; for the client over runs, see `client-no-early-appdata` above; for the server over runs **open** | `deliver` |
 | After a step that leaves the connection not running, no established connection secrets remain in the role state: no hybrid private state (zeroed), handshake or application secrets, peer or unused entropy (RFC 9846 §6; the §5.5 twin's failure transition also drops both record epochs); the log, transcript and configuration stay as evidence — the configuration keeps the server's long-term `TlsLeafKey`, and an engine built with a non-empty log holds its private state or entropy until its first step. This is unreachability, not wiping | **Proved** (`ensures retired` on both `step`s) | `Client::step`, `Server::step`, `Engine::retire` |
@@ -413,8 +445,9 @@ Not exercised by any executable test, with what covers them instead:
   `server_auth`'s exact failure contract (proved).
 
 Planted bugs in D2, each alone in a disposable copy and then reverted; "proofs" means the
-crate's build refused it (the goals and diffs are in the workers' reports, collected in
-`rattle/logs/tls-d2/plants-after-review.md` for the plants made after the review),
+crate's build refused it (the mutations and the refusal diagnostics are in this repository:
+`docs/plants/D2-records.md` reproduces the workers' plant records verbatim, and
+`docs/plants/D2-lead.md` has the lead's),
 "tests" means a D2 suite failing on a build of the planted driver, and *neither* means
 neither refused it:
 
@@ -438,8 +471,8 @@ neither refused it:
 | Accepting a matching successful CertificateVerify entry that predates the connection | not demonstrated as a mutation: excluded by the fresh-log rule (`fresh`), and `CryptoLog` exposes only `id()` and `len()`, so a scan for a matching entry cannot be written | — |
 | The log replaced by a fresh `CryptoLog` after validation, before the CertificateVerify | refused (`ident: log.id ≡ log_id`, and `ValOk`'s log prefix) | — |
 | A dropped dummy CCS changing the read state: in the code (the read `Protection` closed; D1 has no call that only advances the sequence number); in the twin (the sequence number advanced) | refused (`open_record` equals its twin) | not run on a planted driver (a closed or advanced read state would fail the later records of `engine_events.py`'s CCS placements; that is a prediction) |
-| CR-8's ensures and invariant (H4's P1–P10): the configuration changed in a step; `retire` returning another configuration; the `IsServer` invariant removed; closure and log accessors returning the wrong field; the validation error recorded from the wrong branch | all refused (H4's hand-back report on `d2-crs`) | — |
-| The client history ensures and run theorems (`history`, `extends`, `once`, `order`; `client-history`, `client-at-most-once`, `client-no-early-appdata`): five plants | all refused (H4's hand-back report on `d2-history`, relayed by the coordinator; the diffs and goals are in that report) | — |
+| CR-8's ensures and invariant (H4's P1–P10): the configuration changed in a step; `retire` returning another configuration; the `IsServer` invariant removed; closure and log accessors returning the wrong field; the validation error recorded from the wrong branch | all refused (`docs/plants/D2-records.md`, CR-8) | — |
+| The client history ensures and run theorems (`history`, `extends`, `once`, `order`; `client-history`, `client-at-most-once`, `client-no-early-appdata`): five plants | all refused (`docs/plants/D2-records.md`, the client history) | — |
 | `HandshakeFacts.group` from a constant (0x11EC) instead of the ServerHello: in the server's facts; in the server's state; in the client | the server's two: refused (`complete_server`'s precondition; the `negotiated` invariant); the client's: ***neither*** — provably the received group under the singleton profile (row 8 accepts only 0x11EC); a control plant with 0x001D was refused | the client's: ***neither*** (`handshakes.py` 12/12, `matrix.py` 35/35 on the planted driver) |
 | The server's ALPN fact from the constant `HTTP11`; its state's ALPN from the constant; its state's CertificateVerify scheme from the constant 0x0905 | the facts' ALPN: refused (`complete_server`'s precondition); the state's ALPN and CV scheme: accepted — provably equal values under the fixed serializers, so ***neither*** at proof level (these are value equalities; they cannot enforce the origin of an equal singleton value) | not run |
 | The handshake secrets from the wrong share: the client finishing with a zero share instead of the ServerHello's; the client deriving before absorbing the ServerHello; the server responding to a zero share instead of the ClientHello's | refused (the `derived` invariants: `finish_result … ≡ Ok shared`, `HsSecrets` over the transcript through the ServerHello, `respond_result … ≡ Ok (ss, shared)`) | — |
@@ -488,7 +521,8 @@ python3 -I tests/gcm_cavp.py bazel-bin/cli/tlscli
 python3 -I tests/wycheproof.py bazel-bin/cli/tlscli
 python3 -I tests/illustrated.py bazel-bin/cli/tlscli
 python3 -I tests/records.py bazel-bin/cli/tlscli
-python3 -I tests/differential.py bazel-bin/cli/tlscli 2000 1   # count, seed
+python3 -I tests/differential.py bazel-bin/cli/tlscli 2000 1   # count, seed: 38,049 requests
+python3 -I tests/differential.py bazel-bin/cli/tlscli 2000 2   # the second seed: 38,131 requests
 python3 -I tests/openssl_session.py bazel-bin/cli/tlscli      # needs the openssl command, 3.5 or later
 python3 -I tests/protocol.py bazel-bin/cli/tlscli
 python3 -I tests/handshakes.py bazel-bin/cli/tlscli          # D2; needs openssl 3.5 or later
@@ -500,9 +534,11 @@ python3 -I tests/reuse.py bazel-bin/cli/tlscli
 
 From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a shared machine
 (under `nice`) at D1, most of it checking Rattle's standard library. D1's verdict driver had
-SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1`; the D2 driver,
-which links every D1 and D2 crate, has SHA-256
-`138830c9c938a102c1419911d8cb352948140f1c4eaad7391701820ce1f65da6`, built against rattle-http's shared crate
+SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1` (historical). The final
+D2 driver, which links every D1 and D2 crate and depends on the record KATs' crate, has SHA-256
+`138830c9c938a102c1419911d8cb352948140f1c4eaad7391701820ce1f65da6` (its `tlscli.verdict` too; adding
+the ghost-only KATs' crate to its dependencies left the executable unchanged and put the 19
+record-level answers under its verdict), built against rattle-http's shared crate
 at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`; builds
 from 19:24 UTC on 20 December saw rattle-pki's working tree at ef67e27, whose change is
 confined to its `pki/` package and documents, which D2 does not use: `decode`, `spec` and

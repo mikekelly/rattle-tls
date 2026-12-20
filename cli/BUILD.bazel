@@ -1,7 +1,9 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# The test driver, as a proved whole program with every D1 and D2 library it calls: its verdict says
-# that the executable refines the program's MIR. It reads requests on stdin and prints answers.
+# The test driver, as a proved whole program with every D1 and D2 library it calls, and the record
+# known answers' crate: its verdict says that the executable refines the program's MIR, and its
+# dependency closure holds every known answer the README claims. It reads requests on stdin and
+# prints answers.
 rattle_binary(
     name = "tlscli",
     deps = [
@@ -9,6 +11,9 @@ rattle_binary(
         "//gcm:aesgcm",
         "//keys:tls13keys",
         "//record:tls13record",
+        # The record-level AES-256-GCM known answers, so that the driver's verdict covers them too
+        # (CONVENTIONS' "Proved": in the proved driver's dependency closure).
+        "//rfc9846/record/kats:rfc9846recordkats",
         "//tls/accept:tls_accept",
         "//tls/engine:tls_engine",
         "//tls/msg:tls_msg",

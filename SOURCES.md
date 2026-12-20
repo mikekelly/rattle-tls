@@ -119,3 +119,65 @@ fd9060c16815f684c38c077728bd88bfa640ce26df987fc64d53fc108f62f3f0  third_party/ve
     6a33cceaa5e1b6518923d9d04ffaa738bad0417806b3c94a995484e140f5cbc0  third_party/ietf/rfc6066.txt
     ba122aee58871c604c9e98e2c9f81d5042e4056bd497cd41e23ad80fe3123222  third_party/ietf/rfc7301.txt
 ```
+
+## Upstream Git blob IDs
+
+For every file copied unchanged from a Git repository, the blob ID at the pinned commit (`git
+rev-parse COMMIT:PATH` upstream) and the local file's `git hash-object`, which are equal. Verilith's,
+Wycheproof's and The Illustrated TLS 1.3's were read from GitHub's API at the pinned commits on 20
+December 2026; rattle-pki's from its local checkout at `d582498`.
+
+```
+# Verilith 8dd0ab8ec4098521861274190834c40ecb160417
+6758fac44dab6d7ad74ee619ef8e9d77c85457e0  crates/aes/src/spec.rs  ->  third_party/verilith/aes-spec.rs
+370dfdd2bf65a110a9c0ba6bd0e062b3fb2ee38a  crates/simd/src/aes.rs  ->  third_party/verilith/simd-aes.rs
+91b3c419b2ce338b95e96ca889158ce857d1661c  crates/aes/tests/vectors.rs  ->  third_party/verilith/aes-tests-vectors.rs
+40463626e64fd016094ba8c9076e9f49e1964ea9  LICENSE-MIT  ->  third_party/verilith/LICENSE-MIT
+c98d27d4f32d56e56f13de73a08ab44b2947ccf5  LICENSE-APACHE  ->  third_party/verilith/LICENSE-APACHE
+# C2SP Wycheproof cb2308fa39a7451e03405ef4796d62dc9924d82d
+223f53cad33d78013ed635d94889836c036e1d58  testvectors_v1/aes_gcm_test.json  ->  testdata/wycheproof/aes_gcm_test.json
+7a4a3ea2424c09fbe48d455aed1eaa94d9124835  LICENSE  ->  testdata/wycheproof/LICENSE
+# The Illustrated TLS 1.3 67adca03a49ece2e4252ec5142094eff3950bb90
+e16aef501d8c4477d9955cf6720b006919269558  LICENSE.txt  ->  testdata/illustrated-tls13/LICENSE
+15d1fb4487defdec1ed93606d67ac87b5706487c  captures/keylog.txt  ->  testdata/illustrated-tls13/keylog.txt
+8f87187b807b854f8edab91c9fd6f43da2bd74bc  captures/caps/clientccs  ->  testdata/illustrated-tls13/caps/clientccs
+d458f0b213baee8b7099d6b0fc38e5e2bed31c48  captures/caps/clientdata  ->  testdata/illustrated-tls13/caps/clientdata
+179980edb3bd8a5b5c74cc2ce9a6f213ce9a4b28  captures/caps/clientencdata  ->  testdata/illustrated-tls13/caps/clientencdata
+8f6e3c1b2f69c259da318ee8f48b1f03e3766c43  captures/caps/clientencfinished  ->  testdata/illustrated-tls13/caps/clientencfinished
+4e94535cd9120b4e3f8aeb094bed842dd736cd03  captures/caps/clientfinished  ->  testdata/illustrated-tls13/caps/clientfinished
+dae6d676159d4a4aff14c522ff02fbcd4f5a5db0  captures/caps/clienthello  ->  testdata/illustrated-tls13/caps/clienthello
+8f87187b807b854f8edab91c9fd6f43da2bd74bc  captures/caps/serverccs  ->  testdata/illustrated-tls13/caps/serverccs
+a29d9697ed14d33bf208ddcee3417443fae8700e  captures/caps/servercert  ->  testdata/illustrated-tls13/caps/servercert
+7d15d4cc10d0b4163aa7f70605a5a4833392a41b  captures/caps/servercertverify  ->  testdata/illustrated-tls13/caps/servercertverify
+12efbc650586e79bc64fe2da059d5183d51997ae  captures/caps/serverdata  ->  testdata/illustrated-tls13/caps/serverdata
+55358cc0b4b4cbe5862414f4f2a62c9701f77bb8  captures/caps/serverenccert  ->  testdata/illustrated-tls13/caps/serverenccert
+42a5a2311d23794f91e045eedf7c09ce27ed6f1f  captures/caps/serverenccertverify  ->  testdata/illustrated-tls13/caps/serverenccertverify
+22bab3c9ad2f36beaf0ca376ce27ad11685f32c5  captures/caps/serverencdata  ->  testdata/illustrated-tls13/caps/serverencdata
+c0ae12ac8bfbf61e9b14c9f8556d992387ecec56  captures/caps/serverencextensions  ->  testdata/illustrated-tls13/caps/serverencextensions
+f889afc1455ac7f138e48543c6e67492f4202e9c  captures/caps/serverencfinished  ->  testdata/illustrated-tls13/caps/serverencfinished
+ab750039dc66511a0c78f9345f38a44ba5f36a22  captures/caps/serverencticket1  ->  testdata/illustrated-tls13/caps/serverencticket1
+aa9dd32d4d840e92c349bd2f276fd0c3ed81c1c7  captures/caps/serverencticket2  ->  testdata/illustrated-tls13/caps/serverencticket2
+4db86525903a7f9cc2cd6f2adbba3a2814d8f655  captures/caps/serverextensions  ->  testdata/illustrated-tls13/caps/serverextensions
+172a44127a7356fcc69b50120dcb134679b9cae9  captures/caps/serverfinished  ->  testdata/illustrated-tls13/caps/serverfinished
+a1e4edf2ba425256cf6e371c0a439531c7d17827  captures/caps/serverhello  ->  testdata/illustrated-tls13/caps/serverhello
+36946b63d1808d7d0a654f199d5090b18f491702  captures/caps/serverticket1  ->  testdata/illustrated-tls13/caps/serverticket1
+4bc05494e7e35154f1e5b5129cfbf1887edda6ab  captures/caps/serverticket2  ->  testdata/illustrated-tls13/caps/serverticket2
+# rattle-pki d582498
+a1ddc944aa106d140e48d3ef914436da3c656c9f  testdata/chain1/boot.der  ->  testdata/pki/chain1/boot.der
+0e0fc1554e7fa41f51018c4188e7316647afee90  testdata/chain1/csr.der  ->  testdata/pki/chain1/csr.der
+6a9c8548dea8e63ead89e76e3be87e95f2d9adf1  testdata/chain1/int.der  ->  testdata/pki/chain1/int.der
+967e4c331be7fddc1b52b5fb5b951c4452b1d0b8  testdata/chain1/leaf.der  ->  testdata/pki/chain1/leaf.der
+590b08cbd4d4d25893fb0f5ef4643390601c2f96  testdata/chain1/o-csr.der  ->  testdata/pki/chain1/o-csr.der
+1923b25e0fcb8a8427fd00c053d60198421d7699  testdata/chain1/o-int.der  ->  testdata/pki/chain1/o-int.der
+76d8d485125db9a0213cc305de24b6ba12563135  testdata/chain1/o-leaf.der  ->  testdata/pki/chain1/o-leaf.der
+f4eea68ca276ac78d2ea6625fc551c62ff5ed153  testdata/chain1/o-root.der  ->  testdata/pki/chain1/o-root.der
+9ef5b28edcaa186d60e795a0ddebf74dc414c7d5  testdata/chain1/root.der  ->  testdata/pki/chain1/root.der
+b7b3de68ba1d4659cc1cee615f8082861c7ad136  testdata/chain2/boot.der  ->  testdata/pki/chain2/boot.der
+aac5c2b49c727397e9f6cf6606e59bd110813e03  testdata/chain2/csr.der  ->  testdata/pki/chain2/csr.der
+f7ccd3c6b475455d0f29b9facce5206b844b6bf6  testdata/chain2/int.der  ->  testdata/pki/chain2/int.der
+8d416aed0f46a62c2f1504411b108721492eaafe  testdata/chain2/leaf.der  ->  testdata/pki/chain2/leaf.der
+8c1ac497491f5db187172463e653781c5c3a48ec  testdata/chain2/root.der  ->  testdata/pki/chain2/root.der
+```
+
+The RFCs in `third_party/ietf/` come from the RFC Editor's site, not a Git repository; their
+SHA-256 values above identify them.
