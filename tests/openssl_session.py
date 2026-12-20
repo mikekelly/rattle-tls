@@ -2,7 +2,9 @@
 
     python3 -I tests/openssl_session.py bazel-bin/cli/tlscli
 
-Evidence boundary: this exercises no Rattle peer. Two OpenSSL endpoints (Python `ssl` over
+Evidence boundary: this exercises no Rattle peer, and it checks the profile's cryptographic
+algorithms and record layer, not the whole programme profile (ALPN, SNI and the strict
+extension policy are D2's). Two OpenSSL endpoints (Python `ssl` over
 memory BIOs, in one process, on no socket) run the profile: TLS 1.3, TLS_AES_256_GCM_SHA384,
 X25519MLKEM768, an ML-DSA-65 leaf for `example.test` under an ML-DSA-87 intermediate and root,
 all generated for this run by the `openssl` command in a temporary folder. OpenSSL is restricted
@@ -173,7 +175,7 @@ def chain_facts(cert_msg):
         e = int.from_bytes(rest[3 + n:5 + n], "big")
         rest = rest[5 + n + e:]
         cert = x509.load_der_x509_certificate(der)
-        spki = cert.public_key_algorithm_oid.dotted_string if hasattr(cert, "public_key_algorithm_oid") else "?"
+        spki = cert.public_key_algorithm_oid.dotted_string if hasattr(cert, "public_key_algorithm_oid") else None
         out.append((len(der), cert.signature_algorithm_oid.dotted_string, spki))
     return out
 
@@ -229,7 +231,7 @@ def run_in(binary, d):
 
     # The server's handshake records: everything up to and including its Finished.
     k, v = keys("SERVER_HANDSHAKE_TRAFFIC_SECRET")
-    n_hs, flight, opened = 0, b"", []
+    n_hs, flight, opened, hs_types = 0, b"", [], []
     for r in s_prot:
         out = answers(binary, [f"open-records {k} {v} {','.join(x.hex() for x in s_prot[:n_hs + 1])}"])[0].split()
         last = out[-1]
@@ -237,6 +239,7 @@ def run_in(binary, d):
             break
         n_hs += 1
         t, c = last.split(":")
+        hs_types.append(int(t))
         flight += bytes.fromhex(c)
         ms = messages(flight)
         if ms and ms[-1][0] == 20 and len(ms[-1]) == 4 + int.from_bytes(ms[-1][1:4], "big"):
@@ -285,7 +288,8 @@ def run_in(binary, d):
         (scheme == "0905", "CertificateVerify 0x0905 (ML-DSA-65)"),
         (len(chain) == 2 and chain[0][1] == OID_MLDSA87 and chain[1][1] == OID_MLDSA87,
          "leaf and intermediate signed with ML-DSA-87"),
-        (chain[0][2] in (OID_MLDSA65, "?"), "leaf key ML-DSA-65"),
+        (chain[0][2] == OID_MLDSA65, "leaf key ML-DSA-65 (fails if cryptography cannot report it)"),
+        (hs_types == [22] * len(hs_recs), "every server handshake record has inner type 22"),
         (flight_bytes > 17000 and len(hs_recs) >= 2, "server flight over 17 KB in several records"),
         (ok_s and vf == "true", "server Finished"),
         (ok_c, "client Finished"),

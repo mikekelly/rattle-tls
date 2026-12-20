@@ -69,8 +69,9 @@ def next_secret(secret):
 
 
 # Record protection (§5), as PLAN §4 freezes it. Seal errors: "closed", "invalid_record",
-# "key_limit". Open errors: "alert:unexpected_message" (10), "alert:bad_record_mac" (20),
-# "alert:record_overflow" (22), "alert:decode_error" (50), "closed", "exhausted".
+# "key_limit". Open errors: "alert:10" (unexpected_message), "alert:20" (bad_record_mac),
+# "alert:22" (record_overflow), "alert:50" (decode_error), as the driver prints the codes that
+# `Alert::code` gives; "closed", "exhausted".
 MAX_PLAIN = 2 ** 14
 MAX_INNER = 2 ** 14 + 1
 MAX_CIPHER = 2 ** 14 + 256
@@ -130,32 +131,32 @@ class Direction:
 
     def _open(self, header, body):
         if header[0] != 23:
-            return "alert:unexpected_message"
+            return "alert:10"
         length = int.from_bytes(header[3:5], "big")
         if length != len(body):
-            return "alert:decode_error"
+            return "alert:50"
         if length > MAX_CIPHER:
-            return "alert:record_overflow"
+            return "alert:22"
         if self.seq >= SEQ_LAST:
             return "exhausted"
         try:
             inner = AESGCM(self.key).decrypt(nonce(self.iv, self.seq), body, header)
         except InvalidTag:
-            return "alert:bad_record_mac"
+            return "alert:20"
         if len(inner) > MAX_INNER:
-            return "alert:record_overflow"
+            return "alert:22"
         end = len(inner)
         while end > 0 and inner[end - 1] == 0:
             end -= 1
         if end == 0:
-            return "alert:unexpected_message"
+            return "alert:10"
         ctype, content = inner[end - 1], inner[:end - 1]
         if ctype not in (21, 22, 23):
-            return "alert:unexpected_message"
+            return "alert:10"
         if ctype in (21, 22) and not content:
-            return "alert:unexpected_message"
+            return "alert:10"
         if ctype == 21 and len(content) != 2:
-            return "alert:decode_error"
+            return "alert:50"
         return (ctype, content)
 
 

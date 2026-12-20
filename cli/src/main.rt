@@ -31,8 +31,9 @@
 //!   is `TYPE:CONTENT:PADDING` (TYPE and PADDING decimal; PADDING at most 65535) and its answer
 //!   the record, or `closed`, `invalid_record` or `key_limit`; for `open-records` an item is a
 //!   record (at least the 5 bytes of its header; the rest is the body) and its answer
-//!   `TYPE:CONTENT`, or `alert:unexpected_message`, `alert:bad_record_mac`,
-//!   `alert:record_overflow`, `alert:decode_error`, `closed` or `exhausted`. In both, the item
+//!   `TYPE:CONTENT`, or `alert:CODE` with the alert's code from `Alert::code` (10
+//!   unexpected_message, 20 bad_record_mac, 22 record_overflow, 50 decode_error), `closed` or
+//!   `exhausted`. In both, the item
 //!   `?` answers `SEQUENCE/SEALS_LEFT`, and `x` calls `close` and answers `x`;
 //! - `frame PROTECTED BUFFER` (PROTECTED `0` or `1`): `split_record`, `need`, `record N` or
 //!   `overflow`;
@@ -290,7 +291,7 @@ mod schedule {
 /// Record protection requests.
 mod records {
     use super::text;
-    use tls13record::{Alert, Framing, OpenError, Protection, SealError};
+    use tls13record::{Framing, OpenError, Protection, SealError};
 
     fn push_state(out: &mut Vec<u8>, p: &Protection) {
         text::push_number(out, p.sequence());
@@ -374,10 +375,10 @@ mod records {
                     out.push(b':');
                     text::push_field(&mut out, content.as_slice());
                 }
-                Err(OpenError::Alert(Alert::UnexpectedMessage)) => out.extend_from_slice(b"alert:unexpected_message"),
-                Err(OpenError::Alert(Alert::BadRecordMac)) => out.extend_from_slice(b"alert:bad_record_mac"),
-                Err(OpenError::Alert(Alert::RecordOverflow)) => out.extend_from_slice(b"alert:record_overflow"),
-                Err(OpenError::Alert(Alert::DecodeError)) => out.extend_from_slice(b"alert:decode_error"),
+                Err(OpenError::Alert(alert)) => {
+                    out.extend_from_slice(b"alert:");
+                    text::push_number(&mut out, alert.code() as u64);
+                }
                 Err(OpenError::Closed) => out.extend_from_slice(b"closed"),
                 Err(OpenError::Exhausted) => out.extend_from_slice(b"exhausted"),
             }

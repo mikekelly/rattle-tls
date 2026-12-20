@@ -47,6 +47,8 @@ def main():
             wanted.append(f"ok {hx(bytes.fromhex(r['PT']))}")
             counts["decrypt pass"] += 1
         labels.append(f"decrypt PTlen={r['PTlen']} AADlen={r['AADlen']} Count={r['Count']}")
+    assert dict(counts) == {"encrypt": 375, "encrypt skipped": 7500, "decrypt pass": 184,
+                            "decrypt FAIL": 191, "decrypt skipped": 7500}, counts
     out = answers(binary, lines)
     check("gcm_cavp", lines, wanted, out, labels)
     print("gcm_cavp: " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))

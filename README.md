@@ -69,13 +69,23 @@ included); a `Protection` refuses what RFC 9846 §5 forbids. A direction's trans
 | invalid seal request: type not 21, 22 or 23; empty handshake; alert not exactly 2 bytes; inner plaintext over 2^14 + 1 | unchanged | unchanged | `InvalidRecord` |
 | send budget spent (2^24 seals under one key, below §5.5's 2^24.5) | unchanged | unchanged | `KeyLimit` |
 | receive failure, checked in this order: outer type not 23 (`unexpected_message`); length field not the body's (`decode_error`); body over 2^14 + 256 (`record_overflow`, before decryption); AEAD failure (`bad_record_mac`); inner plaintext over 2^14 + 1 (`record_overflow`); no non-zero byte, unknown inner type, empty handshake or alert (`unexpected_message`); alert of 1 or over 2 bytes (`decode_error`) | unchanged | terminal | `Alert(..)` |
-| receive at sequence number 2^64 − 1 (checked before decryption) | unchanged | unchanged | `Exhausted` |
+| receive at sequence number 2^64 − 1, once the header checks above have passed (checked before decryption) | unchanged | unchanged | `Exhausted` |
 | anything on a terminal direction | unchanged | terminal | `Closed` |
 
-`seals_left()` lets the caller start a KeyUpdate or close while one record is still allowed.
-A terminal direction does not by itself end the connection: the handshake layer must close
-both directions after an alert. The stateless `aesgcm` relies on its caller for IV
-uniqueness; `Protection` derives each nonce from its own sequence number.
+`seals_left()` lets the caller close (the phase-1 profile has no KeyUpdate) while one record
+is still allowed. These are the rules of one direction's record protection, not the whole of
+RFC 9846's record layer; the handshake layer (D2) owns the rest:
+
+- the budget and the sequence number belong to one `Protection`; a new one with the same key
+  and IV starts again at 0, so uniqueness across instances and key epochs is the caller's, as
+  is IV uniqueness for the stateless `aesgcm`;
+- a well-formed 2-byte alert is delivered like any record (the sequence number advances); the
+  caller interprets it (`close_notify`, `user_canceled`, fatal alerts);
+- a terminal direction does not by itself end the connection: the caller must close both
+  directions after an `Alert`, and dispose of the keys, which the terminal state keeps;
+- `split_record` frames and classifies lengths only; `Overflow` is connection-fatal for the
+  caller; the CCS window, the ban on interleaving inside a fragmented handshake message and
+  record boundaries at key changes are the handshake layer's.
 
 ## What is proved, and what is only tested
 
@@ -125,18 +135,18 @@ fragment         ensures { result ≡ rec.fragments stream.now max }
 | Every call of `open`'s decrypting helper has an established tag equal to the twin's tag of exactly this key, IV, AAD and ciphertext (its `requires`) | **Proved** | `gcm/src/lib.rt` (`decrypt_verified`) |
 | No other path of `open` computes plaintext before the tag check | **Reviewed** in the source; a precondition is a logical obligation, not a theorem about the order of computation | `gcm/src/lib.rt` |
 | On the twin: `open k iv a (seal k iv a p) = Some p` within the limits; GCTR is its own inverse and preserves length; blocks convert both ways; padding and the length block are exact; the last permitted block uses counter 0xffffffff (M2d) | **Proved** | `sp80038d/lemmas/RoundTrip.antt`, `Facts.antt` |
-| `tls13keys` computes the twin exactly: HKDF-Extract; Expand-Label and Derive-Secret with their refusals (output unchanged); every secret of the 1-RTT schedule without PSK; traffic keys and IVs; finished_key, verify_data and `verify_finished` (↔ an exact 48-byte match); `traffic upd` (M3) | **Proved** | `keys/src/lib.rt`, `keys/proofs/` |
+| `tls13keys` computes the twin exactly: HKDF-Extract; Expand-Label and Derive-Secret with their refusals (output unchanged); every secret of the 1-RTT schedule without PSK (no binder, early-traffic or resumption secrets: the profile has no PSK or resumption); traffic keys and IVs; finished_key, verify_data and `verify_finished` (↔ an exact 48-byte match); `traffic upd` (M3) | **Proved** | `keys/src/lib.rt`, `keys/proofs/` |
 | One-block Expand equals RFC 5869's general Expand for L ≤ 48; a transcript hash equal to SHA-384 of the messages gives Derive-Secret and verify_data over those messages (the corollary the handshake uses) | **Proved** (lemmas on the twin) | `rfc9846/keys/lemmas/Expand.antt` |
-| `Protection`, `split_record` and `fragment` compute the twin of RFC 9846 §5 exactly, every refusal and transition of the table above included; the transition table holds as theorems of the twin; `split` ignores bytes after its first frame (M4) | **Proved** | `record/src/lib.rt`, `record/proofs/`, `rfc9846/record/lemmas/Machine.antt` |
+| `Protection`, `split_record` and `fragment` compute the twin of RFC 9846 §5 exactly, every refusal and transition of the table above included; the effect of each kind of outcome on the state (advance, unchanged, terminal) holds as theorems of the twin, while which error each input gets comes from the step definitions and the code's equalities with them; `split` ignores bytes after its first frame (M4) | **Proved** | `record/src/lib.rt`, `record/proofs/`, `rfc9846/record/lemmas/Machine.antt` |
 | On the twin: an active direction that seals a record, and an active direction with the same key, IV and sequence number that opens it, give back its type and content (M4); a stream cut by `fragments … 2^14`, sealed as handshake records in sequence and opened in sequence with the budget left, gives back its pieces, whose concatenation is the stream (M5) | **Proved**, with no hypothesis on the AEAD (from M2d) | `rfc9846/record/lemmas/RoundTrip.antt`, `Flight.antt`, `Facts.antt` |
 | All of `aes256`, `aesgcm`, `tls13keys` and `tls13record` is `#[total]`: no panic, every index in bounds, no arithmetic overflow, every loop terminates. Every precondition is on a private function and proved at every call | **Proved** | `*/src/` |
-| The twins give the published answers on 105 vectors: FIPS 197 C.3 (2001) and the A.3 expanded key, 4 AESAVS entries; McGrew–Viega GCM cases 13–16 (seal and open), 2 Wycheproof and GHASH intermediates; the whole SHA-384 key schedule and both Finished values of a real session (The Illustrated TLS 1.3 Connection), a 3-block HKDF-Expand (against `cryptography`) and `traffic upd` (against an independent Python model, since the session has no KeyUpdate); 50 record-layer answers (nonces, padding scans, framing, fragmentation, every refusal) and 19 record-level AES-GCM answers (trace records opened and resealed byte for byte, authenticated malformed records) | **Proved**, by `refl`: AnTT's kernel runs the twin | `*/lemmas/Kats.antt`, `rfc9846/record/kats/lemmas/Records.antt` |
+| 105 known-answer and boundary checks, proved by kernel computation, including published vectors and independently generated examples: FIPS 197 (2001) C.3 and the A.3 expanded key, 4 AESAVS entries; McGrew–Viega GCM cases 13–16 (seal and open), 2 Wycheproof vectors, GHASH intermediates and a GF(2^128) identity; the SHA-384 key schedule and both Finished values of a real session (The Illustrated TLS 1.3 Connection; the server handshake key and IV only, the other three pairs being tested on the executable), a 100-byte HKDF-Expand (all of T(1) and T(2) and 4 bytes of T(3), against `cryptography`) and `traffic upd` (against an independent Python model, since the session has no KeyUpdate); 50 record-layer checks (nonces, padding scans, framing, fragmentation, refusals of each kind, worked by hand) and 19 record-level AES-GCM checks (trace records opened and resealed byte for byte; authenticated malformed records sealed by `cryptography`). Not every refusal has a kernel check (an authenticated oversized inner plaintext, for one, is tested on the executable only) | **Proved**, by `refl`: AnTT's kernel runs the twin | `*/lemmas/Kats.antt`, `rfc9846/record/kats/lemmas/Records.antt` |
 | The twins say what FIPS 197, SP 800-38D, RFC 5869 and RFC 9846 say | **Reviewed** definition by definition | [docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md) |
 | The test driver, linked with the libraries, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR, up to the aborts for lack of a resource that the backend theorem allows | **Proved**: the driver's verdict | `cli/` |
 | The driver parses requests, prints answers, exits 2 at a malformed request and 1 at input that is not UTF-8 | **Tested only** | `tests/protocol.py` |
 | A live OpenSSL 3.5.5 session in the profile (X25519MLKEM768, ML-DSA-65/87 chain, 17.9 KB server flight in 4 records) is opened record by record from its keylog, and both Finished values recomputed | **Tested only**; exercises no Rattle peer, and the keylog does not include the hybrid secret | `tests/openssl_session.py` |
-| SHA-384 and HMAC-SHA-384 compute HACL*'s specification | **Proved in rattle-sha2** (c8a2f37), and linked here | rattle-sha2's README |
-| The code runs in constant time | **Not claimed.** In the source: AES's S-box lookups, in every AES call (key expansion, each block, GCTR's and the tag's), are indexed by secret bytes, a cache-timing channel on shared hardware; GF(2^128) multiplication, GHASH and GCTR have no branch or index that depends on a secret; `open`'s tag and `verify_finished`'s MAC are compared in full (OR of XORs) with one branch on the result; the padding scan's length depends on the (authenticated) padding; every other branch tests lengths, the sequence number, the closed flag or public header bytes. Rattle makes no claim about timing, nothing here checks the machine code, and no timing theorem follows from executable refinement | [docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md) |
+| SHA-384 and HMAC-SHA-384 compute rattle-sha2's AnTT twin (whose agreement with HACL*'s F* specification, on its stated domain, is reviewed there) | **Proved in rattle-sha2** (c8a2f37), and linked here | rattle-sha2's README and `docs/SPEC-REVIEW.md` |
+| The code runs in constant time | **Not claimed.** The source-level shape is in [docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md#source-level-shape): in short, AES's S-box lookups, in every AES call (key expansion, each block, GCTR's and the tag's), are indexed by secret bytes, a cache-timing channel on shared hardware; GF(2^128) multiplication is branch-free and GHASH's and GCTR's own control flow uses public lengths; `open`'s tag and `verify_finished`'s MAC are compared in full (OR of XORs) with one branch on the result, after `verify_finished` returns early on a length other than 48; and, after authentication, `Protection::open` branches on the decrypted inner content type (which record protection otherwise conceals) and its padding scan and content copy take time that depends on the (authenticated) padding and content lengths; `seal` branches on the type it is given. Rattle makes no claim about timing, nothing here checks the machine code, and no timing theorem follows from executable refinement | [docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md#source-level-shape) |
 | Secrets are wiped | **Not done.** Round keys, the hash subkey, HKDF intermediates and record keys are left in memory | |
 
 The tests are (each runs as `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; counts as of the
@@ -169,7 +179,7 @@ last run):
   every header split, of two records and part of a third, of headers declaring 2^14, 2^14 + 1,
   2^14 + 256, 2^14 + 257 and 65,535 bytes, protected and not; fragmentation of streams of 0 to
   40,000 bytes at representative maxima, and flights of up to 40,000 bytes fragmented, sealed,
-  opened and joined. 180 requests agree.
+  opened and joined; a failure after progress (a forged third record after two good ones, then the real third, refused as `closed`); and two flights of 17,107 and 40,000 bytes composed on the executable alone, each request fed the driver's previous answer. 187 requests agree.
 - `tests/differential.py`: random requests against `cryptography` 46.0.5 (OpenSSL 3.5.5) and
   `tests/model.py`: AES-GCM seals and opens with AAD of 0–300 bytes and texts of 0–600 bytes
   clustered at block boundaries, and of 16,385 bytes; each opened again with one bit of the
@@ -177,18 +187,24 @@ last run):
   of 0–255, outputs of 0–48, and refusals for an empty label, a 250-byte label, a 256-byte
   context and outputs over 48), Derive-Secret, traffic keys, Finished, `verify_finished` (right,
   flipped and short MACs), `traffic upd`, the full schedule with 64-byte and other shared
-  secrets, and record sessions. Seeds 1 and 2 with 2,000 rounds each: 32,115 and 32,108
+  secrets, record sessions, a 49-byte Finished with the right 48-byte prefix (refused) and `derive` with 249- and 250-byte labels. Seeds 1 and 2 with 2,000 rounds each: 38,049 and 38,131
   requests, all agree.
 - `tests/openssl_session.py`: the live session above. It prints and checks the negotiated suite
   (0x1302), group (0x11EC), CertificateVerify scheme (0x0905) and the chain's signature
   algorithms (ML-DSA-87 for leaf and intermediate, an ML-DSA-65 leaf key), and the versions of
-  Python's `ssl` and of `cryptography`'s OpenSSL. 9 checks pass.
+  Python's `ssl` and of `cryptography`'s OpenSSL, and requires every server handshake record's
+  inner type to be 22. It checks the profile's cryptographic algorithms and record layer, not
+  the whole programme profile (ALPN, SNI and the extension policy are D2's); the four records
+  and 17.9 KB are one run's observations, the test requiring over 17,000 bytes in at least two
+  records. 10 checks pass.
 - `tests/protocol.py`: 60 malformed requests each stop the driver with status 2 after it has
   answered the request before; 5 lines that are not UTF-8 stop it with status 1; empty lines,
   upper-case hex, `-` fields, refusals and a missing final newline are answered. 80 cases.
 
-What no test reaches: the 2^24-record send budget and the sequence number 2^64 − 1, and
-lengths near SP 800-38D's limits (2^36 bytes); the proofs cover them.
+What no test reaches: the 2^24-record send budget and the sequence number 2^64 − 1; lengths
+near SP 800-38D's limits (a text of 2^36 − 32 bytes, AAD of 2^61 − 1); and that a refused
+`expand_label` or `derive_secret` leaves its output unchanged (the driver passes a fresh
+buffer, so nothing can observe it). The proofs cover them.
 
 Planted bugs, by hand, one at a time in the code or the twin (the patches are not in this
 repository), each refused by the proofs or the kernel's known answers, then reverted. For the
@@ -218,7 +234,7 @@ rounds of seed 1), to show that the tests bite independently of the proofs:
 | The nonce's IV byte 0 flipped (executable run) / the sequence number XORed into IV bytes 0–7 (proof run) | `nonce-returns` | illustrated, records, differential |
 | The padding scan from the front | `unpad`'s goals | not run |
 | `>=` for `>` at 2^14 + 256 | `open`'s goal | records only: the body of exactly 16,640 unauthenticated bytes gave `record_overflow` instead of `bad_record_mac` |
-| In the twin, the padded sequence number with its zeros last | 4 nonce KATs | — |
+| In the twin, the padded sequence number with its zeros last | 3 nonce KATs (at sequence numbers 1, 3 and 0x0102030405060708; at 0 both encodings are twelve zero bytes) and the lemma `nonce-elems` | — |
 
 ## Layout
 
@@ -261,7 +277,8 @@ python3 -I tests/protocol.py bazel-bin/cli/tlscli
 
 From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a shared machine
 (under `nice`), most of it checking Rattle's standard library; the driver's executable had
-SHA-256 `73e1061c7755b2a78b79bfd0647a85b70777942021ecaa24e606daa34b5c6e0b`. The tests need
+SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1` (after the review's
+changes to the driver; the first verdict build's was `73e1061c…6e0b`). The tests need
 Python 3 with `cryptography` (46.0.5 here, over OpenSSL 3.5.5). Settings for one machine, such
 as `--jobs`, go in an untracked `user.bazelrc`.
 

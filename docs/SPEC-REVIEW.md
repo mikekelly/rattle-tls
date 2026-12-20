@@ -46,7 +46,7 @@ are McGrew and Viega's, not SP 800-38D's (which has no examples).
 | Twin | Standard | Finding |
 |---|---|---|
 | `hkdf_extract salt ikm = hmac_sha384 salt ikm` | RFC 5869 §2.2 | TLS passes the zero string explicitly; HMAC pads a key with zeros anyway. |
-| `hkdf_expand` general (T(1) ‖ … with the counter octet), `take l` | RFC 5869 §2.3 | Faithful for l ≤ 255 · 48; beyond that it is not HKDF (stated in the file; nothing cites it there). A 3-block KAT against `cryptography` pins T(2) and T(3). |
+| `hkdf_expand` general (T(1) ‖ … with the counter octet), `take l` | RFC 5869 §2.3 | Faithful for l ≤ 255 · 48 and a PRK of at least HashLen (48) octets, which §2.3 requires; the twin states neither bound (beyond them it is not HKDF, and nothing cites it there), and the public API fixes every Expand secret at `[u8; 48]`. A 100-byte KAT against `cryptography` pins all of T(1) and T(2) and the first 4 bytes of T(3). |
 | `hkdf_label` = uint16 length ‖ ⟨"tls13 " ‖ label⟩ ‖ ⟨context⟩ | §7.1, §3.3, §3.4 | The vector bounds (label 1–249 bytes, context ≤ 255) are enforced by the code's refusals, not by the twin, as the file says. The label bytes were checked against ASCII. |
 | `derive_secret` over messages; `derive_secret_h` over a hash | §7.1, §4.1 | The lemma `derive_secret-of-hash` ties them. |
 | `early_secret`, `derived`, `handshake_secret`, `main_secret`, the five derived secrets | §7.1, Figure 5 without PSK | "0" is 48 zero bytes; `derived` hashes the empty string (Messages empty), which differs from an empty context; labels keep "master" ("exp master") as RFC 9846's note says. |
@@ -64,6 +64,22 @@ are McGrew and Viega's, not SP 800-38D's (which has no examples).
 | `open_step`, `opened`, `accept` | §5 (unexpected record type), §5.2 (overflow before decryption; bad_record_mac), §5.3 (no wrap), §5.4 (all-zero inner, empty handshake/alert), §5.1 and §6 (alert length → decode_error), Appendix E (the encrypted record's legacy version may be ignored) | As PLAN §4 freezes it. A length-field mismatch is a defensive decode_error (framing is the caller's). |
 | `split`, `frame_limit` | §5.1, §5.2 | 2^14 for unprotected records, 2^14 + 256 for protected, decided from the header alone. |
 | `chunks`, `fragments` | §5.1 | Pieces of `size`, the last shorter, none for an empty stream; `None` for 0 or above 2^14. |
+
+## Source-level shape
+
+Constant time is not claimed. This is what the source does with secrets (keys, round keys, the
+hash subkey, plaintexts, the decrypted inner plaintext, traffic secrets, MACs); nothing here is
+a statement about the machine code.
+
+| Code | Secret-dependent branches, indices or work |
+|---|---|
+| `aes256` | S-box table loads indexed by state and key bytes (SubBytes, SubWord): a cache-timing channel. XTIMES, ShiftRows, MixColumns and AddRoundKey are straight-line, with fixed indices. Loops and `i % 8` tests are on public counters. |
+| `aesgcm` | `gf_mul` is branch-free (`z ^ (v * bit)`, `(v >> 1) ^ (R * (v & 1))`); GHASH and GCTR loop over public lengths, but every AES call inside them (H, J0, each counter block) keeps the S-box loads. `open` checks lengths first (public), computes the tag, ORs the XORs of all 16 bytes and branches once on the result; plaintext is computed only after that branch. |
+| `tls13keys` | Branches on public lengths (label, context, output); `verify_finished` returns early when the received MAC is not 48 bytes, else ORs the XORs of all 48 bytes and branches once. HMAC and SHA-384 are rattle-sha2's (its README states their shape). |
+| `tls13record` | Before the AEAD, branches on public data only (the header, lengths, the sequence number, the terminal flag); the nonce is computed from the public sequence number. After authentication, `open` branches on the decrypted inner content type (which record protection otherwise conceals from an observer), on its content length, and on a 2-byte alert's length; the padding scan from the end and the content copy take time that depends on the padding and content lengths. `seal` branches on the content type and lengths it is given. |
+
+Nothing is wiped: round keys, the hash subkey, HKDF intermediates, traffic keys and IVs stay in
+memory until reused; a terminal `Protection` keeps its key and IV.
 
 ## RFC 9846 against RFC 8446 for D1
 

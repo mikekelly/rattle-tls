@@ -2,7 +2,8 @@
 
     python3 -I tests/aes_kat.py bazel-bin/cli/tlscli
 
-- FIPS 197 (updated 2023) Appendix C.3, the AES-256 example, typed from the standard.
+- FIPS 197 (2001) Appendix C.3, the AES-256 example, typed from the standard (the 2023
+  update replaced its Appendix C examples with a pointer to NIST's example files).
 - NIST AESAVS (testdata/cavp/KAT_AES.zip): every ENCRYPT record of ECBGFSbox256.rsp,
   ECBKeySbox256.rsp, ECBVarKey256.rsp and ECBVarTxt256.rsp (the DECRYPT records test the
   inverse cipher, which this library does not have; they are skipped and counted).
@@ -31,14 +32,19 @@ def main():
     binary = sys.argv[1]
     lines, wanted, labels = [f"aes {C3_KEY} {C3_IN}"], [C3_OUT], ["FIPS 197 C.3"]
     skipped = 0
-    for name in ("ECBGFSbox256.rsp", "ECBKeySbox256.rsp", "ECBVarKey256.rsp", "ECBVarTxt256.rsp"):
+    expected = {"ECBGFSbox256.rsp": 5, "ECBKeySbox256.rsp": 16, "ECBVarKey256.rsp": 256, "ECBVarTxt256.rsp": 128}
+    for name in expected:
+        n = 0
         for r in nist.rsp(name):
             if r.get("section") != "ENCRYPT":
                 skipped += 1
                 continue
+            n += 1
             lines.append(f"aes {r['KEY'].lower()} {r['PLAINTEXT'].lower()}")
             wanted.append(r["CIPHERTEXT"].lower())
             labels.append(f"{name} {r['COUNT']}")
+        assert n == expected[name], (name, n)
+    assert skipped == 405, skipped
     mct = [r for r in nist.rsp("ECBMCT256.rsp") if r.get("section") == "ENCRYPT"]
     assert len(mct) == 100, len(mct)
     lines.append(f"aesmct {mct[0]['KEY'].lower()} {mct[0]['PLAINTEXT'].lower()}")

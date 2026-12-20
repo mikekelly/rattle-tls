@@ -10,8 +10,8 @@ Inputs: `rattle-http-plan.md` stage 4; Astra's programme review
 §1.11(a)/(b) donors, §4 workstreams D1/D2); `rattle/pilot/HTTP-PROGRAMME.md`.
 
 Nothing in this plan is claimed as built. The README's claims table is the record of what is.
-Status (20 December, 14:40 UTC): D1 executed; M1–M5 proved and the driver verdict linked (see
-the README). D2 is planned separately once reviewed.
+Status (20 December, 14:50 UTC): D1 executed; M1–M5 proved and the driver verdict linked (see
+the README), reviewed (docs/REVIEWS.md §2). D2 is planned in docs/PLAN-D2.md.
 
 ## 1. The profile, and what D1 owes it
 
@@ -375,9 +375,11 @@ the implemented sections (the general mandatory algorithms of §9.1 are delibera
   no other records inside a fragmented handshake message; ClientHello, ServerHello, Finished
   and KeyUpdate aligned with record boundaries; no handshake message across a key change;
   independent read/write key transitions and sequence resets; a KeyUpdate authenticated under
-  the old key before its successor is installed, with requested responses; KeyUpdate before
-  `seals_left()` reaches 0, and a sending-epoch count below 2^48 − 1 that receivers do not
-  enforce (§4.7.3); fatal closure of both directions after any record `Alert`, directional
+  the old key before its successor is installed, with requested responses (phase 1, per the
+  programme's PROFILE.md: no KeyUpdate at all; a received KeyUpdate is `unexpected_message`, a
+  declared deviation, and the sender closes with `close_notify` while `seals_left() ≥ 1`); a
+  sending-epoch count below 2^48 − 1 that receivers do not enforce (§4.7.3, phase 2); fatal
+  closure of both directions after any record `Alert`, directional
   `close_notify`, orderly closure distinguished from transport EOF; NewSessionTicket ignored
   (§4.7.1); IV uniqueness across reconstructed protection states.
 - Handshake-message reassembly across records and many messages per record, with the size

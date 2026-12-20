@@ -42,10 +42,12 @@ def main():
                 labels.append(f"tcId {t['tcId']} open")
                 counts["valid"] += 1
             else:
+                assert t["result"] == "invalid" and t["flags"] == ["ModifiedTag"], t["tcId"]
                 lines.append(f"open {key} {iv} {hx(aad)} {hx(ct + tag)}")
                 wanted.append("fail")
                 labels.append(f"tcId {t['tcId']} open ({','.join(t['flags'])})")
                 counts["invalid"] += 1
+    assert dict(counts) == {"valid": 39, "invalid": 27, "skipped": 250}, counts
     out = answers(binary, lines)
     check("wycheproof", lines, wanted, out, labels)
     print("wycheproof: " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))

@@ -42,3 +42,29 @@ confirmed the vendored Verilith files match the donor byte for byte.
 Work done before the verdict arrived, and kept: repository scaffolding, pins, vectors, the
 independent Python model and harnesses (amended for findings 2–6, 14, 18), and worker briefs
 (amended before dispatch). No twin or implementation was written before the review.
+
+## 2. Independent review of D1 as built, 20 December 2026
+
+Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on commit e6808c1 (question,
+events and verdict in `rattle/logs/astra-tls-d1-review/`). The reviewer reran every harness on
+the built driver (all agreed), verified every hash in `SOURCES.md`, the driver and compiler
+digests, compared both S-box literals with FIPS 197 Table 4 and the A.3 words, and found no
+substantive discrepancy in any computation on its intended domain, no axiom, hole, unproved
+module or public `requires`, and all eight plan-review must-fix findings addressed.
+
+**Verdict: accept with changes** (correct findings 1–4 before the README counts as signed-off
+evidence).
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | The driver never called `Alert::code()` | must-fix | **Fixed**: `open-records` prints `alert:CODE` from `code()`; all four codes are exercised (records, differential); verdict rebuilt (driver SHA-256 23692bd1…) |
+| 2 | "105 published vectors" misclassifies hand-worked, generated and boundary checks | must-fix | **Fixed**: "105 known-answer and boundary checks …", with sources per group; "every refusal" qualified |
+| 3 | The `padded_seq` twin mutant cannot fail the sequence-0 nonce KAT | must-fix | **Fixed**: 3 nonce KATs and `nonce-elems` (as W4's log shows), with the reason |
+| 4 | The timing description missed branches on the decrypted inner type and length-dependent copies | must-fix | **Fixed**: README row rewritten; new "Source-level shape" section in SPEC-REVIEW.md |
+| 5 | Distinguish D1's per-direction policy from the whole record layer | should-fix | **Adopted** in the README (per-instance budget, delivered alerts, `Exhausted` after the header checks, `split_record`'s scope, `Overflow` fatal, key disposal) |
+| 6 | HKDF's PRK ≥ HashLen domain; the 100-byte KAT covers 4 bytes of T(3); SHA-2's link to HACL* is reviewed, not proved | should-fix | **Adopted** (SPEC-REVIEW.md, README) |
+| 7 | Counts printed but not asserted | should-fix | **Fixed**: per-file AESAVS counts, GCM selections and FAILs, Wycheproof classes (all `ModifiedTag`) asserted; C.3 attributed to 2001 |
+| 8 | Promised executable evidence missing (output preservation, 250-byte `derive` label, 49-byte Finished, failure after progress, executable flight composition) | should-fix | **Added** the last four tests; output preservation on refusal is stated as proved-only (the driver cannot observe it); the other three key/IV pairs are tested on the executable, not in the kernel |
+| 9 | Scope the live OpenSSL claim; the `"?"` SPKI escape; inner types not asserted | should-fix | **Fixed**: no escape, inner type 22 asserted, wording scoped to the profile's algorithms and record layer |
+| 10 | PLAN §9 still mentioned KeyUpdate; queued output and sequence gaps on failure; `Overflow`; key disposal | should-fix | PLAN §9 corrected to the programme's no-KeyUpdate profile; the queue/sequence obligation is carried into PLAN-D2 with that plan's review |
+| 11–14 | Twins conform; frozen findings addressed; verify-before-decrypt meets its three claims; proof hygiene and theorem statements satisfactory (with a wording refinement for `Machine.antt`) | note | Wording refined in the README claims row for M4 |

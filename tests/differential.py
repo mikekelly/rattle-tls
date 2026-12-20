@@ -14,7 +14,8 @@ Per seed, COUNT requests of each kind:
   with shared secrets of 64 bytes (X25519MLKEM768's) and of 0 to 100 bytes;
 - `seal-records`/`open-records` sessions of 1 to 6 records with random types, contents and
   padding up to the 2^14 + 1 limit, opened in order; and `verify-finished` with the right MAC,
-  one with a flipped bit, and a short one.
+  one with a flipped bit, a short one, and a 49-byte one with the right 48-byte prefix;
+  `derive` with labels of 249 and 250 bytes.
 """
 
 import os
@@ -135,6 +136,10 @@ def main():
         add(f"verify-finished {fk.hex()} {th.hex()} {vd.hex()}", "true", f"verify-finished {i}")
         add(f"verify-finished {fk.hex()} {th.hex()} {bytes(bad).hex()}", "false", f"verify-finished bad {i}")
         add(f"verify-finished {fk.hex()} {th.hex()} {hx(vd[:rng.randint(0, 47)])}", "false", f"verify-finished short {i}")
+        add(f"verify-finished {fk.hex()} {th.hex()} {(vd + rb(1)).hex()}", "false", f"verify-finished 49 bytes {i}")
+        add(f"derive {secret.hex()} {rb(250).hex()} {th.hex()}", "refused", f"derive 250-byte label {i}")
+        add(f"derive {secret.hex()} {rb(249).hex()} {th.hex()}", None, f"derive 249-byte label {i}")
+        wanted[-1] = model.derive_secret(secret, bytes.fromhex(lines[-1].split()[2]), th).hex()
     out = answers(binary, lines)
     check(f"differential (seed {seed})", lines, wanted, out, labels)
 

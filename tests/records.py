@@ -19,7 +19,10 @@ records built directly with `cryptography`'s AESGCM.
   2^14 + 1, 2^14 + 256, 2^14 + 257 and 65,535 bytes, protected and not;
 - fragmentation: streams of 0 to 40,000 bytes at representative maxima, and flights of up to
   40,000 bytes fragmented at 2^14, sealed as handshake records, opened in sequence and joined;
-  maxima 0, 2^14 + 1 and 100,000 refused.
+  maxima 0, 2^14 + 1 and 100,000 refused; and two flights composed on the executable alone,
+  each request fed the driver's previous answer;
+- a failure after progress: two records, a forged third (closing the direction at sequence
+  number 2), then the real third, refused as `closed`.
 """
 
 import os
@@ -122,6 +125,11 @@ def main():
     run("legacy version 0x0301, authenticated: accepted", [crafted(key, iv, 0, b"hello\x17", legacy), good1])
     changed = crafted(key, iv, 0, b"hello\x17")
     fails("legacy version changed after sealing", changed[:2] + b"\x01" + changed[3:])
+    good2 = crafted(key, iv, 2, b"third\x17")
+    tampered2 = bytearray(good2)
+    tampered2[-1] ^= 1
+    run("failure after progress: two records, a forged third, then the real third",
+        [good0, good1, bytes(tampered2), good2])
     run("close then open", [good0])
     lines[-1] = lines[-1].replace(f" {good0.hex()},?", f" x,?,{good0.hex()},?")
     wanted[-1] = "x 0/0 closed 0/0"
@@ -162,7 +170,22 @@ def main():
         add(f"fragment {size} {rb(10).hex()}", "refused", f"fragment max {size}")
 
     out = answers(binary, lines)
-    check("records", lines, wanted, out, labels)
+    n = check("records", lines, wanted, out, labels)
+
+    # Composition on the executable: the driver's own pieces are sealed by the driver, its own
+    # records opened by the driver, and the contents joined, for flights of 17,107 and 40,000
+    # bytes (each step's output feeds the next request; only the final join is compared).
+    for size in (17107, 40000):
+        stream = rb(size)
+        pieces = answers(binary, [f"fragment 16384 {stream.hex()}"])[0].split(",")
+        recs = answers(binary, [f"seal-records {k} {v} {','.join(f'22:{p}:0' for p in pieces)}"])[0].split()
+        opened = answers(binary, [f"open-records {k} {v} {','.join(recs)}"])[0].split()
+        joined = b"".join(bytes.fromhex(o.split(":")[1]) for o in opened if o.startswith("22:"))
+        if len(pieces) < 2 or len(opened) != len(pieces) or joined != stream:
+            raise SystemExit(f"FAIL: composed flight of {size} bytes: {len(pieces)} pieces, "
+                             f"{len(opened)} opened, joined equal: {joined == stream}")
+        n += 3
+    print(f"records: {n} requests in all, including 2 flights composed from the driver's own outputs")
 
 
 if __name__ == "__main__":
