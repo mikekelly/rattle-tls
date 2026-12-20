@@ -1586,8 +1586,18 @@ pub struct Client {
 
 impl Client {
     /// A client under `cfg`, owning `log`; its ClientHello (§4.9) is queued.
+    ///
+    /// Its contract gives what a run from here starts with: a client machine under `cfg`, no
+    /// completion yet, and the log's identity and length as recorded (with a fresh log,
+    /// `new_log`'s, the start is 0), so that `client-history`, `client-at-most-once` and
+    /// `client-no-early-appdata` apply to every run from `new`.
     #[partial]
-    pub fn new(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy) -> Client {
+    pub fn new(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy) -> Client
+        ensures config { specs.CCfgIs result.e.m cfg }
+        ensures start {
+            (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
+        }
+    {
         let kex = tls_hscrypto::client_share(&e.mlkem_seed, &e.x25519);
         let mut th = Transcript::new();
         let mut conn = new_conn();
