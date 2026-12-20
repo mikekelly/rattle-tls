@@ -1,9 +1,10 @@
-# Workstream D2: plan (revision 3)
+# Workstream D2: plan (revision 4)
 
 20 December 2026. The narrow TLS 1.3 client and server of rattle-tls for the phase-1 profile,
 as sans-IO engines (I3) over D1's substrate. Revision 2 acted on Astra's plan review
-(`docs/REVIEWS.md` §4, 24 findings); revision 3 acts on its re-review (§5 there, 15 findings)
-and on the programme's W0-3 (per-connection `CryptoLog`). It conforms to the programme's frozen Wave 0 package, revision 2, in
+(`docs/REVIEWS.md` §4, 24 findings); revision 3 on its re-review (§5 there, 15 findings) and
+on the programme's W0-3 (per-connection `CryptoLog`); revision 4 on the third review (§6 there,
+7 findings), which recommended freezing §4 once its findings 1–5 were fixed. It conforms to the programme's frozen Wave 0 package, revision 2, in
 `~/code/rattle-http/docs/` (`PROFILE.md`, `INTERFACES.md` I0–I3 and I5, `THEOREM.md`,
 `CONVENTIONS.md`, `WORKSTREAMS.md` with W0-1 to W0-3; revision 3 of the package for I1). Where they differ from this plan they
 win, except where §11 proposes a change through the programme's procedure. Nothing here is built.
@@ -90,11 +91,13 @@ passed. Each message type's table below lists its checks **within** the stage th
    before its body is buffered or parsed); then the size cap (32,772 bytes, `decode_error`,
    before buffering); reassembly; end-of-record at read-key changes.
 3. **Message framing**: the fixed fields and the length-delimited structure that locates the
-   variant and the extension envelope (types and lengths only). Malformed framing →
-   `decode_error`.
+   variant and the extension envelope (types and lengths only). A ServerHello may end without
+   an extensions vector (the legacy form), so that §4.3 rows 1–2 stay reachable. Malformed
+   framing → `decode_error`.
 4. **Variant and version dispatch**: ServerHello's `random` against the HelloRetryRequest value
    (→ `unexpected_message`); then the version checks of §4.2 rows 1–3 and §4.3 rows 1–3, which
-   read `supported_versions` from the envelope.
+   decode the first `supported_versions` body from the envelope (a malformed body →
+   `decode_error` here, before its selection is interpreted).
 5. **Extension envelope classification** (§4.1), then decoding the bodies that this
    implementation processes (malformed or trailing bytes → `decode_error`); the bodies it
    ignores stay opaque (RFC 9846 §4.3 exempts them).
@@ -124,7 +127,10 @@ In a ClientHello the server **decodes** `supported_versions`, `server_name`,
 `pre_shared_key` and `psk_key_exchange_modes` only as far as §4.2 rows 6–7 need; it keeps
 `status_request`, `max_fragment_length`, `signed_certificate_timestamp`, `padding`,
 `record_size_limit`, `early_data`, `cookie`, `certificate_authorities`, `post_handshake_auth`
-and unrecognised types **opaque** (accepted without decoding). A NewSessionTicket is parsed only
+and unrecognised types **opaque** (accepted without decoding); by default, **every permitted
+ClientHello extension outside the decoded subset** (for example `use_srtp`, `heartbeat`,
+`compress_certificate`, `delegated_credential`, `encrypted_client_hello`) is opaque too, after
+the envelope checks of §4.1 and the PSK rules of §4.2. A NewSessionTicket is parsed only
 to its outer framing and then discarded; its extensions are not classified or decoded (§4.7).
 
 ### 4.2 Server, on ClientHello
@@ -144,7 +150,8 @@ to its outer framing and then discarded; its extensions are not classified or de
 | 10 | 6 | `server_name` present | yes | `missing_extension` (profile) |
 | 11 | 6 | `cipher_suites` | contains 0x1302 (others ignored) | `handshake_failure` |
 | 12 | 6 | `supported_groups` | contains 0x11EC (others, and duplicates, ignored) | `handshake_failure` |
-| 13 | 5 | `key_share` entries | each `key_exchange` non-empty; groups unique; each group in `supported_groups` (order not checked: §4.3.8 lets servers check, and we do not) | malformed vector or an empty `key_exchange` → `decode_error`; a duplicate group, or a group not advertised → `illegal_parameter` |
+| 13a | 5 | `key_share` syntax | a well-formed vector; each `key_exchange` non-empty | `decode_error` |
+| 13b | 6 (after row 9) | `key_share` groups | unique; each in `supported_groups` (order not checked: §4.3.8 lets servers check, and we do not) | `illegal_parameter` |
 | 14 | 6 | a 0x11EC share | present | an empty `client_shares`, or no 0x11EC entry → `handshake_failure` (no HelloRetryRequest; deviation D-T1) |
 | 15 | 6 | its length | exactly 1,216 bytes | `illegal_parameter` |
 | 16 | 6 | `signature_algorithms` | contains 0x0905 | `handshake_failure` |
@@ -155,7 +162,7 @@ to its outer framing and then discarded; its extensions are not classified or de
 | 21 | 6 | `server_respond` (hybrid) | `Success` | `InvalidEncapsulationKey` → `illegal_parameter`; `ZeroX25519Secret` → `illegal_parameter` |
 | 22 | 6 | `sign_tls_cv` (§4.5's server rows) | `Ok` | `internal_error` |
 
-Rows are applied in the order of their stage, then of their number.
+Rows are applied in the order of their stage, then of their number (13b after row 9, so §9.2's `missing_extension` always comes first).
 
 ### 4.3 Client, on ServerHello
 
@@ -204,20 +211,24 @@ deviation D-T7).
 | 5 | entries | exactly two, each `cert_data` ≤ 8,192 bytes | `bad_certificate` (profile shape and size) |
 | 6 | `validate_server(log, anchor, [leaf, intermediate], expected, now)` | `Ok p` | by the failure categories below |
 
-**`validate_server`'s failure categories**, frozen now as semantics with this precedence (the
-first that applies decides); B's enum spelling follows at gate S3, and B's plan must expose at
-least these distinctions or the coarser fallback in the last column applies:
+**`validate_server`'s failures** (provisional until B and D agree the mapping and I2's
+error-path log framing at gate S3; B's plan revision 1, `rattle-pki/docs/PLAN.md` §5, has
+`ValidationError` = `Malformed`, `ChainShape`, `Algorithm`, `Extensions`, `CaConstraints`,
+`Linkage`, `WrongAnchor`, `Expired`, `WrongName`, `BadSignature`):
 
-| Order | Category | Alert |
+| B's kind | Meaning (B's plan) | Alert |
 |---|---|---|
-| 1 | malformed DER, a wrong shape, a size over 8,192 | `bad_certificate` |
-| 2 | a certificate signature algorithm based on MD5 or SHA-1 (RFC 9846 §4.5.1.3: MUST / SHOULD be `bad_certificate`) | `bad_certificate` |
-| 3 | any other algorithm, extension, criticality or value outside PROFILE.md's exact sets for its role | `unsupported_certificate` (fallback if B cannot separate 2 and 3: `bad_certificate` for both) |
-| 4 | the intermediate's link to the anchor: issuer name, AKI/SKI, or its signature under the anchor | `unknown_ca` |
-| 5 | the leaf's link to the intermediate: issuer name, AKI/SKI, or its signature under the intermediate | `bad_certificate` |
-| 6 | `now` outside either validity period | `certificate_expired` |
-| 7 | the leaf's identity not exactly the expected name | `bad_certificate` |
-| 8 | the connection's `CryptoLog` full | `internal_error` |
+| `Malformed`, `ChainShape` | not exact DER; not [leaf, intermediate] of the profile's shape or size | `bad_certificate` |
+| `Algorithm` | an algorithm outside the profile; B does not single out MD5 or SHA-1, which RFC 9846 §4.5.1.3 requires to be `bad_certificate`, so every `Algorithm` failure is | `bad_certificate` |
+| `Extensions`, `CaConstraints` | an extension set, criticality or value outside PROFILE.md's exact sets | `unsupported_certificate` |
+| `WrongAnchor` | the intermediate does not chain to the configured trust anchor (no trusted issuer matches) | `unknown_ca` |
+| `Linkage` | an issuer name or AKI/SKI mismatch between certificates | `bad_certificate` |
+| `BadSignature` | a signature that does not verify under an identified, matching issuer, at either link | `bad_certificate` |
+| `Expired` | `now` outside a validity period | `certificate_expired` |
+| `WrongName` | the leaf's identity is not exactly the expected name | `bad_certificate` |
+| (requested of B) a full log | the connection's `CryptoLog` at `LOG_LIMIT` | `internal_error` |
+
+If B orders its checks differently, the first failing kind in B's order decides; D2 maps it.
 
 **CertificateVerify** (client): framing malformed → `decode_error`; scheme not 0x0905 →
 `illegal_parameter`; a well-framed signature whose length is not 3,309 → `decrypt_error` (it
@@ -297,14 +308,20 @@ record of another type (other than a dropped CCS) between fragments of one messa
 → ignored (RFC 9846 §6.1); any other description, known or unknown, at any level → fatal: fail
 without sending an alert.
 
-**Closure, both roles.**
+**Closure, both roles.** The write side moves `Open → CloseQueued → CloseSent`; the read side
+`Open → PeerClosed` (or `Eof`). `close_notify` uses the reserved final seal (§5.5) in a protected
+epoch, or goes plaintext before any write key.
 
 | Event | Before `HandshakeComplete` | After |
 |---|---|---|
-| peer `close_notify` | the handshake cannot finish: fail without an alert | `AppEof { close_notify: true }`, emitted exactly once; inbound data after it is ignored; our write side stays open (half-closure) until `AppClose` |
-| transport EOF | fail, no alert | `AppEof { close_notify: false }` exactly once if no `close_notify` came; else nothing more |
-| `AppClose` | abandon: `Close`, no alert | if our write side is open, seal `close_notify` (warning) with the reserved seal (§5.5) and close it; a repeated `AppClose` does nothing |
-| both sides closed | — | `Close` |
+| peer `close_notify` | the handshake cannot finish: fail; our side then sends nothing more (§5.5's failure rule decides whether a `close_notify` of ours can still go) | read side `PeerClosed`; `AppEof { close_notify: true }`, exactly once; later inbound data ignored; our write side stays `Open` (half-closure) until `AppClose` |
+| transport EOF | fail, no alert | `AppEof { close_notify: false }` exactly once if no `close_notify` came |
+| `AppClose` | write side `Open` → queue `close_notify` after any queued handshake output (RFC 9846 §6.1: a party MUST send `close_notify` before closing its write side unless it has sent an error alert) → `CloseQueued` | the same; a repeated `AppClose` does nothing |
+| the queued `close_notify` completes (`NetWriteCompleted` covers it) | `CloseSent` | `CloseSent` |
+| `CloseSent` and the read side `PeerClosed` or `Eof`, or `CloseSent` before completion | `Close` | `Close` |
+
+`Closed` is entered only after the closure output has completed, so a queued `close_notify` is
+always drained first.
 
 **Alerts sent**: errors at level fatal (2), `close_notify` at warning (1).
 
@@ -349,10 +366,10 @@ the adapter (I-1, I-2).
 |---|---|
 | client (1)(a) | ServerHello and EncryptedExtensions are this connection's input bytes and passed §4.3–§4.4 |
 | client (1)(b) | `f.peer` is the `Ok` of the `validate_server` call made on exactly the received DER spans, the configured anchor and expected name, and the time sampled for that call (kept in the history) |
-| client (1)(c) | the retained index is an `ok = true` `Verify, TlsServerCv` entry in this connection's own log (its recorded `LogId`), appended by the `verify_tls_cv` call of this step, under `f.peer.leaf_public`, over `tls_cv(TH_cert)` with the received signature |
+| client (1)(c) | the history contains exactly one successful `verify_tls_cv` call of this connection (in whichever earlier step processed CertificateVerify); the retained index is the `ok = true` `Verify, TlsServerCv` entry it appended to this connection's own log (its recorded `LogId`), under `f.peer.leaf_public`, over `tls_cv(TH_cert)` with the received signature; later steps preserve the log prefix, so the index and its entry stay valid at `HandshakeComplete` |
 | client (1)(d) | the received Finished equals `verify_data_h(fk_s, TH_cv)`, `fk_s = finished_key(s_hs)` |
 | client (2) | the Finished queued is `verify_data_h(fk_c, TH_sfin)` |
-| client (3) | the concatenated `AppData` payloads equal the concatenated **admitted** application plaintexts (§4.8: opened by D1 under the server application key derived from this transcript and this connection's `client_finish` secret, in `Connected`, with no handshake message partly reassembled); none before `HandshakeComplete` |
+| client (3) | the concatenated `AppData` payloads equal the concatenated **admitted** application plaintexts (I3(3) says "opened"; with D2's admission rule, application data interleaved inside a fragmented post-handshake message is opened by D1 but refused by D2, so the admitted reading is proposed for F's agreement in W0-D2-1) (§4.8: opened by D1 under the server application key derived from this transcript and this connection's `client_finish` secret, in `Connected`, with no handshake message partly reassembled); none before `HandshakeComplete` |
 | client (4) | the accepted `AppSend` bytes equal, in order, the application plaintexts sealed under the client application key (sealing is on acceptance, §5.5), each after the client Finished was queued |
 | server | the mirror: the sent CertificateVerify's signature is the `Ok` of this connection's `sign_tls_cv` call over `tls_cv(TH_cert)`, with the configured `TlsLeafKey`, whose public key is the SPKI key of the leaf actually serialized (a `Config` invariant, checked when the configuration is built and preserved); the server Finished; the client Finished verified before any `AppData`; application sealing under the server application key |
 
@@ -435,15 +452,25 @@ A named invariant per direction states `fk ≡ finished_key(base)`, which D1's
   the exposed length and drops k. Conservation: the completed bytes are a prefix of the
   generated output, which is the concatenation of the accepted items in order; the rest is the
   retained queue. A completion that arrives after `Failed` is ignored.
-- **Failure.** On any error: everything generated and not yet completed is discarded,
-  application data included (I3). A fatal alert is then queued, once, **only if nothing
-  generated was outstanding** (every generated byte had been completed, so the peer can be at
-  the matching sequence number and epoch), under the current write epoch (plaintext before any
-  write key); otherwise the engine terminates without an alert (RFC 9846: "MUST send alert X if
-  it sends any alert"; §6.2). The engine then drops its `Protection` states, traffic secrets and
-  keys (they become unreachable; nothing claims they are wiped). `Failed` and `Closed` are
-  absorbing: every later event gives no `AppData`, no completion and no output beyond the one
-  queued alert.
+- **Failure.** On any error the history records `generated = completed ++ discarded`, where
+  `discarded` is everything generated and not completed (exposed or not), application data
+  included (I3); after failure, `generated` may grow only by the one fatal alert below. A fatal
+  alert is queued, once, **only if** `discarded` is empty (every generated byte was completed,
+  so the peer can be at the matching sequence number and epoch), the write side is still `Open`
+  (no `close_notify` queued or sent), and a seal is left (the reserved final seal may carry
+  either `close_notify` or this one alert, whichever comes first); it goes under the current
+  write epoch, or plaintext before any write key. Otherwise the engine fails without sending
+  an alert (RFC 9846 §6.2: "MUST send alert X if it sends any alert"), and where the RFC
+  requires an alert to be sent regardless — the client's `unexpected_message` for an
+  unsolicited post-handshake CertificateRequest (§4.7.2) — that is deviation D-T9 (§11). The
+  engine then drops its `Protection` states, traffic secrets and keys (unreachable; not
+  claimed wiped). `Failed` and `Closed` are absorbing: no `AppData`, completion or output
+  beyond the one alert.
+- **Outstanding writes at failure.** The `Fail` or `Close` action revokes every exposure: the
+  adapter's obligation (I3's adapter, F) is to stop writing bytes it has not yet written and to
+  report no completion afterwards; the engine ignores any later `NetWriteCompleted`, and the
+  history keeps `completed` as a prefix of `generated` either way. Events are processed one at a
+  time, so a completion reported before the failing event is counted, and none after it.
 
 ### 5.6 Providers and the refinement
 
@@ -591,8 +618,11 @@ conformance review recorded separately in `docs/REVIEWS.md`.
 
 **Proposal W0-D2-1**, for the orchestrator to file and decide through CONVENTIONS.md "Changing a
 frozen document" (D2 does not edit `rattle-http`; the orchestrator edits the frozen documents
-and the schema version, and D acknowledges in `docs/REVIEWS.md`). Affected: D2 (all §4 rows that
-cite D-T4–D-T8 are provisional until it is decided), F (evidence), B (the I2 error framing).
+and the schema version, and D acknowledges in `docs/REVIEWS.md`). The orchestrator's current
+decision on the declared test subset does not approve these. Affected: D2, F (evidence and the
+I3 admission reading), B (the I2 mapping and error framing). **Provisional until decided**: the
+§4 rows citing D-T4–D-T9, §4.5's `validate_server` mapping, the I3(3) admission reading (§5.1),
+and the alert-transmission policy of §5.5.
 
 **PROFILE.md "Deviations", TLS** — reword the existing entries and add five:
 
@@ -606,23 +636,28 @@ cite D-T4–D-T8 are provisional until it is decided), F (evidence), B (the I2 e
 | D-T6 | A ClientHello whose effective certificate-signature list lacks 0x0906 is refused (`handshake_failure`), against §4.5.1.2's SHOULD to send a fallback chain |
 | D-T7 | A main-handshake CertificateRequest is refused (`unexpected_message`), against the required Certificate response (empty when no suitable certificate exists) |
 | D-T8 | The 32,772-byte handshake body cap can refuse an otherwise valid message; for NewSessionTicket it limits §4.7.1's mandatory silent discard |
+| D-T9 | A fatal error found while earlier output is still outstanding (or after `close_notify`, or with no seal left) closes the connection without an alert, also where RFC 9846 requires one to be sent (e.g. §4.7.2's `unexpected_message` for an unsolicited post-handshake CertificateRequest) |
 
-Also in PROFILE.md: the "TLS 1.3" table's ticket row and "Size limits"' handshake-body row
-gain D-T8's qualification; "the client ignores NewSessionTicket, which is permitted" becomes
+Also in PROFILE.md: the "TLS 1.3" table's ticket row, the RFC 9846 delta table's ticket line
+("The client discards NewSessionTicket") and "Size limits"' handshake-body row gain D-T8's
+qualification; "the client ignores NewSessionTicket, which is permitted" becomes
 "which RFC 9846 §4.7.1 requires without resumption support"; the PSK row says the refusal
 follows the §9.2 checks (D-T4).
 
 **I5 schema** — fold into W0-3's schema v2 work: the TLS deviation identifiers become
-`D-T1` … `D-T8` (the array's `maxItems` of 16 still suffices, with the other areas' entries, but
-must be checked); the connection-alert enumeration covers every alert of §4 (adding
+`D-T1` … `D-T9`, and the array is sized against the complete v2 registry (schema v1's
+`maxItems` of 16 is too small once every current profile deviation has an identifier: nine
+TLS, five ACME, two X.509, three HTTP and one PEM make 20); the connection-alert enumeration covers every alert of §4 (adding
 `unsupported_extension`, `missing_extension`, `unrecognized_name`, `no_application_protocol`,
 `unsupported_certificate`, `certificate_expired`, `unknown_ca`, `protocol_version`,
 `internal_error` where missing) plus a value for a failure with no alert sent; failed
 connections record the deciding endpoint and the refusal category.
 
 **I2** (with B) — `validate_server`'s contract states its `CryptoLog` framing on every return
-path, errors included (which entries it appended, in order), and its error type distinguishes
-at least §4.5's eight categories, or the stated fallbacks apply.
+path, errors included (which entries it appended, in order), and a full log is a distinct
+error; the alert mapping of §4.5 is agreed with B.
+
+**I3** (with F) — client contract (3) reads "admitted application_data plaintexts" (§5.1).
 
 **Evidence coordination with F** (no frozen change by itself): the server-side certificate
 signature scheme and the proof that the signing key matches the certificate sent; boundary

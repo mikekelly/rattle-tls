@@ -143,3 +143,22 @@ those findings; it is kept as the record of revision 2. Disposition, in revision
 | 13 | Cumulative gates; qualify the early checkpoint | should-fix | Fixed (§3 S4, S5) |
 | 14 | Amend the deviation proposals; the procedure; schema v2 | must-fix | Fixed (§11: proposal W0-D2-1 with D-T1–D-T8 wording, operative-text edits, schema v2 items, the I2 log-framing request) |
 | 15 | Plants and fixtures under W0-3 | should-fix | Fixed (§7.1, §8 item 3) |
+
+## 6. D2 plan third review, 20 December 2026
+
+Astra, as before, on revision 3 (commit 991cf3d; `rattle/logs/astra-tls-d2-plan-r3/`), also
+reading `rattle-http@8c65fc0` and B's plan (`rattle-pki@d97e058`). **Verdict: revise**, localised:
+"I would accept S1 after findings 1–5 are corrected in the text", with D-T4–D-T8, B's mapping
+and I2 log framing, the I3 admission reading and any further alert departure provisional. The
+second review's findings 1, 2, 8 and the should-fixes are resolved; the rest partly.
+Disposition, in revision 4:
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | Stage 5 membership check defeats §9.2's `missing_extension`; malformed `supported_versions`; legacy ServerHello framing | must-fix | Fixed (§4.2 rows 13a/13b, §4.0 stages 3–4) |
+| 2 | Default opaque rule for every permitted ClientHello extension outside the decoded subset | must-fix | Fixed (§4.1) |
+| 3 | Orderly closure could lose `close_notify` | must-fix | Fixed (§4.8: `Open → CloseQueued → CloseSent`, `Closed` only after the closure output completes; failure sends no alert once closure is queued or no seal is left) |
+| 4 | The failure invariant and outstanding writes; §4.7.2's required alert | must-fix | Fixed (§5.5: `generated = completed ++ discarded`, exposure revoked by `Fail`/`Close` as an adapter obligation; D-T9 proposed) |
+| 5 | The CV call may be in an earlier step; I3(3)'s "opened" versus admitted | must-fix | Fixed (§5.1 rows (1)(c) and (3); the admission reading added to W0-D2-1) |
+| 6 | Align the validation mapping with B's plan; `unknown_ca` only for a missing trusted issuer | should-fix | Fixed (§4.5 table over B's ten kinds, provisional; a full log requested of B) |
+| 7 | The proposal's scope and schema arithmetic; PROFILE.md's ticket line | should-fix | Fixed (§11: provisional items listed, 20 identifiers, the delta-table line) |
