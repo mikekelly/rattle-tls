@@ -1,6 +1,7 @@
 # Workstream D2: plan (revision 6)
 
-20 December 2026. The narrow TLS 1.3 client and server of rattle-tls for the phase-1 profile,
+20 December 2026. **Status: approved by Astra at cd6bdc1; §4 frozen as D2's first deliverable, with
+§11's provisional items.** The narrow TLS 1.3 client and server of rattle-tls for the phase-1 profile,
 as sans-IO engines (I3) over D1's substrate. Revision 2 acted on Astra's plan review
 (`docs/REVIEWS.md` §4, 24 findings); revision 3 on its re-review (§5 there, 15 findings) and
 on the programme's W0-3 (per-connection `CryptoLog`); revision 4 on the third review (§6 there,

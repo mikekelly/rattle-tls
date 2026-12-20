@@ -184,3 +184,13 @@ findings 2 and 4 resolved; two remain. Disposition, in revision 6: (1) after a p
 our queued `close_notify` drains (§4.8); (2) completions after `Failed` are ignored only when no
 alert was actually queued; when one was, it drains with partial writes and completions count
 toward it alone (§5.5).
+
+## 9. D2 plan approved, 20 December 2026
+
+Astra on revision 6 (commit cd6bdc1; `rattle/logs/astra-tls-d2-plan-r6/`): **approve** — "Freeze
+§4 as D2's first deliverable, retaining §11's provisional items. No remaining findings." The
+acceptance matrix (PLAN-D2 §4) is frozen as of cd6bdc1, with these provisional until the
+programme decides proposal W0-D2-1 and B and F agree: the rows citing D-T4–D-T9, §4.5's
+`validate_server` mapping and I2's error-path log framing, the I3(3) admission reading, and the
+alert-transmission policy of §5.5. No D2 code is written yet; D2 executes in Wave 3 behind the
+gates of PLAN-D2 §3.
