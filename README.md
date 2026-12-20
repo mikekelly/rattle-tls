@@ -213,10 +213,10 @@ buffer, so nothing can observe it). The proofs cover them.
 Planted bugs, one at a time in the code or the twin, each refused by the proofs or the kernel's
 known answers, then reverted. Their exact replacements are in `tools/plants.py`; they were re-run
 on 20 December 2026 after the final library review, in a disposable worktree, and
-`docs/plants/D1.md` records each replacement verbatim with the build's refusal diagnostic (the
-first D1 run, by the D1 workers, recorded them in prose):
+`docs/plants/D1.md` records each replacement verbatim with the build's refusal diagnostic: all
+23 refused (the first D1 run, by the D1 workers, recorded them in prose):
 
-| Plant (`tools/plants.py` id) | Refused by the proofs in |
+| Plant (`tools/plants.py` id) | Refused by the proofs in (as first recorded; the re-run's exact diagnostic is in `docs/plants/D1.md`) |
 |---|---|
 | AES-256's extra SubWord at i mod 8 = 4 dropped (`D1-aes-subword`) | `key_temp`'s goal (`aes/src/lib.rt`) |
 | One S-box table byte, SBOX[0x53] 0xed → 0xee (`D1-aes-sbox`) | `sbox-returns` (`aes/proofs/Lib.antt`), by computation |
@@ -542,7 +542,8 @@ record-level answers under its verdict), built against rattle-http's shared crat
 at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`; builds
 from 19:24 UTC on 20 December saw rattle-pki's working tree at ef67e27, whose change is
 confined to its `pki/` package and documents, which D2 does not use: `decode`, `spec` and
-`validate` are identical to d582498's). The tests
+`validate` are identical to d582498's; from 22:59 UTC its tree is at 4f8c976, B's B-R4 round,
+whose changes are again outside `decode`, `spec` and `validate`). The tests
 need Python 3 with `cryptography` (46.0.5 here, over OpenSSL 3.5.5). Settings for one machine, such
 as `--jobs`, go in an untracked `user.bazelrc`.
 
