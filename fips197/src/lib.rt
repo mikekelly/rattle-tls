@@ -1,0 +1,5 @@
+//! FIPS 197's AES-256 block cipher, as a specification. This crate has no code: its `specs/`
+//! hold the twin that the contracts of `aes256` (and of `aesgcm`, through it) cite, as
+//! `Rattle.fips197.specs.Aes`, and its `lemmas/` facts about the twin and its known answers.
+
+#![targets("x86_64-linux")]

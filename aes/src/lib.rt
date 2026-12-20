@@ -1,0 +1,203 @@
+//! AES-256 (FIPS 197): key expansion and the encryption of one block.
+//!
+//! - `expand_key(key, rk)`: the 60 words of KEYEXPANSION(key) (§5.2, Algorithm 2), as 240
+//!   bytes.
+//! - `encrypt_block(rk, input, out)`: CIPHER(input, 14, rk) (§5.1, Algorithm 1) over a given
+//!   240-byte schedule.
+//!
+//! Each is proved to compute the twin in `fips197/specs/Aes.antt`. The structure follows
+//! Verilith's spec and round transformations (third_party/verilith/, MIT OR Apache-2.0): the
+//! S-box as Table 4, `xtimes`, `times3` and MixColumns in its rotated form, the schedule one
+//! word at a time. Only the decomposition is taken; the code is new.
+//!
+//! Source-level shape: byte arrays; the S-box is a 256-byte table indexed by state and key
+//! bytes (secret-indexed loads, the one stated exception); `xtimes` has no branch (an explicitly
+//! truncated shift and the low reduction, `(b << 1) ^ ((b >> 7) * 0x1b)`); every other branch
+//! and index depends only on public loop counters. Constant time is not claimed. Nothing is
+//! wiped.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { use Rattle.fips197.specs.Aes as fips197 };
+ghost { from native.List use take };
+
+/// Table 4: the S-box, indexed by the input byte.
+const SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+/// Table 5: the first bytes of Rcon[1] to Rcon[10].
+const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+/// SBOX(b), from the table (§5.1.1, Table 4).
+fn sbox(b: u8) -> u8
+    ensures value { result ≡ fips197.sbox b }
+{
+    SBOX[b as usize]
+}
+
+/// XTIMES(b) (§4.2), without a branch: the shift drops b7, and b7 · {1b} reduces.
+fn xtimes(b: u8) -> u8
+    ensures value { result ≡ fips197.xtimes b }
+{
+    (b << 1) ^ ((b >> 7) * 0x1b)
+}
+
+/// One byte of MixColumns: {02} • a ⊕ {03} • b ⊕ c ⊕ d.
+fn mix_byte(a: u8, b: u8, c: u8, d: u8) -> u8
+    ensures value { result ≡ fips197.mix_byte a b c d }
+{
+    let a2 = xtimes(a);
+    let b2 = xtimes(b);
+    a2 ^ ((b2 ^ b) ^ (c ^ d))
+}
+
+/// SUBBYTES() (§5.1.1).
+fn sub_bytes(s: &[u8; 16]) -> [u8; 16]
+    ensures value { result ≡ fips197.sub_bytes s.now }
+{
+    [
+        sbox(s[0]), sbox(s[1]), sbox(s[2]), sbox(s[3]),
+        sbox(s[4]), sbox(s[5]), sbox(s[6]), sbox(s[7]),
+        sbox(s[8]), sbox(s[9]), sbox(s[10]), sbox(s[11]),
+        sbox(s[12]), sbox(s[13]), sbox(s[14]), sbox(s[15]),
+    ]
+}
+
+/// SHIFTROWS() (§5.1.2): s'[r, c] = s[r, (c + r) mod 4].
+fn shift_rows(s: &[u8; 16]) -> [u8; 16]
+    ensures value { result ≡ fips197.shift_rows s.now }
+{
+    [
+        s[0], s[5], s[10], s[15],
+        s[4], s[9], s[14], s[3],
+        s[8], s[13], s[2], s[7],
+        s[12], s[1], s[6], s[11],
+    ]
+}
+
+/// MIXCOLUMNS() (§5.1.3).
+fn mix_columns(s: &[u8; 16]) -> [u8; 16]
+    ensures value { result ≡ fips197.mix_columns s.now }
+{
+    [
+        mix_byte(s[0], s[1], s[2], s[3]), mix_byte(s[1], s[2], s[3], s[0]), mix_byte(s[2], s[3], s[0], s[1]), mix_byte(s[3], s[0], s[1], s[2]),
+        mix_byte(s[4], s[5], s[6], s[7]), mix_byte(s[5], s[6], s[7], s[4]), mix_byte(s[6], s[7], s[4], s[5]), mix_byte(s[7], s[4], s[5], s[6]),
+        mix_byte(s[8], s[9], s[10], s[11]), mix_byte(s[9], s[10], s[11], s[8]), mix_byte(s[10], s[11], s[8], s[9]), mix_byte(s[11], s[8], s[9], s[10]),
+        mix_byte(s[12], s[13], s[14], s[15]), mix_byte(s[13], s[14], s[15], s[12]), mix_byte(s[14], s[15], s[12], s[13]), mix_byte(s[15], s[12], s[13], s[14]),
+    ]
+}
+
+/// ADDROUNDKEY() (§5.1.4) with the round key of round r, bytes 16r to 16r + 15 of rk.
+fn add_round_key(s: &[u8; 16], rk: &[u8; 240], r: usize) -> [u8; 16]
+    requires { r ≤ 14 }
+    ensures value { result ≡ fips197.add_round_key s.now (fips197.round_key rk.now r) }
+{
+    let o = 16 * r;
+    [
+        s[0] ^ rk[o], s[1] ^ rk[o + 1], s[2] ^ rk[o + 2], s[3] ^ rk[o + 3],
+        s[4] ^ rk[o + 4], s[5] ^ rk[o + 5], s[6] ^ rk[o + 6], s[7] ^ rk[o + 7],
+        s[8] ^ rk[o + 8], s[9] ^ rk[o + 9], s[10] ^ rk[o + 10], s[11] ^ rk[o + 11],
+        s[12] ^ rk[o + 12], s[13] ^ rk[o + 13], s[14] ^ rk[o + 14], s[15] ^ rk[o + 15],
+    ]
+}
+
+/// One of rounds 1 to 13 of Algorithm 1.
+fn round(s: &[u8; 16], rk: &[u8; 240], r: usize) -> [u8; 16]
+    requires { r ≤ 14 }
+    ensures value { result ≡ fips197.round s.now (fips197.round_key rk.now r) }
+{
+    let a = sub_bytes(s);
+    let b = shift_rows(&a);
+    let c = mix_columns(&b);
+    add_round_key(&c, rk, r)
+}
+
+/// CIPHER(input, 14, rk) (§5.1, Algorithm 1) over the 240-byte schedule rk, into `out`.
+pub fn encrypt_block(rk: &[u8; 240], input: &[u8; 16], out: &mut [u8; 16])
+    ensures { out.new ≡ fips197.cipher_expanded rk.now input.now }
+{
+    let mut s = add_round_key(input, rk, 0);
+    let mut r: usize = 1;
+    while r < 14 {
+        s = round(&s, rk, r);
+        r += 1;
+    }
+    let a = sub_bytes(&s);
+    let b = shift_rows(&a);
+    *out = add_round_key(&b, rk, 14);
+}
+
+/// SUBWORD() (§5.2).
+fn sub_word(w: &[u8; 4]) -> [u8; 4]
+    ensures value { result ≡ fips197.sub_word w.now }
+{
+    [sbox(w[0]), sbox(w[1]), sbox(w[2]), sbox(w[3])]
+}
+
+/// temp of Algorithm 2 for word i ≥ 8: SUBWORD(ROTWORD(temp)) ⊕ Rcon[i/8] when i mod 8 = 0,
+/// SUBWORD(temp) when i mod 8 = 4, temp otherwise. The branches are on the public counter.
+fn key_temp(i: usize, temp: &[u8; 4]) -> [u8; 4]
+    requires { 8 ≤ i × i < 60 }
+    ensures value { result ≡ fips197.key_temp i temp.now }
+{
+    if i % 8 == 0 {
+        let rotated = [temp[1], temp[2], temp[3], temp[0]];
+        let t = sub_word(&rotated);
+        [t[0] ^ RCON[i / 8 - 1], t[1], t[2], t[3]]
+    } else if i % 8 == 4 {
+        sub_word(temp)
+    } else {
+        *temp
+    }
+}
+
+/// Word i of the schedule, w[i], from the key and the words before it (rk's first 4i bytes).
+fn next_word(key: &[u8; 32], rk: &[u8; 240], i: usize) -> [u8; 4]
+    requires { i < 60 }
+    ensures value { result ≡ fips197.next_word key.now (take (4 * i) rk.now) i }
+{
+    if i < 8 {
+        [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]
+    } else {
+        let prev = [rk[4 * (i - 1)], rk[4 * (i - 1) + 1], rk[4 * (i - 1) + 2], rk[4 * (i - 1) + 3]];
+        let t = key_temp(i, &prev);
+        [
+            rk[4 * (i - 8)] ^ t[0],
+            rk[4 * (i - 8) + 1] ^ t[1],
+            rk[4 * (i - 8) + 2] ^ t[2],
+            rk[4 * (i - 8) + 3] ^ t[3],
+        ]
+    }
+}
+
+/// KEYEXPANSION(key) (§5.2, Algorithm 2): the 60 words w[0..59], as 240 bytes, into `rk`.
+pub fn expand_key(key: &[u8; 32], rk: &mut [u8; 240])
+    ensures { rk.new ≡ fips197.expanded key.now }
+{
+    let mut i: usize = 0;
+    while i < 60 {
+        let w = next_word(key, rk, i);
+        rk[4 * i] = w[0];
+        rk[4 * i + 1] = w[1];
+        rk[4 * i + 2] = w[2];
+        rk[4 * i + 3] = w[3];
+        i += 1;
+    }
+}

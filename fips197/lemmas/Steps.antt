@@ -1,0 +1,49 @@
+-- The defining equations of the twin's recursive and `unfoldable` definitions, stated once so
+-- that proofs can rewrite by them without opening the definitions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌≤◌
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.fips197.specs.Aes use
+    add_round_key, cipher, cipher_expanded, expanded, final_round, next_word, round, round_key,
+    rounds, schedule
+from std.List use [], ◌++◌
+
+pub rounds-zero : (rk input : List ℕ) → rounds rk input zero ≡ add_round_key input (round_key rk 0)
+unfolding rounds
+rounds-zero rk input = refl
+
+pub rounds-suc : (rk input : List ℕ) (n : ℕ)
+    → rounds rk input (suc n) ≡ round (rounds rk input n) (round_key rk (suc n))
+unfolding rounds
+rounds-suc rk input n = refl
+
+pub cipher_expanded-eq : (rk input : List ℕ)
+    → cipher_expanded rk input ≡ final_round (rounds rk input 13) (round_key rk 14)
+unfolding cipher_expanded
+cipher_expanded-eq rk input = refl
+
+pub cipher-eq : (key input : List ℕ) → cipher key input ≡ cipher_expanded (expanded key) input
+unfolding cipher
+cipher-eq key input = refl
+
+pub schedule-zero : (key : List ℕ) → schedule key zero ≡ []
+unfolding schedule
+schedule-zero key = refl
+
+pub schedule-suc : (key : List ℕ) (n : ℕ)
+    → schedule key (suc n) ≡ schedule key n ++ next_word key (schedule key n) n
+unfolding schedule
+schedule-suc key n = refl
+
+pub expanded-eq : (key : List ℕ) → expanded key ≡ schedule key 60
+unfolding expanded
+expanded-eq key = refl
+
+-- Round n ≥ 1 in terms of round n - 1, for a loop over n.
+pub rounds-step : (rk input : List ℕ) (n : ℕ) → 1 ≤ n
+    → rounds rk input n ≡ round (rounds rk input (n - 1)) (round_key rk n)
+rounds-step rk input zero h = absurd omega
+rounds-step rk input (suc n) h =
+    let e : suc n - 1 ≡ n = omega in
+    rounds-suc rk input n ∙ ap (λ m. round (rounds rk input m) (round_key rk (suc n))) (sym e)

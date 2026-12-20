@@ -1,0 +1,108 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from native.Bits use bit_laws
+from native.List use elements, get_elem?-eq-get_or, get_or, length, lengths, set, take, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes256.crate.needs use
+    encrypt_block-loop-r-init-goal, encrypt_block-loop-r-preserved-goal, encrypt_block-returns-goal,
+    expand_key-loop-i-init-goal, expand_key-loop-i-preserved-goal, expand_key-returns-goal,
+    key_temp-returns-goal, sbox-returns-goal
+from native.List use get_elem?
+from RattleGenerated.Prelude use Some, ◌^◌
+from Rattle.fips197.specs.Aes use
+    add_round_key, cipher_expanded, expanded, final_round, next_word, round, round_key, rounds, sbox_table,
+    schedule, shift_rows, sub_bytes
+from Rattle.fips197.specs.Lemmas.Sbox use sbox_table-at
+from Rattle.fips197.specs.Lemmas.Steps use
+    cipher_expanded-eq, expanded-eq, rounds-step, rounds-zero, schedule-suc, schedule-zero
+
+pub mod Words
+from Rattle.aes256.crate.proofs.Words use eta4, write4
+
+pub ruleset default_tactic = (with_elements, bit_laws, elements)
+
+pub sbox-returns {𝓁} : sbox-returns-goal {𝓁}
+unfolding sbox_table
+sbox-returns known =
+    let lt : known.args.b < 256 = known.ranges.b in
+    let at : get_elem? sbox_table known.args.b ≡ Some known.element-value.value = known.element-value.is in
+    grind (get_elem?-eq-get_or sbox_table 0 lt, sbox_table-at known.args.b lt, at)
+
+pub encrypt_block-loop-r-init {𝓁} : encrypt_block-loop-r-init-goal {𝓁}
+encrypt_block-loop-r-init known =
+    (omega, omega, known.add_round_key-s.ensures.value ∙ sym (rounds-zero known.args.rk.now known.args.input.now))
+
+pub encrypt_block-loop-r-preserved {𝓁} : encrypt_block-loop-r-preserved-goal {𝓁}
+encrypt_block-loop-r-preserved known =
+    let inv = known.loop-r.invariant in
+    let rk = known.args.rk.now in
+    let input = known.args.input.now in
+    let r = known.loop-r.r in
+    let e1 : known.r.result - 1 ≡ r = omega (known.r.is) in
+    let st : rounds rk input r ≡ round (rounds rk input (r - 1)) (round_key rk r) = rounds-step rk input r inv.0 in
+    ( omega (known.r.is, inv.0, inv.1, known.loop-r-test.is),
+      omega (known.r.is, inv.0, inv.1, known.loop-r-test.is),
+      known.round-s.ensures.value ∙ ap (λ x. round x (round_key rk r)) inv.2 ∙ sym st
+        ∙ ap (λ m. rounds rk input m) (sym e1) )
+
+pub encrypt_block-returns {𝓁} : encrypt_block-returns-goal {𝓁}
+encrypt_block-returns known =
+    let inv = known.loop-r.invariant in
+    let rk = known.args.rk.now in
+    let input = known.args.input.now in
+    let e : known.loop-r.r - 1 ≡ 13 = omega (inv.1, known.loop-r-test.is) in
+    let s13 : known.loop-r.s ≡ rounds rk input 13 = inv.2 ∙ ap (λ m. rounds rk input m) e in
+    known.end-out ∙ known.add_round_key-out.ensures.value
+      ∙ ap (λ x. add_round_key x (round_key rk 14)) (known.shift_rows-b.ensures.value ∙ ap shift_rows known.sub_bytes-a.ensures.value)
+      ∙ ap (λ x. final_round x (round_key rk 14)) s13
+      ∙ sym (cipher_expanded-eq rk input)
+
+pub expand_key-loop-i-init {𝓁} : expand_key-loop-i-init-goal {𝓁}
+expand_key-loop-i-init known = (omega, known.ranges.rk-length, sym (schedule-zero known.args.key.now))
+
+pub expand_key-loop-i-preserved {𝓁} : expand_key-loop-i-preserved-goal {𝓁}
+expand_key-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let key = known.args.key.now in
+    let rk = known.loop-i.rk in
+    let i = known.loop-i.i in
+    let res = known.next_word-w.result in
+    let w0 = known.element-w.value in
+    let w1 = known.element-w-2.value in
+    let w2 = known.element-w-3.value in
+    let w3 = known.element-w-4.value in
+    let len : length res ≡ 4 = known.next_word-w.range-length in
+    let g0 : w0 ≡ get_or res 0 0 = grind (known.element-w.is, get_elem?-eq-get_or res 0 {n = 0} (omega len)) in
+    let g1 : w1 ≡ get_or res 1 0 = grind (known.element-w-2.is, get_elem?-eq-get_or res 0 {n = 1} (omega len)) in
+    let g2 : w2 ≡ get_or res 2 0 = grind (known.element-w-3.is, get_elem?-eq-get_or res 0 {n = 2} (omega len)) in
+    let g3 : w3 ≡ get_or res 3 0 = grind (known.element-w-4.is, get_elem?-eq-get_or res 0 {n = 3} (omega len)) in
+    let ws : [ w0, w1, w2, w3 ] ≡ res = grind_qf only (g0, g1, g2, g3, eta4 res len) in
+    let nw : res ≡ next_word key (schedule key i) i =
+        known.next_word-w.ensures.value ∙ ap (λ p. next_word key p i) inv.2 in
+    let w4 : take (4 * i + 4) (set (set (set (set rk (4 * i) w0) (4 * i + 1) w1) (4 * i + 2) w2) (4 * i + 3) w3)
+        ≡ take (4 * i) rk ++ [ w0, w1, w2, w3 ] =
+        write4 rk (4 * i) w0 w1 w2 w3 (omega (inv.1, known.loop-i-test.is)) in
+    let e4 : 4 * known.i.result ≡ 4 * i + 4 = omega (known.i.is) in
+    let es : known.i.result ≡ suc i = omega (known.i.is) in
+    ( omega (known.i.is, known.loop-i-test.is),
+      grind (lengths, inv.1),
+      ap (λ m. take m (set (set (set (set rk (4 * i) w0) (4 * i + 1) w1) (4 * i + 2) w2) (4 * i + 3) w3)) e4
+        ∙ w4
+        ∙ ap (λ p. p ++ [ w0, w1, w2, w3 ]) inv.2
+        ∙ ap (λ q. schedule key i ++ q) (ws ∙ nw)
+        ∙ sym (schedule-suc key i)
+        ∙ ap (λ m. schedule key m) (sym es) )
+
+pub expand_key-returns {𝓁} : expand_key-returns-goal {𝓁}
+expand_key-returns known =
+    let inv = known.loop-i.invariant in
+    let key = known.args.key.now in
+    let rk = known.loop-i.rk in
+    let e : known.loop-i.i ≡ 60 = omega (inv.0, known.loop-i-test.is) in
+    let all : take 240 rk ≡ rk = take_of_length-le rk {i = 240} (omega inv.1) in
+    known.end-rk ∙ sym all ∙ ap (λ m. take (4 * m) rk) (sym e) ∙ inv.2 ∙ ap (λ m. schedule key m) e ∙ sym (expanded-eq key)

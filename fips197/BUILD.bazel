@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin: FIPS 197's AES-256 block cipher (Nk = 8, Nr = 14) in AnTT (specs/), written from the
+# standard (2001, updated 2023), with the decomposition of Verilith's spec (third_party/verilith/).
+# The contracts of //aes cite it. lemmas/ holds facts about the twin that cite no goal, and its
+# known-answer tests.
+rattle_library(
+    name = "fips197",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

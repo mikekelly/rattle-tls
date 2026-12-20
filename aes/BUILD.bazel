@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# AES-256 key expansion and block encryption (FIPS 197), with their contracts proved against
+# the twin in //fips197.
+rattle_library(
+    name = "aes256",
+    deps = [
+        "//fips197",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

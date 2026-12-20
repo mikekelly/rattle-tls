@@ -1,0 +1,39 @@
+-- Facts about lists of bytes that cite no goal: a four-byte list is the list of its bytes, and
+-- four writes after the first n bytes append those four bytes to them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use elements, ext_get_or, get_or, length, lengths, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+pub eta4 : (l : List ℕ) → length l ≡ 4 → l ≡ [ get_or l 0 0, get_or l 1 0, get_or l 2 0, get_or l 3 0 ]
+eta4 l h = ext_get_or 0 l [ get_or l 0 0, get_or l 1 0, get_or l 2 0, get_or l 3 0 ] h (λ k lt.
+    let cases : (k ≡ 0) ⊎ ((k ≡ 1) ⊎ ((k ≡ 2) ⊎ (k ≡ 3))) = omega in
+    elim cases [
+      inl e ↦ grind (e)
+    | inr c ↦ elim c [
+        inl e ↦ grind (e)
+      | inr c2 ↦ elim c2 [ inl e ↦ grind (e) | inr e ↦ grind (e) ]
+      ]
+    ])
+
+pub write4 : (l : List ℕ) (n a b c d : ℕ) → n + 4 ≤ length l
+    → take (n + 4) (set (set (set (set l n a) (n + 1) b) (n + 2) c) (n + 3) d) ≡ take n l ++ [ a, b, c, d ]
+write4 l n a b c d h =
+    ext_get_or 0 _ _ (grind lengths) (λ k lt.
+      let lt2 : k < n + 4 = grind lengths in
+      let cases : (k < n) ⊎ ((k ≡ n) ⊎ ((k ≡ n + 1) ⊎ ((k ≡ n + 2) ⊎ (k ≡ n + 3)))) = omega in
+      elim cases [
+        inl l1 ↦ grind (elements, lengths)
+      | inr c1 ↦ elim c1 [
+          inl e ↦ grind (elements, lengths, e)
+        | inr c2 ↦ elim c2 [
+            inl e ↦ grind (elements, lengths, e)
+          | inr c3 ↦ elim c3 [
+              inl e ↦ grind (elements, lengths, e)
+            | inr e ↦ grind (elements, lengths, e)
+            ]
+          ]
+        ]
+      ])

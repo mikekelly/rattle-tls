@@ -1,0 +1,59 @@
+-- The S-box: Table 4 is the function that §5.1.1 defines, and the inverse of §4.4 is one.
+-- Both are proved by computation: the kernel evaluates the twin's definitions on every byte.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_or
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+from Rattle.fips197.specs.Aes use gmul, inv, sbox, sbox_table
+
+-- Entries 0 to n - 1 of Table 4 agree with `sbox`.
+abbrev pub table_agrees : ℕ → Bool
+table_agrees zero = true
+table_agrees (suc n) = eqb (get_or sbox_table n 0) (sbox n) && table_agrees n
+
+-- b • b^-1 = {01} for b from 1 to n - 1, and {00}^-1 = {00}.
+abbrev pub inverts : ℕ → Bool
+inverts zero = eqb (inv 0) 0
+inverts (suc n) = cond_one n && inverts n
+  where
+    cond_one : ℕ → Bool
+    cond_one zero = true
+    cond_one (suc m) = eqb (gmul (suc m) (inv (suc m))) 1
+
+pub table_agrees-256 : table_agrees 256 ≡ true
+unfolding sbox_table sbox inv
+table_agrees-256 = refl
+
+pub inverts-256 : inverts 256 ≡ true
+unfolding inv
+inverts-256 = refl
+
+and-left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and-left true b h = refl
+and-left false b h = h
+
+and-right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and-right true b h = h
+and-right false b h = absurd (false-true h)
+  where
+    false-true : false ≡ true → ⊥
+    false-true e = grind_qf
+
+table_agrees-at : (n i : ℕ) → table_agrees n ≡ true → i < n → get_or sbox_table i 0 ≡ sbox i
+table_agrees-at zero i h lt = absurd omega
+table_agrees-at (suc n) i h lt =
+    let here : eqb (get_or sbox_table n 0) (sbox n) ≡ true = and-left _ _ h in
+    let rest : table_agrees n ≡ true = and-right _ _ h in
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [
+      inl e ↦ grind ((eqb-eq-true_iff (get_or sbox_table n 0) (sbox n)).0 here, e)
+    | inr l ↦ table_agrees-at n i rest l
+    ]
+
+-- Entry b of Table 4 is SBOX(b), for every byte b.
+pub sbox_table-at : (b : ℕ) → b < 256 → get_or sbox_table b 0 ≡ sbox b
+sbox_table-at b lt = table_agrees-at 256 b table_agrees-256 lt
+
