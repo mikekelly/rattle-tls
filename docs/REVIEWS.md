@@ -116,3 +116,30 @@ executable acceptance table are corrected. Disposition, all in `docs/PLAN-D2.md`
 | 22 | Freeze a shared transition specification before dividing roles | should-fix | Adopted (§10) |
 | 23 | Budget proof complexity and memory | should-fix | Adopted (§9) |
 | 24 | Crate naming (`tls_` prefix); evidence coordination | should-fix | Adopted (§2 names; §11 evidence items) |
+
+## 5. D2 plan re-review, 20 December 2026
+
+Astra, as before, on revision 2 (commit b7d1960; `rattle/logs/astra-tls-d2-plan-r2/`), also
+reading the programme's new Wave 0 revision 3 (W0-3). **Verdict: revise**, narrower: findings
+1, 5, 11, 14, 17, 18, 19 of the first review resolved or substantially resolved; 2, 3, 4, 6, 7,
+8, 10, 13 only partly; two RFC contradictions, competing processing orders and the queue
+semantics remained. The first review's disposition table above (§4) overstated closure of
+those findings; it is kept as the record of revision 2. Disposition, in revision 3:
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | ServerHello `legacy_version` must be `protocol_version` (§4.2.3) | must-fix | Fixed (§4.3 row 3, with the four-way version table) |
+| 2 | MD5/SHA-1 certificate signatures are `bad_certificate` | must-fix | Fixed (§4.5 category 2, before the general unsupported case) |
+| 3 | Competing first-error orders | must-fix | Fixed: §4.0 six dispatch stages (record; header with phase permission and size; framing; HRR and version dispatch; classifier then decoding; presence, negotiation, providers); rows carry their stage; classifier precedence over the whole block, then first offender in wire order |
+| 4 | The PSK branch: §9.2's groups/shares pairing is unconditional; PSK-last; missing modes | must-fix | Fixed (§4.2 rows 6–9) |
+| 5 | Classifier domain: types 1 and 18 from IANA; HRR cookie; decoded versus opaque bodies; SNI name types; ticket extensions | must-fix | Fixed (§4.1; §4.2 row 19; §4.7) |
+| 6 | Phase and record dispatch: the server's first boundary follows ClientHello; a total permitted-message table; application-data admission; outer type 23; generated record versions; closure for both roles | must-fix | Fixed (§4.6 table, §4.8, §4.9) |
+| 7 | Provider failures: `sign_tls_cv` errors; full-log verification; B's semantic categories | must-fix | Fixed (§4.2 row 22, §4.5: the flight is computed before any part is queued; the categories frozen with precedence and fallbacks) |
+| 8 | Adopt W0-3's per-connection log | must-fix | Fixed (§2, §5.2; the 4,096/256 inconsistency noted for F) |
+| 9 | `HandshakeFacts` sources; determinism conditional on state, configuration, time and outcomes; D2 admission versus D1 opening; the server key matches the leaf | must-fix | Fixed (§1, §5.1 tables) |
+| 10 | Sealing on exposure breaks conservation and the budget | must-fix | Fixed: sealing on acceptance, all-or-nothing `AppSend` with the closure record and seal reserved, `consumed` reports acceptance (§5.5) |
+| 11 | Failure cannot drain exposed application records | must-fix | Fixed: on failure everything not completed is discarded; an alert only if nothing generated was outstanding; keys dropped (§5.5) |
+| 12 | Seven main-handshake messages; refinement details | should-fix | Fixed (§5.4, §5.6) |
+| 13 | Cumulative gates; qualify the early checkpoint | should-fix | Fixed (§3 S4, S5) |
+| 14 | Amend the deviation proposals; the procedure; schema v2 | must-fix | Fixed (§11: proposal W0-D2-1 with D-T1–D-T8 wording, operative-text edits, schema v2 items, the I2 log-framing request) |
+| 15 | Plants and fixtures under W0-3 | should-fix | Fixed (§7.1, §8 item 3) |
