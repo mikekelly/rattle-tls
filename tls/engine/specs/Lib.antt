@@ -15,6 +15,7 @@ from Rattle.pki_spec.specs.Decode use decode_cert
 from Rattle.tls_msg_spec.specs.Msg use
     ServerHello, find_ext, key_share_sh, parse_encrypted_extensions, parse_server_hello, supported_version_sh
 from RattleGenerated.Prelude use Err, Result
+from Rattle.pki_validate.types use ValidationError
 from Rattle.tls_accept_spec.specs.Accept use client_accept_cv
 from Rattle.tls_msg_spec.specs.Msg use parse_certificate_verify
 from Rattle.tls_accept_spec.specs.Accept use Selection, client_accept_cert, client_accept_ee, client_accept_sh, server_accept
@@ -485,3 +486,7 @@ mlog_id m = elim m [ C c ↦ c.log.id | S s ↦ s.log.id ]
 
 abbrev pub mlog_start : Machine → ℕ
 mlog_start m = elim m [ C c ↦ c.log_start | S s ↦ s.log_start ]
+
+-- The client's recorded validation refusal (a server records none).
+abbrev pub mrefused : Machine → Option ValidationError
+mrefused m = elim m [ C c ↦ c.refused | S s ↦ None ]

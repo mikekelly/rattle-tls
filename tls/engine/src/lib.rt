@@ -49,16 +49,17 @@ use core::marker::Model;
 
 ghost { use Rattle.tls_engine_spec.specs.Conn as sp };
 ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
+ghost { use Rattle.pki_validate.types as pvt };
 ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
 ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
-ghost { from Rattle.tls_engine.types use C, S };
+ghost { from Rattle.tls_engine.types use C, S, Fatal };
 ghost { from native.List use replicate };
 
 pub mod conn;
 
 use conn::{new_conn, Conn, ReadSide, Status, Verdict, WriteSide};
-use pki_validate::{TrustAnchor, ValidatedPeer};
+use pki_validate::{TrustAnchor, ValidatedPeer, ValidationError};
 use rattle_http_shared::keys::{Rnd32, Sig65, TlsLeafKey};
 use tls_hscrypto::{AppSecrets, HandshakeSecrets, Transcript};
 use tls_accept::{Phase, Role};
@@ -383,6 +384,9 @@ struct ClientState {
     cert_scheme: u16,
     alpn: Vec<u8>,
     app: Option<AppSecrets>,
+    /// Why `validate_peer` refused the server's chain, if it did (CR-8, F-CR9): finer than the
+    /// alert, which several kinds share.
+    refused: Option<ValidationError>,
     ghost ident: { log.id ≡ log_id },
     ghost fresh: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ (log_start ≡ 0) },
     ghost derived: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ specs.ClientHsOk th private hs },
@@ -1227,6 +1231,10 @@ fn client_message(
     actions: &mut Vec<TlsAction>,
 ) -> Handled
     requires completes { conn.old.complete ≡ true → (c.old.phase ≡ acc.Connected) ⊎ (c.old.phase ≡ acc.AwaitClientHello) }
+    ensures refused {
+        (c.new.refused ≡ c.old.refused)
+        ⊎ ((e : pvt.ValidationError) × (c.new.refused ≡ Some e) × (result ≡ Fatal (acc.validation_alert e)))
+    }
     ensures completes { conn.new.complete ≡ true → (c.new.phase ≡ acc.Connected) ⊎ (c.new.phase ≡ acc.AwaitClientHello) }
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
@@ -1314,7 +1322,10 @@ fn client_message(
             };
             let peer = match tls_hscrypto::validate_peer(&mut c.log, &c.cfg.anchor, &chain, c.cfg.expected.as_slice(), now) {
                 Ok(p) => p,
-                Err(e) => return Handled::Fatal(tls_accept::validation_alert(e)),
+                Err(e) => {
+                    c.refused = Some(e);
+                    return Handled::Fatal(tls_accept::validation_alert(e));
+                }
             };
             c.th.absorb(msg);
             c.cert_scheme = cert_scheme_of(peer.leaf_der());
@@ -1623,6 +1634,7 @@ impl Client {
                     cert_scheme: 0,
                     alpn: Vec::new(),
                     app: None,
+                    refused: None,
                 }),
             },
         }
@@ -1649,6 +1661,17 @@ impl Client {
 
     pub fn log(&self) -> &CryptoLog {
         self.e.log()
+    }
+
+    /// Why the server's chain was refused, if it was (`validate_peer`'s `ValidationError`; the
+    /// connection then fails with `validation_alert` of it). None otherwise.
+    pub fn validation_error(&self) -> Option<ValidationError>
+        ensures { result ≡ specs.mrefused self.now.e.m }
+    {
+        match &self.e.m {
+            Machine::C(c) => c.refused,
+            Machine::S(_s) => None,
+        }
     }
 
     /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.
