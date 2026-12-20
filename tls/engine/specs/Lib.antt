@@ -4,7 +4,7 @@
 -- rattle-tls's key schedule and Finished, H5's Finished message).
 
 from RattleGenerated.Prelude use List, Some, true, ℕ, ◌++◌, ◌≡◌
-from native.List use drop, get_elem?
+from native.List use drop, get_elem?, replicate
 from Rattle.rattle_http_shared.specs.Sig use Log, entry
 from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rattle_http_shared.types use Sign, TlsServerCv, Verify
@@ -15,14 +15,42 @@ from Rattle.pki_spec.specs.Decode use decode_cert
 from Rattle.tls_msg_spec.specs.Msg use
     ServerHello, find_ext, key_share_sh, parse_encrypted_extensions, parse_server_hello, supported_version_sh
 from RattleGenerated.Prelude use Err, Result
+from Rattle.tls_accept_spec.specs.Accept use client_accept_cv
+from Rattle.tls_msg_spec.specs.Msg use parse_certificate_verify
 from Rattle.tls_accept_spec.specs.Accept use Selection, client_accept_cert, client_accept_ee, client_accept_sh, server_accept
 from Rattle.tls_msg_spec.specs.Msg use ClientHello, parse_client_hello
 from Rattle.tls_msg_spec.specs.Msg use Certificate, parse_certificate
 from Rattle.pki_validate.specs use Framed, Peer, check
 from Rattle.rattle_http_shared.specs.Sig use Entry
 from Rattle.rattle_http_shared.types use LOG_LIMIT
+from Rattle.tls_rec_spec.specs.Records use
+    Inner, InnerAlert, InnerAppData, InnerHandshake, InnerRefuse, OuterDropCcs, OuterOpen, OuterRefuse,
+    PlainAlert, PlainDropCcs, PlainHandshake, PlainRecord, PlainRefuse, classify_inner, classify_plaintext,
+    classify_protected_outer
+from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code
+from Rattle.rfc9846record.specs.Protect use open_step
+from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
+from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, Connected, Phase
+from Rattle.tls_hscrypto.types use AppSecrets
+from Rattle.tls_engine.types use C, Machine, S
+from Rattle.tls_hscrypto.specs use ApSecrets
+from RattleGenerated.Prelude use ◌⊎◌
+from RattleGenerated.Prelude use Bool, cond
 from RattleGenerated.Prelude use Option, None
 from RattleGenerated.Prelude use Ok, []
+
+-- The transcript T ends with a Certificate message cm whose body §4.5 accepted (the prefix
+-- through the actual Certificate, finding 2 of the D2 review).
+abbrev pub CertEnd : List ℕ → Type 0
+CertEnd T =
+    (pre : List ℕ) × (cm : List ℕ) × (T ≡ pre ++ cm)
+    × (cert : Certificate) × (parse_certificate (drop 4 cm) ≡ Ok cert)
+    × (chain : List (List ℕ)) × (client_accept_cert cert ≡ Ok chain)
+
+-- The CertificateVerify message cvm carries the signature s, accepted by §4.5 (scheme 0x0905,
+-- 3,309 bytes: `client_accept_cv`).
+abbrev pub CvEncodes : List ℕ → List ℕ → Type 0
+CvEncodes cvm s = (cv : ℕ × List ℕ) × (parse_certificate_verify (drop 4 cvm) ≡ Ok cv) × (client_accept_cv cv ≡ Ok s)
 
 -- I3 client (1)(c), held while awaiting the server Finished: the transcript is T ‖ cvm, where
 -- cvm is the CertificateVerify message, and entry i of this connection's own log is the
@@ -32,6 +60,7 @@ abbrev pub CvOk : Log → List ℕ → List ℕ → ℕ → Type 0
 CvOk log th key i =
     (T : List ℕ) × (cvm : List ℕ) × (s : List ℕ) × (th ≡ T ++ cvm)
     × (get_elem? log.entries i ≡ Some (entry Verify TlsServerCv key (tls_cv (transcript_hash T)) s true))
+    × CertEnd T × CvEncodes cvm s
 
 -- I3 client (1)(c), (1)(d) and (2), held once Connected: as CvOk, and then the server
 -- Finished sfin, whose verify_data is verify_data_h(fk_s, TH_cv), and our Finished cfin,
@@ -43,6 +72,7 @@ DoneOk log th key i fk_s fk_c =
     × (get_elem? log.entries i ≡ Some (entry Verify TlsServerCv key (tls_cv (transcript_hash T)) s true))
     × (drop 4 sfin ≡ verify_data_h fk_s (transcript_hash (T ++ cvm)))
     × (cfin ≡ finished_message fk_c (T ++ cvm ++ sfin))
+    × CertEnd T × CvEncodes cvm s
 
 -- The server mirror, held from its flight on: the transcript is T ‖ cvm ‖ rest, and entry i of
 -- its own log is the `ok = true` signature by the configured key `key` of the
@@ -130,3 +160,83 @@ ChOk th name sni session_id =
     (pre : List ℕ) × (ch : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ ch ++ rest)
     × (m : ClientHello) × (parse_client_hello (drop 4 ch) ≡ Ok m)
     × (sel : Selection) × (server_accept m name ≡ Ok sel) × (sel.2 ≡ sni) × (sel.0 ≡ session_id)
+
+-- ── Stage 1 (PLAN-D2 §4.0, §4.8): one record through tls_rec's dispatch and D1's open ───────
+
+-- What a record carried.
+pub data RItem : Type 0 where
+  RHandshake : List ℕ → RItem
+  RAlert : ℕ → RItem
+  RAppData : List ℕ → RItem
+  RNothing : RItem
+  RFail : Verdict → RItem
+
+abbrev pub item_plain : PlainRecord → Bool → RItem
+item_plain (PlainHandshake f) _ = RHandshake f
+item_plain (PlainAlert _ d) partial = cond partial (RFail (VFatal 10)) (RAlert d)
+item_plain PlainDropCcs _ = RNothing
+item_plain (PlainRefuse a) _ = RFail (VFatal a)
+
+abbrev pub item_inner : Inner → Bool → RItem
+item_inner (InnerHandshake c) _ = RHandshake c
+item_inner (InnerAlert _ d) partial = cond partial (RFail (VFatal 10)) (RAlert d)
+item_inner (InnerAppData d) _ = RAppData d
+item_inner (InnerRefuse a) _ = RFail (VFatal a)
+
+-- D1's open of an outer application_data record: the direction's next state, and the item.
+abbrev pub opened_item : State × Result (ℕ × List ℕ) OpenError → Bool → Bool → Option State × RItem
+opened_item p connected partial =
+    (Some p.0, elim p.1 [
+      Ok cc ↦ item_inner (classify_inner cc.0 cc.1 connected partial) partial
+    | Err e ↦ elim e [ OpenAlert a ↦ RFail (VFatal (alert_code a)) | OpenClosed ↦ RFail (VSilent 80) | Exhausted ↦ RFail (VSilent 80) ]
+    ])
+
+-- One record (header h, body b) in the read epoch r: plaintext dispatch with no epoch; else
+-- the outer dispatch, where only OuterOpen reaches `open_step` (a dropped CCS or a refused
+-- outer type leaves the direction, its sequence number included, unchanged).
+abbrev pub open_record : Option State → List ℕ → List ℕ → Bool → Bool → Bool → Option State × RItem
+open_record r h b window connected partial =
+    elim r [
+      None ↦ (None, item_plain (classify_plaintext h b window) partial)
+    | Some p ↦ elim (classify_protected_outer h b window) [
+        OuterDropCcs ↦ (Some p, RNothing)
+      | OuterRefuse a ↦ (Some p, RFail (VFatal a))
+      | OuterOpen ↦ opened_item (open_step p h b) connected partial
+      ]
+    ]
+
+-- ── I3 (4): the write epoch in Connected ─────────────────────────────────────────────────
+
+-- The client, running and Connected: its write epoch is under its application traffic key
+-- and IV (`a` is the application secrets that the state's invariant derives from this
+-- transcript).
+abbrev pub EpochC : Conn → Phase → Option AppSecrets → Type 0
+EpochC c phase app =
+    c.status ≡ SRunning → phase ≡ Connected
+    → elim app [ None ↦ ⊥ | Some a ↦ keys_of c.write ≡ Some (a.client_key, a.client_iv) ]
+
+-- The server, running, from its flight on: its write epoch is under its application traffic
+-- key and IV.
+abbrev pub EpochS : Conn → Phase → Option AppSecrets → Type 0
+EpochS c phase app =
+    c.status ≡ SRunning → (phase ≡ AwaitClientFinished) ⊎ (phase ≡ Connected)
+    → elim app [ None ↦ ⊥ | Some a ↦ keys_of c.write ≡ Some (a.server_key, a.server_iv) ]
+
+-- The application secrets are this connection's: derived from its Handshake Secret over the
+-- transcript Ts through the server Finished (H5's `ApSecrets`), the transcript being Ts ‖ rest.
+abbrev pub AppOk : List ℕ → List ℕ → Option AppSecrets → Type 0
+AppOk hs th app =
+    elim app [ None ↦ ⊥ | Some a ↦ (Ts : List ℕ) × (rest : List ℕ) × (th ≡ Ts ++ rest) × ApSecrets hs Ts a ]
+
+-- I3 (4) for either role's engine: the write epoch of a running connection.
+abbrev pub EngOk : Conn → Machine → Type 0
+EngOk conn m = elim m [ C c ↦ EpochC conn c.phase c.app | S s ↦ EpochS conn s.phase s.app ]
+
+-- RFC 9846 §6 ("forget the secrets and keys"): a failed or closed engine's role state holds no
+-- hybrid private state, handshake or application secrets, peer, or unused entropy.
+abbrev pub Scrubbed : Machine → Type 0
+Scrubbed m =
+    elim m [
+      C c ↦ (c.hs ≡ None) × (c.app ≡ None) × (c.peer ≡ None) × (c.private ≡ replicate 2432 0)
+    | S s ↦ (s.entropy ≡ None) × (s.secrets ≡ None) × (s.app ≡ None)
+    ]

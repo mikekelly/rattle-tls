@@ -1,9 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.tls_engine.crate.given use conn-plain_all-given, conn-seal_all-given
+from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, conn-plain_all-given, conn-seal_all-given
 from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌
 use Rattle.tls_engine_spec.specs.Conn as sp
+use Rattle.tls_engine.specs as es
 
 abbrev pub conn-plain_all {𝓁} : conn-plain_all-given {𝓁, _}
 conn-plain_all = record {
@@ -17,4 +18,9 @@ conn-seal_all = record {
   loop-piece = λ now. sp.seal_all now.w.old now.ctype now.piece-iterator now.out.old
     ≡ sp.seal_all now.args.w.old now.args.ctype now.args.pieces.now now.args.out.old;
   loop-piece-measure = λ now. length now.piece-iterator;
+}
+
+abbrev pub impl-Engine-handshake {𝓁} : impl-Engine-handshake-given {𝓁, _}
+impl-Engine-handshake = record {
+  messages = λ now. es.EngOk now.self.old.conn now.self.old.m;
 }

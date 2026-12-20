@@ -1,0 +1,94 @@
+-- The record-level twin keeps the write epoch's key and IV (I3 (4)): sealing advances only the
+-- sequence number, and every operation of specs/Conn.antt either keeps a running connection's
+-- write epoch or leaves it not running. Facts that cite no goal.
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, true, ℕ, ◌≡◌, ◌⊎◌, inl, inr, ◌++◌, ◌∷◌
+from std.Path use refl
+from Rattle.rfc9846record.specs.Record use SealError, State, fragments, TAG_LEN, header, inner, nonce
+from RattleGenerated.Prelude use length, ◌+◌
+from Rattle.rfc9846record.specs.Protect use aead_seal, protect, seal_step, sealed
+from Rattle.tls_engine_spec.specs.Conn use
+    MAX_FRAGMENT, VFatal, VGo, VSilent, Verdict,
+    Action, Conn, Keeps, SClosed, SFailed, SRunning, accept, accept_alert, app_send, apply, completed, fail, finish,
+    keys_of, queue_close, seal_all
+
+pub sealed-keeps : (s : State) (h : List ℕ) (x : Option (List ℕ)) → ((sealed s h x).0.key ≡ s.key) × ((sealed s h x).0.iv ≡ s.iv)
+sealed-keeps s h None = (refl, refl)
+sealed-keeps s h (Some b) = (refl, refl)
+
+pub protect-keeps : (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) → ((protect s t c p).0.key ≡ s.key) × ((protect s t c p).0.iv ≡ s.iv)
+protect-keeps s t c p =
+    sealed-keeps s (header (length (inner c t p) + TAG_LEN))
+      (aead_seal s.key (nonce s.iv s.seq) (header (length (inner c t p) + TAG_LEN)) (inner c t p))
+
+pub seal_step-keeps : (s : State) (t : ℕ) (c : List ℕ) (p : ℕ)
+    → ((seal_step s t c p).0.key ≡ s.key) × ((seal_step s t c p).0.iv ≡ s.iv)
+seal_step-keeps s t c p = grind (protect-keeps s t c p)
+
+pub res-cases : {A E : Type 0} (r : Result A E) → ((x : A) × (r ≡ Ok x)) ⊎ ((e : E) × (r ≡ Err e))
+res-cases (Ok x) = inl (x, refl)
+res-cases (Err e) = inr (e, refl)
+
+pub seal_all-keeps : (s : State) (t : ℕ) (ps : List (List ℕ)) (acc : List ℕ)
+    → ((seal_all s t ps acc).0.key ≡ s.key) × ((seal_all s t ps acc).0.iv ≡ s.iv)
+seal_all-keeps s t [] acc = (refl, refl)
+seal_all-keeps s t (p ∷ ps) acc =
+    let k = seal_step-keeps s t p 0 in
+    elim (res-cases (seal_step s t p 0).1) [
+      inl ok ↦ let ih = seal_all-keeps (seal_step s t p 0).0 t ps (acc ++ ok.0) in grind (ok.1, ih, k)
+    | inr er ↦ grind (er.1, k)
+    ]
+
+pub opt-cases : {A : Type 0} (o : Option A) → (o ≡ None) ⊎ ((x : A) × (o ≡ Some x))
+opt-cases None = inl refl
+opt-cases (Some x) = inr (x, refl)
+
+pub accept-keeps : (c : Conn) (t m : ℕ) (s : List ℕ) → Keeps c (accept c t m s).0
+accept-keeps c t m s r =
+    elim (opt-cases c.write) [
+      inl n ↦ grind (n, r)
+    | inr w ↦ elim (opt-cases (fragments s MAX_FRAGMENT)) [
+        inl n ↦ grind (n, w.1, r)
+      | inr ps ↦
+          let k = seal_all-keeps w.0 t ps.0 [] in
+          elim (opt-cases (seal_all w.0 t ps.0 []).1) [
+            inl n ↦ grind (w.1, ps.1, n, r, k)
+          | inr o ↦ grind (w.1, ps.1, o.1, r, k)
+          ]
+      ]
+    ]
+
+pub accept_alert-keeps : (c : Conn) (l d : ℕ) → Keeps c (accept_alert c l d).0
+accept_alert-keeps c l d r =
+    elim (opt-cases c.write) [
+      inl n ↦ grind (n, r)
+    | inr w ↦
+        let k = seal_step-keeps w.0 21 (l ∷ d ∷ []) 0 in
+        elim (res-cases (seal_step w.0 21 (l ∷ d ∷ []) 0).1) [
+          inl ok ↦ grind (w.1, ok.1, r, k)
+        | inr er ↦ grind (w.1, er.1, r, k)
+        ]
+    ]
+
+pub fail-keeps : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → Keeps c (fail c code send acts).0
+fail-keeps c code send acts r = grind (r)
+
+pub queue_close-keeps : (c : Conn) (acts : List Action) → Keeps c (queue_close c acts).0
+queue_close-keeps c acts r =
+    grind (r, accept_alert-keeps c 1 0 , fail-keeps (accept_alert c 1 0).0 80 false acts)
+
+pub completed-keeps : (c : Conn) (k : ℕ) (acts : List Action) → Keeps c (completed c k acts).0
+completed-keeps c k acts r = grind (r, fail-keeps c 80 false acts)
+
+pub finish-keeps : (c : Conn) (acts : List Action) → Keeps c (finish c acts).0
+finish-keeps c acts r = grind (r)
+
+pub app_send-keeps : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → Keeps c (app_send c b k acts).0
+app_send-keeps c b k acts r =
+    grind (r, accept-keeps c 23 3 b, fail-keeps (accept c 23 3 b).0 80 false acts)
+
+pub apply-keeps : (c : Conn) (v : Verdict) (acts : List Action) → Keeps c (apply c v acts).0
+apply-keeps c VGo acts r = grind (r)
+apply-keeps c (VFatal a) acts r = fail-keeps c a true acts r
+apply-keeps c (VSilent a) acts r = fail-keeps c a false acts r

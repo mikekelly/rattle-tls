@@ -52,7 +52,15 @@
 //!   `write:BYTES` (the queue's first n bytes, which the caller writes and then reports with
 //!   `write-completed n`), `complete:ROLE:VERSION:SUITE:GROUP:CV:CERT:ALPN:SNI:CVINDEX`,
 //!   `data:BYTES`, `eof:0|1`, `close`, `fail:ALERT`;
-//! - `log-len ID`: the number of entries in that session's `CryptoLog`.
+//! - `log-len ID`: the number of entries in that session's `CryptoLog`;
+//! - `hs-header BYTES`, `parse-extensions BYTES`, `parse-finished BYTES`: `tls_msg`'s
+//!   `handshake_header` (`TYPE LENGTH` or `none`), `parse_extensions` (`ok TYPE:BODY…` or
+//!   `alert:N`) and `parse_finished` (`ok BYTES` or `alert:N`);
+//! - `hybrid-alert K`: `tls_accept::hybrid_alert` of outcome K (0 Success, 1
+//!   InvalidEncapsulationKey, 2 InvalidDecapsulationKey, 3 ZeroX25519Secret): the alert or `none`;
+//! - `reassemble PERMITTED FRAGMENTS`: a new `tls_rec::Reassembler`, `push` of each fragment (split
+//!   by `,`) with the permitted types (bytes): per fragment the number of messages emitted and
+//!   each message, or `alert:N`; then `held:1` if a message is partly held.
 //!
 //! Empty lines are skipped. At a malformed line it stops, with exit status 2. The input is UTF-8
 //! text: a line that is not valid UTF-8 is an input error, like any other, and gives status 1,
@@ -665,6 +673,95 @@ fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Ve
             out = sessions::event(st, id, now, 4, &empty, 0)?;
         } else {
             return None;
+        }
+    } else if n == 2 && text::same(name, b"hs-header") {
+        let b = text::field(fields[1].as_slice())?;
+        match tls_msg::handshake_header(b.as_slice()) {
+            Some((t, len)) => {
+                text::push_number(&mut out, t as u64);
+                out.push(b' ');
+                text::push_number(&mut out, len as u64);
+            }
+            None => out.extend_from_slice(b"none"),
+        }
+    } else if n == 2 && text::same(name, b"parse-extensions") {
+        let b = text::field(fields[1].as_slice())?;
+        match tls_msg::parse_extensions(b.as_slice()) {
+            Ok(exts) => {
+                out.extend_from_slice(b"ok");
+                for e in exts.as_slice() {
+                    out.push(b' ');
+                    text::push_number(&mut out, e.0 as u64);
+                    out.push(b':');
+                    text::push_field(&mut out, e.1.as_slice());
+                }
+            }
+            Err(a) => {
+                out.extend_from_slice(b"alert:");
+                text::push_number(&mut out, a as u64);
+            }
+        }
+    } else if n == 2 && text::same(name, b"parse-finished") {
+        let b = text::field(fields[1].as_slice())?;
+        match tls_msg::parse_finished(b.as_slice()) {
+            Ok(v) => {
+                out.extend_from_slice(b"ok ");
+                text::push_field(&mut out, v.as_slice());
+            }
+            Err(a) => {
+                out.extend_from_slice(b"alert:");
+                text::push_number(&mut out, a as u64);
+            }
+        }
+    } else if n == 2 && text::same(name, b"hybrid-alert") {
+        let k = text::number(fields[1].as_slice())?;
+        let o = if k == 0 {
+            x25519mlkem768::Outcome::Success
+        } else if k == 1 {
+            x25519mlkem768::Outcome::InvalidEncapsulationKey
+        } else if k == 2 {
+            x25519mlkem768::Outcome::InvalidDecapsulationKey
+        } else if k == 3 {
+            x25519mlkem768::Outcome::ZeroX25519Secret
+        } else {
+            return None;
+        };
+        match tls_accept::hybrid_alert(o) {
+            Some(a) => text::push_number(&mut out, a as u64),
+            None => out.extend_from_slice(b"none"),
+        }
+    } else if n == 3 && text::same(name, b"reassemble") {
+        let permitted = text::field(fields[1].as_slice())?;
+        let mut r = tls_rec::Reassembler::new();
+        let mut first = true;
+        for piece in text::split(fields[2].as_slice(), b',') {
+            if piece.is_empty() {
+                return None;
+            }
+            let frag = text::field(piece.as_slice())?;
+            if !first {
+                out.push(b' ');
+            }
+            first = false;
+            match r.push(frag.as_slice(), permitted.as_slice()) {
+                Ok(msgs) => {
+                    text::push_number(&mut out, msgs.len() as u64);
+                    for m in msgs.as_slice() {
+                        out.push(b':');
+                        text::push_field(&mut out, m.1.as_slice());
+                    }
+                }
+                Err(a) => {
+                    out.extend_from_slice(b"alert:");
+                    text::push_number(&mut out, a as u64);
+                }
+            }
+        }
+        out.extend_from_slice(b" held:");
+        if r.partial() {
+            out.push(b'1');
+        } else {
+            out.push(b'0');
         }
     } else if n == 2 && text::same(name, b"log-len") {
         let id = text::number(fields[1].as_slice())?;

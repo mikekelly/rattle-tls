@@ -8,6 +8,7 @@ rattle_library(
     name = "tls_engine",
     deps = [
         "//record:tls13record",
+        "//rfc9846/record:rfc9846record",
         "//rfc9846/keys:rfc9846keys",
         "//tls/accept:tls_accept",
         "//tls/accept/spec:tls_accept_spec",
@@ -17,6 +18,7 @@ rattle_library(
         "//tls/msg:tls_msg",
         "//tls/msg/spec:tls_msg_spec",
         "//tls/rec:tls_rec",
+        "//tls/rec/spec:tls_rec_spec",
         "@rattle//library/std",
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//decode:pki_decode",

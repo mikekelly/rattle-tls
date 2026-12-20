@@ -2,19 +2,35 @@
 
     python3 -I tests/engine_events.py bazel-bin/cli/tlscli [SEEDS]
 
-- segmentation: the same handshake and data, the bytes in each direction cut into random pieces
-  (1 byte up to 4 KB; every split of the record and handshake headers occurs at one-byte
-  pieces), must give identical facts, application streams and closure for every seed;
-- partial writes: every exposure reported written a few bytes at a time;
-- the dummy CCS: two plaintext CCS records (14 03 03 00 01 01) injected before the server's
-  flight and before the client's Finished are dropped; one with value 02 is refused with
-  unexpected_message (10);
-- backpressure: an AppSend larger than the queue is refused whole (consumed 0) and changes
-  nothing; a smaller one then succeeds;
-- truncation: transport EOF in the middle of the server flight fails the client without an
-  alert and without completion; input after failure is ignored.
+Every scenario runs both engines from fixed test entropy (peers.fixed_entropy), so the same
+handshake can be replayed under different transports and compared byte for byte: each side's
+written bytes, its facts, its application stream and its closure must be identical, and each
+side's ordered action history must pass peers.Session.check_history (one completion, no AppData
+before it, nothing after Close, no transport-contract anomaly).
+
+- segmentation: random cuts (1 byte to 4 KB) of each direction's bytes, per seed;
+- header splits: every record cut 1, 2, 3 and 4 bytes into its 5-byte header, and 1, 2 and 3
+  bytes into the plaintext messages' 4-byte handshake headers;
+- partial writes and zero progress: the transport writes 7, 1, 1,000 bytes or the rest of each
+  exposure, or nothing (`write-completed 0`) every other time; only written bytes are reported;
+- the dummy CCS: two before the ServerHello, one between the ServerHello's two fragments
+  (cut over two plaintext records), one between the flight's protected records, two before
+  the client's Finished, all dropped without consuming a sequence number (the later records
+  still open, and every byte written is unchanged); a CCS of value 02, and a CCS after the
+  peer's Finished on either side, are refused with unexpected_message (10);
+- backpressure at the 49,920-byte queue: on an empty queue AppSend of 49,809 bytes is refused
+  whole and 49,808 accepted; a full queue refuses one byte until the transport writes;
+- failure with pending output: no alert while generated output is outstanding; with nothing
+  outstanding, the protected alert is written;
+- closure before completion: the client's AppClose before any key (its plaintext close_notify
+  after its ClientHello is unexpected_message in the server's protected epoch, no alert since
+  the flight is outstanding) and after the ServerHello (the server abandons in order); the
+  server's AppClose before the ClientHello (both Close, no completion, no failure);
+- truncation: transport EOF in the middle of the server flight fails the client with no alert
+  and no completion; later input is not consumed and produces nothing.
 """
 
+import itertools
 import os
 import random
 import sys
@@ -27,120 +43,245 @@ CCS = bytes.fromhex("140303000101")
 RESULTS = []
 
 
-def record(name, ok, detail=""):
+def record(name, problems, detail=""):
+    ok = not problems
     RESULTS.append((name, ok))
-    print(f"{'PASS' if ok else 'FAIL'} {name} {detail}", flush=True)
+    print(f"{'PASS' if ok else 'FAIL'} {name} {detail}" + ("" if ok else f"\n     problems: {problems}"), flush=True)
 
 
-def pair(binary):
+def pair(binary, det=b"events", ack=None):
     d = peers.Driver(binary)
     c = peers.chain()
-    srv = d.server(c["leaf"], c["int"])
-    cl = d.client(c["root"])
+    srv = d.server(c["leaf"], c["int"], deterministic=det, ack=ack() if ack else None)
+    cl = d.client(c["root"], deterministic=det, ack=ack() if ack else None)
     cl.start()
     srv.start()
     return d, cl, srv
 
 
-def relay_chunked(a, b, rng, inject=None, rounds=400):
-    """Each direction's bytes arrive in random chunks; each arrival presents the held bytes and
-    the chunk, and the engine's unconsumed rest is held for the next arrival."""
-    held = {id(a): b"", id(b): b""}
-    for _ in range(rounds):
-        moved = False
-        for src, dst in ((a, b), (b, a)):
-            x = src.take_out()
-            if inject:
-                x = inject(src, x)
-            if not x:
-                continue
-            moved = True
-            pos = 0
-            while pos < len(x):
-                n = rng.randint(1, 4096) if rng else len(x)
-                held[id(dst)] = dst.feed(held[id(dst)] + x[pos:pos + n])
-                pos += n
-        if not moved:
-            break
+def random_chunker(rng):
+    def ch(x):
+        out, i = [], 0
+        while i < len(x):
+            n = rng.randint(1, 4096)
+            out.append(x[i:i + n])
+            i += n
+        return out
+    return ch
 
 
-def scenario(binary, rng, inject=None):
-    d, cl, srv = pair(binary)
-    relay_chunked(cl, srv, rng, inject)
-    cl.send(b"x" * 5000)
-    relay_chunked(cl, srv, rng, inject)
-    srv.send(b"y" * 40000)
-    relay_chunked(cl, srv, rng, inject)
+def header_split(s):
+    """Cuts every record of a delivery (deliveries are whole records) `s` bytes in."""
+    def ch(x):
+        cuts, i = [], 0
+        while i + 5 <= len(x):
+            cuts.append(i + s)
+            i += 5 + int.from_bytes(x[i + 3:i + 5], "big")
+        out, prev = [], 0
+        for c in cuts:
+            if prev < c < len(x):
+                out.append(x[prev:c])
+                prev = c
+        out.append(x[prev:])
+        return [p for p in out if p]
+    return ch
+
+
+def cycle(*ks):
+    """A transport that writes these many bytes of each exposure in turn (None: the rest)."""
+    def make():
+        it = itertools.cycle(ks)
+        return lambda n: n if (k := next(it)) is None else min(k, n)
+    return make
+
+
+REQ, RESP = b"x" * 5000, b"y" * 40000
+
+
+def scenario(binary, chunker=None, ack=None, inject=None):
+    d, cl, srv = pair(binary, ack=ack)
+    go = lambda: peers.relay_pair(cl, srv, chunker=chunker, inject=inject)  # noqa: E731
+    go()
+    cl.send(REQ)
+    go()
+    srv.send(RESP)
+    go()
     cl.close_app()
-    relay_chunked(cl, srv, rng, inject)
+    go()
     srv.close_app()
-    relay_chunked(cl, srv, rng, inject)
+    go()
     d.close()
-    return (tuple(cl.facts or []), tuple(srv.facts or []), cl.data, srv.data, cl.eof, srv.eof, cl.closed, srv.closed, cl.fail, srv.fail)
+    zero = sum(1 for s in (cl, srv) for (k, _, _) in s.steps if k == "write-completed") if ack else 0
+    return dict(facts=(cl.facts, srv.facts), data=(cl.data, srv.data), eof=(cl.eof, srv.eof),
+                closed=(cl.closed, srv.closed), wire=(cl.wire_out, srv.wire_out), events=zero,
+                problems=cl.check_history(True, closed=True) + srv.check_history(True, closed=True))
+
+
+def same_as(base, got):
+    p = list(got["problems"])
+    for k in ("facts", "data", "eof", "closed", "wire"):
+        if got[k] != base[k]:
+            p.append(f"{k} differs")
+    return p
 
 
 def main():
     binary = sys.argv[1]
     seeds = int(sys.argv[2]) if len(sys.argv) > 2 else 8
-    base = scenario(binary, None)
-    record("baseline", base[0] and base[1] and base[2] == b"y" * 40000 and base[3] == b"x" * 5000 and base[6] and base[7],
-           f"facts {base[0][:6]}")
+    base = scenario(binary)
+    bp = list(base["problems"])
+    if base["data"] != (RESP, REQ) or base["eof"] != (True, True) or not all(base["facts"]):
+        bp.append(f"baseline data/eof/facts wrong: eof {base['eof']}")
+    record("baseline (fixed entropy, whole deliveries)", bp,
+           f"client wrote {len(base['wire'][0])} bytes, server {len(base['wire'][1])}")
+    again = scenario(binary)
+    record("fixed entropy replays byte for byte", same_as(base, again))
+
     for seed in range(seeds):
-        got = scenario(binary, random.Random(seed))
-        same = got[:2] == base[:2] and got[2:] == base[2:]
-        record(f"segmentation seed {seed}", same)
+        record(f"segmentation seed {seed}", same_as(base, scenario(binary, chunker=random_chunker(random.Random(seed)))))
+    for s in (1, 2, 3, 4, 6, 7, 8):
+        what = f"record header cut {s} bytes in" if s < 5 else f"handshake header cut {s - 5} bytes in"
+        record(f"every record's {what}", same_as(base, scenario(binary, chunker=header_split(s))))
 
-    sent = {}
+    got = scenario(binary, ack=cycle(7, 1, 1000, None))
+    record("partial writes (7, 1, 1000, rest)", same_as(base, got), f"{got['events']} write-completed events")
+    got = scenario(binary, ack=cycle(0, 5, 0, None))
+    record("zero progress every other write (0, 5, 0, rest)", same_as(base, got), f"{got['events']} write-completed events")
 
+    # The dummy CCS, inside the window: deliveries are counted per direction.
     def ccs_inject(src, x):
-        # Inside the window only: after the first ClientHello and before the peer's Finished
-        # (a CCS before the ClientHello is an unexpected record, RFC 9846 §5).
         if not x:
             return x
-        sent[id(src)] = sent.get(id(src), 0) + 1
-        first_client_hello = src.facts is None and src.id == 1 and sent[id(src)] == 1
-        if src.facts is None and not first_client_hello:
+        n = ccs_inject.count[src.role] = ccs_inject.count.get(src.role, 0) + 1
+        if src.role == "server" and n == 1:
+            # The ServerHello cut over two plaintext records with a CCS between the fragments,
+            # and a CCS between the protected records of the flight.
+            rs = peers.records(x)
+            rec = lambda t, v, f: bytes([t]) + v + len(f).to_bytes(2, "big") + f  # noqa: E731
+            t, v, sh = rs[0]
+            return (CCS + CCS + rec(t, v, sh[:100]) + CCS + rec(t, v, sh[100:]) + rec(*rs[1])
+                    + CCS + b"".join(rec(*r) for r in rs[2:]))
+        if src.role == "client" and n == 2:  # the client's Finished
             return CCS + CCS + x
         return x
-    got = scenario(binary, random.Random(99), ccs_inject)
-    record("dummy CCS records dropped (twice, before the server flight and the client Finished)", got[:2] == base[:2] and got[2:4] == base[2:4])
+    ccs_inject.count = {}
+    got = scenario(binary, inject=ccs_inject)
+    record("dummy CCS dropped: twice before the ServerHello, between its two fragments, between protected records, "
+           "twice before the client Finished", same_as(base, got), f"(deliveries {ccs_inject.count})")
 
     d, cl, srv = pair(binary)
-    ch = cl.take_out()
-    srv.feed(ch)
+    srv.feed(cl.take_out())
+    cl.feed(bytes.fromhex("140303000102") + srv.take_out())
+    d.close()
+    record("CCS of value 02 refused", cl.check_history(False, fail=10, alert_sent=True, closed=True), f"Fail({cl.fail})")
+
+    for side in ("client", "server"):
+        d, cl, srv = pair(binary)
+        peers.relay_pair(cl, srv)
+        target = cl if side == "client" else srv
+        target.feed(CCS)
+        d.close()
+        record(f"CCS after the peer's Finished refused ({side})",
+               target.check_history(True, fail=10, alert_sent=True, closed=True), f"Fail({target.fail})")
+
+    # Backpressure at the queue limit, with the transport stalled.
+    d, cl, srv = pair(binary)
+    peers.relay_pair(cl, srv)
+    cl.ack = lambda n: 0
+    before = len(cl.steps)
+    c1 = cl.send(b"z" * 49809)
+    acts1 = cl.steps[before][2]
+    c2 = cl.send(b"z" * 49808)
+    c3 = cl.send(b"!")
+    cl.ack = None
+    cl.pump()
+    c4 = cl.send(b"!")
+    cl.ack = None
+    peers.relay_pair(cl, srv)
+    d.close()
+    p = cl.check_history(True)
+    if (c1, c2, c3, c4) != (0, 49808, 0, 1) or acts1 or srv.data != b"z" * 49808 + b"!":
+        p.append(f"consumed {c1}, {c2}, {c3}, {c4}; first refusal's actions {acts1}; server got {len(srv.data)} bytes")
+    record("queue limit 49,920: 49,809 refused whole, 49,808 accepted, full queue refuses 1 byte until written", p,
+           f"consumed {c1}, {c2}, {c3}, {c4}")
+
+    # Failure with and without pending output: a plaintext handshake record in a protected epoch.
+    plain = bytes.fromhex("160303000414000000")
+    for pending in (True, False):
+        d, cl, srv = pair(binary)
+        peers.relay_pair(cl, srv)
+        if pending:
+            cl.ack = lambda n: 0
+            cl.send(b"pending")
+        cl.feed(plain)
+        d.close()
+        p = cl.check_history(True, fail=10, alert_sent=not pending)
+        if not pending and not (cl.last_record_out()[0] == 23 and len(cl.last_record_out()[2]) == 19):
+            p.append("the alert written is not a protected alert record")
+        record(f"failure {'with' if pending else 'without'} pending output: alert {'withheld' if pending else 'written'}",
+               p, f"Fail({cl.fail}), alert written {cl.alert_sent()}")
+
+    # Closure before completion. (a) The client closes before any key: its close_notify is
+    # plaintext and follows its ClientHello. The server reads both in one step; after the
+    # ClientHello its read epoch is protected, so the plaintext alert record is
+    # unexpected_message (§4.8), and with its flight generated and outstanding no alert is
+    # sent (§5.5). The client, CloseSent before completion, Closes at once.
+    d, cl, srv = pair(binary)
+    cl.close_app()
+    peers.relay_pair(cl, srv)
+    d.close()
+    p = cl.check_history(False, closed=True) + srv.check_history(False, fail=10, alert_sent=False, closed=True)
+    if srv.wire_out:
+        p.append(f"the server wrote {len(srv.wire_out)} bytes")
+    record("client AppClose before any key: client Closes; server refuses the plaintext close_notify (10), no alert",
+           p, f"client closed {cl.closed}; server Fail({srv.fail}), wrote {len(srv.wire_out)} bytes")
+    # (b) The client closes after the ServerHello: its close_notify is protected, and the
+    # server, before completion, abandons the handshake in order: its queued flight, then its
+    # own close_notify, then Close (§4.8).
+    d, cl, srv = pair(binary)
+    srv.feed(cl.take_out())
     flight = srv.take_out()
-    bad_ccs = bytes.fromhex("140303000102")
-    cl.feed(bad_ccs + flight)
-    record("CCS of value 02 refused", cl.fail == 10 and cl.facts is None, f"client fail {cl.fail}")
-    d.close()
-
-    d, cl, srv = pair(binary)
+    sh_len = 5 + len(peers.records(flight)[0][2])
+    cl.feed(flight[:sh_len])
+    cl.close_app()
+    srv.feed(cl.take_out())
+    cl.feed(flight[sh_len:])
     peers.relay_pair(cl, srv)
-    big = b"z" * 200000
-    c1 = cl.send(big)
-    c2 = cl.send(b"small")
-    peers.relay_pair(cl, srv)
-    record("AppSend over the queue refused whole, then a small one accepted", c1 == 0 and c2 == 5 and srv.data == b"small",
-           f"consumed {c1} then {c2}; server got {srv.data[:10]!r}")
     d.close()
+    p = cl.check_history(False, closed=True) + srv.check_history(False, closed=True)
+    last = srv.last_record_out()
+    if not (last and last[0] == 23 and len(last[2]) == 19) or len(srv.wire_out) <= len(flight):
+        p.append("the server did not write its flight and then a protected close_notify")
+    record("client AppClose after the ServerHello: server abandons in order (flight, close_notify, Close)", p,
+           f"client closed {cl.closed}; server wrote {len(srv.wire_out)} bytes, closed {srv.closed}")
+    d = peers.Driver(binary)
+    c = peers.chain()
+    srv = d.server(c["leaf"], c["int"], deterministic=b"events")
+    srv.start()
+    srv.close_app()
+    cl = d.client(c["root"], deterministic=b"events")
+    cl.start()
+    peers.relay_pair(cl, srv)
+    d.close()
+    p = cl.check_history(False, closed=True) + srv.check_history(False, closed=True)
+    record("server AppClose before the ClientHello: both abandon in order and Close", p,
+           f"client closed {cl.closed}, server closed {srv.closed}")
 
+    # Truncation.
     d, cl, srv = pair(binary)
     srv.feed(cl.take_out())
     flight = srv.take_out()
     cl.feed(flight[: len(flight) // 2])
     cl.net_eof()
-    after = cl.feed(flight[len(flight) // 2:])
-    record("EOF mid-flight: client fails without alert; later input ignored",
-           cl.facts is None and cl.fail is not None and cl.out == b"" and cl.data == b"",
-           f"client fail {cl.fail}, out {len(cl.out)} bytes, rest {len(after)}")
+    n = len(cl.steps)
+    rest = cl.feed(flight[len(flight) // 2:])
+    later = cl.steps[n:]
     d.close()
-
-    d, cl, srv = pair(binary)
-    # Partial writes: report every exposure a few bytes at a time.
-    ch = cl.take_out()
-    srv.feed(ch)
-    record("partial-write accounting (exposures reported in full by the helper)", srv.take_out() != b"")
-    d.close()
+    p = cl.check_history(False, fail=0, alert_sent=False, closed=True)
+    if any(c != 0 or acts for _, c, acts in later):
+        p.append(f"later input: {later}")
+    record("EOF mid-flight: client fails, no alert, no completion; later input not consumed", p,
+           f"Fail({cl.fail}); later steps {[(c, a) for _, c, a in later]}; {len(rest)} bytes left unconsumed")
 
     bad = [r for r in RESULTS if not r[1]]
     print(f"engine_events: {len(RESULTS) - len(bad)} of {len(RESULTS)} cases as expected")

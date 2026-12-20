@@ -307,6 +307,19 @@ pub kat-ch-row8 : sa 771 [] suites [ 0 ] (ch (early ∷ profile)) cat ≡ Err 47
 unfolding replicate
 kat-ch-row8 = refl
 
+-- Row 9 before row 8 (PROFILE.md: early_data is refused after §9.2's presence checks): no
+-- PSK, early_data, and no signature_algorithms → missing_extension, not illegal_parameter.
+pub kat-ch-row9-before-row8 :
+    sa 771 [] suites [ 0 ] (ch [ early, sni_cat, groups_hybrid, alpn_http11, versions_13, certs_87, ks_hybrid ]) cat ≡ Err 109
+unfolding replicate
+kat-ch-row9-before-row8 = refl
+
+-- Row 8 with every §9.2 extension present → illegal_parameter (D-T5).
+pub kat-ch-row8-after-row9 :
+    sa 771 [] suites [ 0 ] (ch [ sni_cat, groups_hybrid, sigs_65, alpn_http11, versions_13, certs_87, ks_hybrid, early ]) cat ≡ Err 47
+unfolding replicate
+kat-ch-row8-after-row9 = refl
+
 -- Row 9: no signature_algorithms → missing_extension.
 pub kat-ch-row9 :
     sa 771 [] suites [ 0 ] (ch [ sni_cat, groups_hybrid, alpn_http11, versions_13, certs_87, ks_hybrid ]) cat ≡ Err 109
@@ -471,10 +484,10 @@ pub kat-ch-row20-refused :
 unfolding replicate
 kat-ch-row20-refused = refl
 
--- Row 20: "CAT.TEST" is lowered and matches; the name as received is kept.
+-- Row 20: "CAT.TEST" is lowered and matches; the selection holds the canonical name.
 pub kat-ch-row20-case :
     sa 771 [] suites [ 0 ] (ch [ sni_upper, groups_hybrid, sigs_65, alpn_http11, versions_13, certs_87, ks_hybrid ]) cat
-      ≡ Ok ([], share, cat_upper, true)
+      ≡ Ok ([], share, cat, true)
 unfolding replicate
 kat-ch-row20-case = refl
 

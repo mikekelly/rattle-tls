@@ -153,8 +153,9 @@ any_bytes_eq x (y ∷ ys) = m.same x y || any_bytes_eq x ys
 -- ── §4.2: the server, on ClientHello ──────────────────────────────────────────────────────
 
 -- What the server keeps of an accepted ClientHello: the session id to echo (§4.2 row 4), the
--- 1,216-byte X25519MLKEM768 share (rows 14–15), the server_name host_name as received (rows
--- 19–20), and whether signature_algorithms_cert was present (row 17). The ALPN selection is
+-- 1,216-byte X25519MLKEM768 share (rows 14–15), the server name as `dns_name_from_wire` gives it
+-- (the host_name lowered, canonical; by row 20 the configured name; PLAN-D2 §5.1's SNI fact),
+-- and whether signature_algorithms_cert was present (row 17). The ALPN selection is
 -- always "http/1.1" (row 18).
 abbrev pub Selection : Type 0
 Selection = List ℕ × List ℕ × List ℕ × Bool
@@ -192,7 +193,8 @@ name_ok (Some sni) name = dns.canonical (dns.lowered sni) && m.same (dns.lowered
 abbrev pub eqb_b : Bool → Bool → Bool
 eqb_b a b = cond a b (not b)
 
--- Stage 6 (rows 5–20 but 13a and 19, in row order: 13b after row 9), over the decoded bodies:
+-- Stage 6 (rows 5–20 but 13a and 19, in row order, except that row 8 follows row 9: PROFILE.md
+-- refuses early_data after §9.2's presence checks; 13b after row 9), over the decoded bodies:
 -- groups (supported_groups), sigs (signature_algorithms), certs (signature_algorithms_cert),
 -- shares (key_share), alpn and sni (the one host_name).
 abbrev pub server_negotiate :
@@ -205,8 +207,8 @@ server_negotiate sid suites comp block groups sigs certs shares alpn sni name =
   (cond (m.has_type PRE_SHARED_KEY block)                                                       -- 7
     (cond (not (m.last_is PRE_SHARED_KEY block)) (Err ILLEGAL_PARAMETER)
       (cond (not (m.has_type PSK_KEY_EXCHANGE_MODES block)) (Err MISSING_EXTENSION) (Err ILLEGAL_PARAMETER)))
-  (cond (m.has_type EARLY_DATA block) (Err ILLEGAL_PARAMETER)                                   -- 8
   (cond (not (is_some sigs && is_some groups)) (Err MISSING_EXTENSION)                        -- 9
+  (cond (m.has_type EARLY_DATA block) (Err ILLEGAL_PARAMETER)                                   -- 8, after §9.2's row 9
   (cond (not (is_some sni)) (Err MISSING_EXTENSION)                                           -- 10
   (cond (not (m.mem SUITE suites)) (Err HANDSHAKE_FAILURE)                                      -- 11
   (cond (not (m.mem GROUP (or_empty groups))) (Err HANDSHAKE_FAILURE)                           -- 12
@@ -219,7 +221,7 @@ server_negotiate sid suites comp block groups sigs certs shares alpn sni name =
     (cond (not (cert_scheme_ok certs sigs)) (Err HANDSHAKE_FAILURE)                           -- 17
     (cond (not (alpn_ok alpn)) (Err NO_APPLICATION_PROTOCOL)                                  -- 18
     (cond (not (name_ok sni name)) (Err UNRECOGNIZED_NAME)                                    -- 20
-      (Ok (sid, share, or_empty sni, is_some certs)))))) ])))))))))
+      (Ok (sid, share, dns.lowered (or_empty sni), is_some certs)))))) ])))))))))
 
 -- Stage 5 (the classifier, then rows 13a, 18 and 19's decoding; the other processed bodies
 -- with them, all decode_error; row 19's illegal_parameter last), then stage 6.

@@ -147,7 +147,7 @@ to its outer framing and then discarded; its extensions are not classified or de
 | — | 5 | classifier (§4.1) | — | as §4.1 |
 | 6 | 6 | §9.2's unconditional pairing: `supported_groups` and `key_share` both present or both absent | yes | exactly one present → `missing_extension` |
 | 7 | 6 | the PSK branch, if `pre_shared_key` is present: it is the last extension; `psk_key_exchange_modes` is present | yes; then the profile refuses the offer | not last → `illegal_parameter`; no modes → `missing_extension`; an otherwise valid PSK offer → `illegal_parameter` (deviation D-T4) |
-| 8 | 6 | `early_data` present | — | `illegal_parameter` (deviation D-T5) |
+| 8 | 6 (after row 9) | `early_data` present | — | `illegal_parameter` (deviation D-T5) |
 | 9 | 6 | without PSK (§9.2): `signature_algorithms` and `supported_groups` present (so, by row 6, `key_share` too) | yes | `missing_extension` |
 | 10 | 6 | `server_name` present | yes | `missing_extension` (profile) |
 | 11 | 6 | `cipher_suites` | contains 0x1302 (others ignored) | `handshake_failure` |
@@ -164,7 +164,7 @@ to its outer framing and then discarded; its extensions are not classified or de
 | 21 | 6 | `server_respond` (hybrid) | `Success` | `InvalidEncapsulationKey` → `illegal_parameter`; `ZeroX25519Secret` → `illegal_parameter` |
 | 22 | 6 | `sign_tls_cv` (§4.5's server rows) | `Ok` | `internal_error` |
 
-Rows are applied in the order of their stage, then of their number (13b after row 9, so §9.2's `missing_extension` always comes first).
+Rows are applied in the order of their stage, then of their number (8 and 13b after row 9, so §9.2's `missing_extension` always comes first; the stage-6 order is 5, 6, 7, 9, 8, 10, 11, 12, 13b, 14–18, 20, as PROFILE.md and RFC 9846 §9.2 require — corrected after the D2 conformance review's finding 6, which found row 8 frozen before row 9). Row 20's accepted name is the canonical (lower-case) `dns_name_from_wire` result, and it is the name the server's facts carry.
 
 ### 4.3 Client, on ServerHello
 

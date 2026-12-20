@@ -499,16 +499,25 @@ pub fn server_auth(log: &mut CryptoLog, t: &mut Transcript, hs: &HandshakeSecret
           | Err a ↦ t.new ≡ t.old
         ]
     }
+    ensures full {
+        st.LOG_LIMIT ≤ length log.old.entries → (result ≡ Err 80) × (log.new.entries ≡ log.old.entries)
+    }
     ensures failed {
         elim result [
             Ok o ↦ ⊤
           | Err a ↦ (a ≡ 80)
-              × ((log.new.entries ≡ log.old.entries)
+              × ((((m.handshake_message 8 m.ee_body ≡ None)
+                   ⊎ (m.certificate_out leaf.now intermediate.now ≡ None)
+                   ⊎ ((body : List ℕ) × (m.certificate_out leaf.now intermediate.now ≡ Some body)
+                      × (m.handshake_message 11 body ≡ None)))
+                  × (log.new.entries ≡ log.old.entries))
                  ⊎ ((ee : List ℕ) × (body : List ℕ) × (c : List ℕ)
                     × (m.handshake_message 8 m.ee_body ≡ Some ee) × (m.certificate_out leaf.now intermediate.now ≡ Some body)
                     × (m.handshake_message 11 body ≡ Some c)
-                    × (log.new.entries ≡ log.old.entries
-                         ++ [ lg.entry st.Sign st.TlsServerCv key.now (ms.tls_cv (rfc.transcript_hash (t.old ++ ee ++ c))) [] false ])))
+                    × (((st.LOG_LIMIT ≤ length log.old.entries) × (log.new.entries ≡ log.old.entries))
+                       ⊎ ((length log.old.entries < st.LOG_LIMIT) × (e : st.SignError) × (e ≢ st.LogFull)
+                          × (log.new.entries ≡ log.old.entries
+                               ++ [ lg.entry st.Sign st.TlsServerCv key.now (ms.tls_cv (rfc.transcript_hash (t.old ++ ee ++ c))) [] false ])))))
         ]
     }
 {

@@ -12,8 +12,9 @@ use crate::TlsAction;
 
 ghost { use Rattle.tls_engine_spec.specs.Conn as sp };
 
-/// The most bytes that the output queue holds, the reserved closure record included.
-pub const QUEUE_LIMIT: usize = 131072;
+/// The most bytes that the output queue holds, the reserved closure record included
+/// (PROFILE.md "Size limits": TLS pending output, 49,920 bytes, three full records).
+pub const QUEUE_LIMIT: usize = 49920;
 /// The reserved closure record: a protected close_notify (5-byte header, 2-byte alert, the
 /// inner type byte and the 16-byte tag) is 24 bytes; a plaintext one is 7.
 pub const CLOSE_RESERVE: usize = 24;

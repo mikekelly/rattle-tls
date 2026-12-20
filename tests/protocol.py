@@ -43,6 +43,8 @@ MALFORMED = [
     "event 0 1797771600 net-eof", "event x 1 net-eof", "event 0 1 net-input", "event 0 1 bogus -",
     "client-new 00 6578616d706c652e74657374", f"client-new 00 00 {'00' * 32} {'00' * 63} {'00' * 32}",
     "server-new 00 00 00 00", "log-len 0", "log-len x",
+    "hs-header", "hs-header 0 1", "parse-extensions", "parse-finished zz", "hybrid-alert 4", "hybrid-alert x",
+    "reassemble 0b", "reassemble 0b 0b000001aa,", "reassemble 0b 0b0,00",
 ]
 ACCEPTED = [
     (f"aes {K32.upper()} {'00' * 16}", GOOD_ANSWER),
@@ -53,6 +55,21 @@ ACCEPTED = [
     ("fragment 0 -", "refused"),
     (f"client-new 00 6578616d706c652e74657374 {'00' * 32} {'00' * 64} {'00' * 32}", "refused"),
     (f"server-new 00 00 6578616d706c652e74657374 00 {'00' * 32} {'00' * 32} {'00' * 32} 00", "refused"),
+    # The D2 parsers that the engine reaches only through its own paths (review finding 14),
+    # with answers written by hand from tls_msg, tls_rec and tls_accept's documented contracts.
+    ("hs-header 0b00012c", "11 300"), ("hs-header 14000030ff", "20 48"), ("hs-header 0b0001", "none"),
+    ("hs-header -", "none"),
+    ("parse-extensions 000000000010000b000908687474702f312e31", "ok 0:- 16:000908687474702f312e31"),
+    ("parse-extensions -", "ok"), ("parse-extensions 0000", "alert:50"), ("parse-extensions 00000001", "alert:50"),
+    ("parse-finished abababababababababababababababababababababababababababababababababababababababababababababababab", "ok abababababababababababababababababababababababababababababababababababababababababababababababab"), ("parse-finished ababababababababababababababababababababababababababababababababababababababababababababababab", "alert:50"),
+    ("parse-finished abababababababababababababababababababababababababababababababababababababababababababababababab00", "alert:50"), ("parse-finished -", "alert:50"),
+    ("hybrid-alert 0", "none"), ("hybrid-alert 1", "47"), ("hybrid-alert 2", "80"), ("hybrid-alert 3", "47"),
+    ("reassemble 0b 0b000002,aabb", "0 1:0b000002aabb held:0"),
+    ("reassemble 0b 0b000001aa0b000001bb", "2:0b000001aa:0b000001bb held:0"),
+    ("reassemble 0b 08000000", "alert:10 held:0"), ("reassemble 0b 0b0000", "0 held:1"),
+    ("reassemble 0b 0b008005", "alert:50 held:0"), ("reassemble 0b 0b008004", "0 held:1"),
+    ("reassemble 0b 0b000001aa08000000", "alert:10 held:0"), ("reassemble 0b -", "0 held:0"),
+    ("reassemble 0b14 0b000001aa14000001bb", "2:0b000001aa:14000001bb held:0"),
 ]
 
 

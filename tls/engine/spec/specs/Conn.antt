@@ -13,7 +13,7 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, leb, ltb, not,
-    true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌
+    true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌, ◌≡◌
 from native.List use drop
 from Rattle.rfc9846record.specs.Record use State, fragments, seals_left
 from Rattle.rfc9846record.specs.Protect use seal_step
@@ -114,9 +114,10 @@ with_wside c ws = conn c.queue c.exposed c.read c.write ws c.rside c.status c.co
 
 -- ── Constants ────────────────────────────────────────────────────────────────────────────
 
--- The most bytes that the queue holds, the reserved closure record included.
+-- The most bytes that the queue holds, the reserved closure record included (PROFILE.md
+-- "Size limits": the per-connection TLS pending output, 49,920 bytes, three full records).
 abbrev pub QUEUE_LIMIT : ℕ
-QUEUE_LIMIT = 131072
+QUEUE_LIMIT = 49920
 
 -- §5.5: the reserved closure record, a protected close_notify: the 5-byte header, the 2-byte
 -- alert, the inner type byte and the 16-byte tag.
@@ -328,3 +329,14 @@ app_send c b connected acts =
                      (cond (not (fits (length c.queue) (length b + SEAL_OVERHEAD * records_for (length b)))) (c, 0, acts)
                        (send_records c b acts))
         ]))
+
+-- ── The write epoch's key (I3 (4)) ───────────────────────────────────────────────────────
+
+-- The key and IV of an epoch, None while plaintext.
+abbrev pub keys_of : Option State → Option (List ℕ × List ℕ)
+keys_of w = elim w [ None ↦ None | Some s ↦ Some (s.key, s.iv) ]
+
+-- c' keeps c's write epoch: if c' is running, so was c, under the same write key and IV (the
+-- sequence number may have advanced).
+abbrev pub Keeps : Conn → Conn → Type 0
+Keeps c c' = c'.status ≡ SRunning → (c.status ≡ SRunning) × (keys_of c'.write ≡ keys_of c.write)

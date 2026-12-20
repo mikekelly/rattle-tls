@@ -51,9 +51,10 @@ pub const NO_APPLICATION_PROTOCOL: u8 = 120;
 pub const HTTP11: [u8; 8] = [104, 116, 116, 112, 47, 49, 46, 49];
 
 /// What the server keeps of an accepted ClientHello (§4.2): the session id to echo (row 4),
-/// the 1,216-byte X25519MLKEM768 share (rows 14–15), the server_name host_name as received
-/// (rows 19–20), and whether signature_algorithms_cert was present (row 17). The ALPN
-/// selection is always "http/1.1" (`HTTP11`, row 18).
+/// the 1,216-byte X25519MLKEM768 share (rows 14–15), the server name as `dns_name_from_wire`
+/// gives it (the host_name lowered and canonical: by row 20 the configured name), and whether
+/// signature_algorithms_cert was present (row 17). The ALPN selection is always "http/1.1"
+/// (`HTTP11`, row 18).
 #[derive(Drop)]
 pub struct Selection {
     pub session_id: Vec<u8>,
@@ -273,12 +274,13 @@ fn shares_ok_opt(groups: &Option<Vec<u16>>, shares: &Option<Vec<(u16, Vec<u8>)>>
     }
 }
 
-fn copy_or_empty(o: &Option<Vec<u8>>) -> Vec<u8>
-    ensures { result ≡ a.or_empty o.now }
+/// The canonical server name: the host_name lowered, as `dns_name_from_wire` gives it.
+fn lowered_or_empty(o: &Option<Vec<u8>>) -> Vec<u8>
+    ensures { result ≡ dns.lowered (a.or_empty o.now) }
 {
     match o {
         None => Vec::new(),
-        Some(v) => copy(v),
+        Some(v) => lowered(v),
     }
 }
 
@@ -325,15 +327,16 @@ fn server_negotiate(
         }
         return Err(ILLEGAL_PARAMETER);
     }
-    if has_extension(block, 42) {
-        return Err(ILLEGAL_PARAMETER);
-    }
     let has_sigs = match sigs {
         None => false,
         Some(_) => true,
     };
     if !(has_sigs && has_groups) {
         return Err(MISSING_EXTENSION);
+    }
+    // Row 8 after row 9: early_data is refused after §9.2's presence checks (PROFILE.md).
+    if has_extension(block, 42) {
+        return Err(ILLEGAL_PARAMETER);
     }
     let has_sni = match sni {
         None => false,
@@ -376,7 +379,7 @@ fn server_negotiate(
     };
     let mut out = [0u8; 1216];
     out.copy_from_slice(&share);
-    Ok(Selection { session_id: copy(sid), share: out, name: copy_or_empty(sni), signature_algorithms_cert: has_certs })
+    Ok(Selection { session_id: copy(sid), share: out, name: lowered_or_empty(sni), signature_algorithms_cert: has_certs })
 }
 
 // Stage 5's decoding of each body the server processes: absent → None; malformed → the

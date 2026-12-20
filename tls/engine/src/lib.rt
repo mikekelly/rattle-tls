@@ -7,7 +7,9 @@
 //!   version 0x0301); `Server::new(cfg, log, entropy)` queues nothing. Each owns its log.
 //! - `step(ev, now)` processes one event and returns the bytes it consumed and its actions, in
 //!   order. `NetInput(b)` consumes whole records only (the driver presents the rest again with
-//!   more bytes); a step that completes the handshake stops after that record without
+//!   more bytes); after a failure or the peer's close_notify, later input is not consumed (0)
+//!   and the driver discards it (§4.8 ignores it); a step that completes the handshake stops
+//!   after that record without
 //!   `NeedInput` (so that no step both completes and fails), and the driver steps again at once
 //!   with the unconsumed rest. `AppSend(b)` consumes |b| or 0 (all or nothing); the others
 //!   consume 0.
@@ -44,6 +46,9 @@ use core::marker::Model;
 ghost { use Rattle.tls_engine_spec.specs.Conn as sp };
 ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
 ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
+ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
+ghost { use Rattle.rfc9846record.specs.Record as rec };
+ghost { from native.List use replicate };
 
 pub mod conn;
 
@@ -173,8 +178,8 @@ pub struct Step {
 }
 
 /// The client's entropy: the ClientHello random, the ML-KEM-768 seed d ‖ z and the X25519
-/// secret.
-#[derive(Clone, Copy)]
+/// secret. Consumed once, by move (not `Clone`).
+#[derive(Drop)]
 pub struct ClientEntropy {
     pub random: [u8; 32],
     pub mlkem_seed: [u8; 64],
@@ -220,6 +225,7 @@ pub struct ServerConfig {
     intermediate: Vec<u8>,
     key: TlsLeafKey,
     name: Vec<u8>,
+    cert_scheme: u16,
     ghost spki: { specs.ConfigOk leaf key },
 }
 
@@ -248,7 +254,8 @@ impl ServerConfig {
             Some((tbs, alg, _sig)) => {
                 let public = key.public_key().to_bytes();
                 if tbs.key_alg() == 65 && alg == 87 && tbs.key() == &public[..] {
-                    Some(ServerConfig { leaf: copy(leaf), intermediate: copy(intermediate), key, name: copy(name) })
+                    let cert_scheme = scheme_of_alg(alg);
+                    Some(ServerConfig { leaf: copy(leaf), intermediate: copy(intermediate), key, name: copy(name), cert_scheme })
                 } else {
                     None
                 }
@@ -275,10 +282,67 @@ enum Item {
     Fail(Verdict),
 }
 
+impl Model for Item {
+    ghost Value = { specs.RItem };
+    ghost Handshake = { λ f. specs.RHandshake f };
+    ghost Alert = { λ d. specs.RAlert d };
+    ghost AppData = { λ d. specs.RAppData d };
+    ghost Nothing = { specs.RNothing };
+    ghost Fail = { λ v. specs.RFail v };
+}
+
+/// Stage 1 for one record, its header and body (§4.8), exactly the twin `specs.open_record`:
+/// in a plaintext read epoch, tls_rec's `classify_plaintext`; in a protected one,
+/// `classify_protected_outer`, and only an outer application_data record reaches D1's
+/// `Protection::open` (so a dummy CCS is dropped before any deprotection and consumes no
+/// sequence number), whose content goes to `classify_inner`. An alert while a handshake message
+/// is partly reassembled is `unexpected_message`.
+fn open_record(read: &mut Option<Protection>, header: &[u8; 5], body: &[u8], window: bool, connected: bool, partial: bool) -> Item
+    ensures { (read.new, result) ≡ specs.open_record read.old header.now body.now window connected partial }
+{
+    match read {
+        None => match tls_rec::classify_plaintext(header, body, window) {
+            PlainRecord::Handshake(f) => Item::Handshake(f),
+            PlainRecord::Alert(_, d) => {
+                if partial {
+                    Item::Fail(Verdict::Fatal(10))
+                } else {
+                    Item::Alert(d)
+                }
+            }
+            PlainRecord::DropCcs => Item::Nothing,
+            PlainRecord::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+        },
+        Some(p) => match tls_rec::classify_protected_outer(header, body, window) {
+            Outer::DropCcs => Item::Nothing,
+            Outer::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+            Outer::Open => match p.open(header, body) {
+                Err(OpenError::Alert(a)) => Item::Fail(Verdict::Fatal(a.code())),
+                Err(OpenError::Closed) => Item::Fail(Verdict::Silent(80)),
+                Err(OpenError::Exhausted) => Item::Fail(Verdict::Silent(80)),
+                Ok((ctype, content)) => match tls_rec::classify_inner(ctype, content.as_slice(), connected, partial) {
+                    Inner::Handshake(c) => Item::Handshake(c),
+                    Inner::Alert(_, d) => {
+                        if partial {
+                            Item::Fail(Verdict::Fatal(10))
+                        } else {
+                            Item::Alert(d)
+                        }
+                    }
+                    Inner::AppData(d) => Item::AppData(d),
+                    Inner::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+                },
+            },
+        },
+    }
+}
+
 #[derive(Drop)]
 struct ClientState {
     phase: Phase,
     log: CryptoLog,
+    log_id: u64,
+    log_start: usize,
     th: Transcript,
     cfg: ClientConfig,
     private: [u8; 2432],
@@ -291,7 +355,11 @@ struct ClientState {
     suite: u16,
     group: u16,
     cv_scheme: u16,
+    cert_scheme: u16,
     alpn: Vec<u8>,
+    app: Option<AppSecrets>,
+    ghost ident: { log.id ≡ log_id },
+    ghost fresh: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ (log_start ≡ 0) },
     ghost keys: {
         elim hs [
           None ↦ ⊤
@@ -309,6 +377,7 @@ struct ClientState {
         (phase ≡ acc.AwaitCertificateVerify) ⊎ (phase ≡ acc.AwaitFinished)
         → specs.ValOk cfg.anchor cfg.expected validated_at th log.entries peer
     },
+    ghost ended: { phase ≡ acc.AwaitCertificateVerify → specs.CertEnd th },
     ghost verified: {
         phase ≡ acc.AwaitFinished
         → specs.CvOk log th peer_key cv_index × elim peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ peer_key ]
@@ -317,12 +386,15 @@ struct ClientState {
         phase ≡ acc.Connected
         → elim hs [ None ↦ ⊥ | Some h ↦ specs.DoneOk log th peer_key cv_index h.server_finished h.client_finished ]
     },
+    ghost application: { phase ≡ acc.Connected → elim hs [ None ↦ ⊥ | Some h ↦ specs.AppOk h.handshake th app ] },
 }
 
 #[derive(Drop)]
 struct ServerState {
     phase: Phase,
     log: CryptoLog,
+    log_id: u64,
+    log_start: usize,
     th: Transcript,
     cfg: ServerConfig,
     entropy: Option<ServerEntropy>,
@@ -331,6 +403,12 @@ struct ServerState {
     sni: Vec<u8>,
     session_id: Vec<u8>,
     cv_index: usize,
+    version: u16,
+    suite: u16,
+    group: u16,
+    cv_scheme: u16,
+    ghost ident: { log.id ≡ log_id },
+    ghost fresh: { (phase ≡ acc.AwaitClientHello) ⊎ (phase ≡ acc.AwaitServerHello) ⊎ (log_start ≡ 0) },
     ghost keys: {
         elim secrets [
           None ↦ ⊤
@@ -338,7 +416,7 @@ struct ServerState {
         ]
     },
     ghost hello: {
-        (phase ≡ acc.AwaitClientHello) ⊎ specs.ChOk th cfg.name sni session_id
+        (phase ≡ acc.AwaitClientHello) ⊎ (phase ≡ acc.AwaitServerHello) ⊎ specs.ChOk th cfg.name sni session_id
     },
     ghost signed: {
         phase ≡ acc.AwaitClientFinished
@@ -348,6 +426,10 @@ struct ServerState {
         phase ≡ acc.Connected
         → specs.SignOk log th cfg.key cv_index
           × elim secrets [ None ↦ ⊥ | Some h ↦ specs.ClientFinOk th h.client_finished ]
+    },
+    ghost application: {
+        (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected)
+        → elim secrets [ None ↦ ⊥ | Some h ↦ specs.AppOk h.handshake th app ]
     },
 }
 
@@ -364,6 +446,9 @@ struct Engine {
     conn: Conn,
     reasm: Reassembler,
     m: Machine,
+    /// A failure at construction (a log with entries, or no ClientHello) still to be reported.
+    report: bool,
+    ghost epochs: { specs.EngOk conn m },
 }
 
 impl Engine {
@@ -411,21 +496,71 @@ impl Engine {
     }
 
     #[partial]
-    fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+    fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
+    {
         let mut actions: Vec<TlsAction> = Vec::new();
         let mut consumed: usize = 0;
+        if self.report {
+            self.report = false;
+            actions.push(TlsAction::Fail(80));
+        }
         match ev {
             TlsEvent::NetInput(b) => consumed = self.input(b, now, &mut actions),
             TlsEvent::NetEof => self.eof(&mut actions),
-            TlsEvent::NetWriteCompleted(k) => self.conn.completed(k, &mut actions),
-            TlsEvent::AppSend(b) => {
-                let c = self.connected();
-                consumed = self.conn.app_send(b, c, &mut actions);
-            }
-            TlsEvent::AppClose => self.conn.queue_close(&mut actions),
+            TlsEvent::NetWriteCompleted(k) => self.completed(k, &mut actions),
+            TlsEvent::AppSend(b) => consumed = self.send(b, &mut actions),
+            TlsEvent::AppClose => self.close(&mut actions),
         }
-        self.conn.finish(&mut actions);
+        self.finish(&mut actions);
+        if !self.conn.running() {
+            self.retire();
+        }
         Step { consumed, actions }
+    }
+
+    /// Failed or Closed (RFC 9846 §6: "forget the secrets and keys established"): the role
+    /// state stops holding the hybrid private state, the handshake and application secrets,
+    /// the peer and unused entropy, and enters a phase that permits nothing; it keeps the log,
+    /// the transcript and the configuration (evidence, and what the facts already emitted were
+    /// built from). The record layer has already dropped both epochs. (Unreachability, not
+    /// wiping, is what this claims.)
+    fn retire(&mut self)
+        requires { sp.running self.old.conn ≡ false }
+        ensures { (sp.running self.new.conn ≡ false) × specs.Scrubbed self.new.m }
+    {
+        match &mut self.m {
+            Machine::C(c) => retire_client(c),
+            Machine::S(s) => retire_server(s),
+        }
+    }
+
+    // Record-level operations on the engine: each keeps the write epoch of a running
+    // connection (Rattle.tls_engine_spec.specs.Lemmas.Keys), so the engine's invariant holds.
+
+    fn completed(&mut self, k: usize, actions: &mut Vec<TlsAction>) {
+        self.conn.completed(k, actions);
+    }
+
+    fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize {
+        let c = self.connected();
+        self.conn.app_send(b, c, actions)
+    }
+
+    fn close(&mut self, actions: &mut Vec<TlsAction>) {
+        self.conn.queue_close(actions);
+    }
+
+    fn finish(&mut self, actions: &mut Vec<TlsAction>) {
+        self.conn.finish(actions);
+    }
+
+    fn fail(&mut self, code: u8, send: bool, actions: &mut Vec<TlsAction>) {
+        self.conn.fail(code, send, actions);
+    }
+
+    fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>) {
+        self.conn.apply(v, actions);
     }
 
     /// Transport EOF (§4.8).
@@ -438,8 +573,14 @@ impl Engine {
                 if self.conn.complete {
                     self.conn.read_side = ReadSide::Eof;
                     actions.push(TlsAction::AppEof { close_notify: false });
+                } else if self.conn.write_open() {
+                    self.fail(0, false, actions);
                 } else {
-                    self.conn.fail(0, false, actions);
+                    // Our close_notify is queued or sent before completion: the handshake was
+                    // abandoned in order, and the queued close_notify still drains (§4.8:
+                    // "a queued close_notify is always drained first"); `Close` follows once
+                    // it has completed.
+                    self.conn.read_side = ReadSide::Eof;
                 }
             }
             _ => {}
@@ -454,11 +595,11 @@ impl Engine {
             if self.conn.complete {
                 actions.push(TlsAction::AppEof { close_notify: true });
             } else {
-                self.conn.queue_close(actions);
+                self.close(actions);
             }
         } else if desc == 90 {
         } else {
-            self.conn.fail(desc, false, actions);
+            self.fail(desc, false, actions);
         }
     }
 
@@ -466,22 +607,26 @@ impl Engine {
     /// or the read side closes (the rest is then ignored, and consumed).
     #[partial]
     fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize {
+        // Consumption is whole records only: a record that the engine processed (the one that
+        // failed or closed the read side included). Input that arrives after the connection
+        // failed or the peer's write side closed is not consumed (0): §4.8 ignores it, and the
+        // driver, which has seen `Fail`, `Close` or `AppEof`, discards it itself.
         let mut pos: usize = 0;
         'records: while pos < b.len() {
             if !self.conn.running() || !self.conn.read_open() {
-                return b.len();
+                return pos;
             }
             let rest = &b[pos..];
             match split_record(rest, self.conn.read_protected()) {
                 Framing::NeedMore => break,
                 Framing::Overflow => {
-                    self.conn.fail(22, true, actions);
-                    return b.len();
+                    self.fail(22, true, actions);
+                    return pos;
                 }
                 Framing::Record(n) => {
                     if n < 5 || n > rest.len() {
-                        self.conn.fail(80, false, actions);
-                        return b.len();
+                        self.fail(80, false, actions);
+                        return pos;
                     }
                     pos = pos + n;
                     let item = self.open(&rest[..n]);
@@ -503,18 +648,18 @@ impl Engine {
                                 if is_connected(ph) && self.conn.complete {
                                     deliver(ph, self.conn.complete, d, actions);
                                 } else {
-                                    self.conn.fail(10, true, actions);
+                                    self.fail(10, true, actions);
                                 }
                             }
                         }
                         Item::Nothing => {}
-                        Item::Fail(v) => self.conn.apply(v, actions),
+                        Item::Fail(v) => self.apply(v, actions),
                     }
                 }
             }
         }
         if !self.conn.running() || !self.conn.read_open() {
-            return b.len();
+            return pos;
         }
         actions.push(TlsAction::NeedInput);
         pos
@@ -531,41 +676,7 @@ impl Engine {
         let window = self.ccs_window();
         let connected = self.connected();
         let partial = self.reasm.partial();
-        match &mut self.conn.read {
-            None => match tls_rec::classify_plaintext(&header, body, window) {
-                PlainRecord::Handshake(f) => Item::Handshake(f),
-                PlainRecord::Alert(_, d) => {
-                    if partial {
-                        Item::Fail(Verdict::Fatal(10))
-                    } else {
-                        Item::Alert(d)
-                    }
-                }
-                PlainRecord::DropCcs => Item::Nothing,
-                PlainRecord::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
-            },
-            Some(p) => match tls_rec::classify_protected_outer(&header, body, window) {
-                Outer::DropCcs => Item::Nothing,
-                Outer::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
-                Outer::Open => match p.open(&header, body) {
-                    Err(OpenError::Alert(a)) => Item::Fail(Verdict::Fatal(a.code())),
-                    Err(OpenError::Closed) => Item::Fail(Verdict::Silent(80)),
-                    Err(OpenError::Exhausted) => Item::Fail(Verdict::Silent(80)),
-                    Ok((ctype, content)) => match tls_rec::classify_inner(ctype, content.as_slice(), connected, partial) {
-                        Inner::Handshake(c) => Item::Handshake(c),
-                        Inner::Alert(_, d) => {
-                            if partial {
-                                Item::Fail(Verdict::Fatal(10))
-                            } else {
-                                Item::Alert(d)
-                            }
-                        }
-                        Inner::AppData(d) => Item::AppData(d),
-                        Inner::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
-                    },
-                },
-            },
-        }
+        open_record(&mut self.conn.read, &header, body, window, connected, partial)
     }
 
     /// Stage 2 for one record's handshake content (§4.0, §4.6, §4.8): each byte goes through
@@ -586,12 +697,12 @@ impl Engine {
             let (k, done) = match self.reasm.push_one(&f[i..], permitted.as_slice()) {
                 Ok(r) => r,
                 Err(a) => {
-                    self.conn.fail(a, true, actions);
+                    self.fail(a, true, actions);
                     return;
                 }
             };
             if k == 0 || k > f.len() - i {
-                self.conn.fail(80, false, actions);
+                self.fail(80, false, actions);
                 return;
             }
             i = i + k;
@@ -599,10 +710,10 @@ impl Engine {
                 None => {}
                 Some((typ, bytes)) => {
                     let at_end = i == f.len() && self.reasm.at_record_end_is_empty();
-                    match self.message(typ, bytes.as_slice(), at_end, now, actions) {
+                    match self.message(typ, bytes.as_slice(), f, i, at_end, now, actions) {
                         Handled::Go => {}
                         Handled::Fatal(a) => {
-                            self.conn.fail(a, true, actions);
+                            self.fail(a, true, actions);
                             return;
                         }
                     }
@@ -614,9 +725,14 @@ impl Engine {
         }
     }
 
-    /// One whole handshake message (header included) of a permitted type.
+    /// One whole handshake message (header included) of a permitted type, which ended at byte
+    /// `end` of the record content `f`. `at_end` may be true only if no byte of the record
+    /// remains after the message and the reassembler holds nothing (PLAN-D2 §4.6's last
+    /// paragraph): the read key changes only after such a message (`set_read`).
     #[partial]
-    fn message(&mut self, typ: u8, msg: &[u8], at_end: bool, now: u64, actions: &mut Vec<TlsAction>) -> Handled {
+    fn message(&mut self, typ: u8, msg: &[u8], f: &[u8], end: usize, at_end: bool, now: u64, actions: &mut Vec<TlsAction>) -> Handled
+        requires { at_end ≡ true → (length f.now ≤ end) × (ra.is_empty self.old.reasm ≡ true) }
+    {
         if msg.len() < 4 {
             return Handled::Fatal(80);
         }
@@ -635,7 +751,9 @@ fn hs_message(typ: u8, body: Option<Vec<u8>>) -> Option<Vec<u8>> {
     }
 }
 
-fn protection(key: &[u8; 32], iv: &[u8; 12]) -> Protection {
+fn protection(key: &[u8; 32], iv: &[u8; 12]) -> Protection
+    ensures { result ≡ rec.fresh key.now iv.now }
+{
     Protection::new(key, iv)
 }
 
@@ -687,8 +805,78 @@ fn ee_alpn(ee: &[(u16, Vec<u8>)]) -> Result<Vec<u8>, u8> {
 /// "Handshake messages MUST NOT span key changes").
 fn set_read(conn: &mut Conn, p: Protection, at_end: bool)
     requires { at_end ≡ true }
+    ensures {
+        conn.new ≡ sp.conn conn.old.queue conn.old.exposed (Some p) conn.old.write conn.old.wside conn.old.rside
+          conn.old.status conn.old.complete
+    }
 {
     conn.read = Some(p);
+}
+
+/// The client's terminal state (see `Engine::retire`).
+fn retire_client(c: &mut ClientState)
+    ensures { (c.new.hs ≡ None) × (c.new.app ≡ None) × (c.new.peer ≡ None) × (c.new.private ≡ replicate 2432 0) }
+{
+    c.phase = Phase::AwaitClientHello;
+    c.private = [0u8; 2432];
+    c.hs = None;
+    c.app = None;
+    c.peer = None;
+}
+
+/// The server's terminal state (see `Engine::retire`): AwaitServerHello is no server phase.
+fn retire_server(s: &mut ServerState)
+    ensures { (s.new.entropy ≡ None) × (s.new.secrets ≡ None) × (s.new.app ≡ None) }
+{
+    s.phase = Phase::AwaitServerHello;
+    s.entropy = None;
+    s.secrets = None;
+    s.app = None;
+}
+
+/// The TLS signature scheme (RFC 9846 §4.3.3, RFC 10024) of an ML-DSA parameter set as
+/// rattle-pki names it: 65 → mldsa65 (0x0905), 87 → mldsa87 (0x0906), else 0.
+fn scheme_of_alg(alg: u64) -> u16 {
+    if alg == 65 {
+        0x0905
+    } else if alg == 87 {
+        0x0906
+    } else {
+        0
+    }
+}
+
+/// The certificate signature scheme of a DER certificate: its outer signature algorithm.
+fn cert_scheme_of(der: &[u8]) -> u16 {
+    match pki_decode::decode_cert(der) {
+        None => 0,
+        Some((_tbs, alg, _sig)) => scheme_of_alg(alg),
+    }
+}
+
+/// (version, group, suite) of a ServerHello message that we serialized.
+fn sent_hello(msg: &[u8]) -> Option<(u16, u16, u16)> {
+    if msg.len() < 4 {
+        return None;
+    }
+    match tls_msg::parse_server_hello(&msg[4..]) {
+        Err(_) => None,
+        Ok(sh) => match sh_selection(&sh) {
+            Err(_) => None,
+            Ok((v, g)) => Some((v, g, sh.cipher_suite)),
+        },
+    }
+}
+
+/// The scheme of a CertificateVerify message that we serialized.
+fn sent_cv_scheme(msg: &[u8]) -> Option<u16> {
+    if msg.len() < 4 {
+        return None;
+    }
+    match tls_msg::parse_certificate_verify(&msg[4..]) {
+        Err(_) => None,
+        Ok(cv) => Some(cv.0),
+    }
 }
 
 /// Whether `p` is `Connected`.
@@ -763,11 +951,18 @@ fn client_message(
     at_end: bool,
     now: u64,
     actions: &mut Vec<TlsAction>,
-) -> Handled {
+) -> Handled
+    ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
+{
     if msg.len() < 4 {
         return Handled::Fatal(80);
     }
     let body = &msg[4..];
+    // I1 (W0-3): the connection's log was empty at construction, so every entry of it is this
+    // connection's (an engine given a log with entries has already failed closed).
+    if c.log_start != 0 {
+        return Handled::Fatal(80);
+    }
     match c.phase {
         Phase::AwaitServerHello => {
             if typ != 2 {
@@ -842,6 +1037,7 @@ fn client_message(
                 Err(e) => return Handled::Fatal(tls_accept::validation_alert(e)),
             };
             c.th.absorb(msg);
+            c.cert_scheme = cert_scheme_of(peer.leaf_der());
             c.peer = Some(peer);
             c.validated_at = now;
             c.phase = Phase::AwaitCertificateVerify;
@@ -899,6 +1095,7 @@ fn client_message(
             }
             conn.write = Some(protection(&app.client_key, &app.client_iv));
             set_read(conn, protection(&app.server_key, &app.server_iv), at_end);
+            c.app = Some(app);
             c.phase = Phase::Connected;
             conn.complete = true;
             let peer = c.peer.take();
@@ -908,7 +1105,7 @@ fn client_message(
                 suite: c.suite,
                 group: c.group,
                 cv_scheme: c.cv_scheme,
-                cert_scheme: 0x0906,
+                cert_scheme: c.cert_scheme,
                 alpn: copy(c.alpn.as_slice()),
                 sni: copy(c.cfg.expected.as_slice()),
                 peer,
@@ -953,11 +1150,16 @@ fn server_message(
     msg: &[u8],
     at_end: bool,
     actions: &mut Vec<TlsAction>,
-) -> Handled {
+) -> Handled
+    ensures epoch { specs.EpochS conn.old s.old.phase s.old.app → specs.EpochS conn.new s.new.phase s.new.app }
+{
     if msg.len() < 4 {
         return Handled::Fatal(80);
     }
     let body = &msg[4..];
+    if s.log_start != 0 {
+        return Handled::Fatal(80);
+    }
     match s.phase {
         Phase::AwaitClientHello => {
             if typ != 1 {
@@ -991,6 +1193,15 @@ fn server_message(
                 Err(a) => return Handled::Fatal(a),
             };
             let app = tls_hscrypto::app_secrets(&hello.secrets, &s.th);
+            // The facts' negotiation, from the messages actually sent (§5.1 provenance).
+            let (version, group, suite) = match sent_hello(hello.message.as_slice()) {
+                Some(v) => v,
+                None => return Handled::Fatal(80),
+            };
+            let cv_scheme = match sent_cv_scheme(auth.certificate_verify.as_slice()) {
+                Some(v) => v,
+                None => return Handled::Fatal(80),
+            };
             // Queue: ServerHello (plaintext), the dummy CCS iff the session id is non-empty,
             // then EE, Certificate, CV and Finished under the server handshake key.
             if !conn.accept(22, 3, hello.message.as_slice()) {
@@ -1017,6 +1228,10 @@ fn server_message(
             s.sni = sel.name;
             s.session_id = sel.session_id;
             s.cv_index = auth.cv_index;
+            s.suite = suite;
+            s.version = version;
+            s.group = group;
+            s.cv_scheme = cv_scheme;
             s.phase = Phase::AwaitClientFinished;
             return Handled::Go;
         }
@@ -1045,12 +1260,12 @@ fn server_message(
             conn.complete = true;
             let facts = HandshakeFacts {
                 role: TlsRole::Server,
-                version: 0x0304,
-                suite: 0x1302,
-                group: 0x11EC,
-                cv_scheme: 0x0905,
-                cert_scheme: 0x0906,
-                alpn: copy(b"http/1.1"),
+                version: s.version,
+                suite: s.suite,
+                group: s.group,
+                cv_scheme: s.cv_scheme,
+                cert_scheme: s.cfg.cert_scheme,
+                alpn: copy(&tls_accept::HTTP11),
                 sni: copy(s.sni.as_slice()),
                 peer: None,
                 cv_index: s.cv_index,
@@ -1075,22 +1290,34 @@ impl Client {
         let kex = tls_hscrypto::client_share(&e.mlkem_seed, &e.x25519);
         let mut th = Transcript::new();
         let mut conn = new_conn();
-        match hs_message(1, tls_msg::client_hello(&e.random, &kex.share, cfg.expected.as_slice())) {
-            None => conn.fail(80, true, &mut Vec::new()),
-            Some(ch) => {
-                th.absorb(ch.as_slice());
-                if !conn.accept(22, 1, ch.as_slice()) {
-                    conn.fail(80, true, &mut Vec::new());
+        let log_id = log.id();
+        let log_start = log.len();
+        if log_start != 0 {
+            // A log with entries from elsewhere: this connection fails closed (Fail 80 and
+            // Close at the first step), and sends nothing.
+            conn.fail(80, false, &mut Vec::new());
+        } else {
+            match hs_message(1, tls_msg::client_hello(&e.random, &kex.share, cfg.expected.as_slice())) {
+                None => conn.fail(80, false, &mut Vec::new()),
+                Some(ch) => {
+                    th.absorb(ch.as_slice());
+                    if !conn.accept(22, 1, ch.as_slice()) {
+                        conn.fail(80, false, &mut Vec::new());
+                    }
                 }
             }
         }
+        let report = !conn.running();
         Client {
             e: Engine {
                 conn,
                 reasm: Reassembler::new(),
+                report,
                 m: Machine::C(ClientState {
                     phase: Phase::AwaitServerHello,
                     log,
+                    log_id,
+                    log_start,
                     th,
                     cfg,
                     private: kex.private,
@@ -1103,14 +1330,21 @@ impl Client {
                     suite: 0,
                     group: 0,
                     cv_scheme: 0,
+                    cert_scheme: 0,
                     alpn: Vec::new(),
+                    app: None,
                 }),
             },
         }
     }
 
+    /// After a step that leaves the connection failed or closed, the role state no longer
+    /// holds the hybrid private state, the handshake and application secrets, the peer or
+    /// unused entropy (RFC 9846 §6; unreachability, not wiping).
     #[partial]
-    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
+    {
         self.e.step(ev, now)
     }
 
@@ -1133,13 +1367,24 @@ pub struct Server {
 impl Server {
     /// A server under `cfg`, owning `log`, awaiting a ClientHello.
     pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server {
+        let log_id = log.id();
+        let log_start = log.len();
+        let mut conn = new_conn();
+        if log_start != 0 {
+            // A log with entries from elsewhere: fail closed at the first step.
+            conn.fail(80, false, &mut Vec::new());
+        }
+        let report = !conn.running();
         Server {
             e: Engine {
-                conn: new_conn(),
+                conn,
                 reasm: Reassembler::new(),
+                report,
                 m: Machine::S(ServerState {
                     phase: Phase::AwaitClientHello,
                     log,
+                    log_id,
+                    log_start,
                     th: Transcript::new(),
                     cfg,
                     entropy: Some(e),
@@ -1148,13 +1393,22 @@ impl Server {
                     sni: Vec::new(),
                     session_id: Vec::new(),
                     cv_index: 0,
+                    version: 0,
+                    suite: 0,
+                    group: 0,
+                    cv_scheme: 0,
                 }),
             },
         }
     }
 
+    /// After a step that leaves the connection failed or closed, the role state no longer
+    /// holds the hybrid private state, the handshake and application secrets, the peer or
+    /// unused entropy (RFC 9846 §6; unreachability, not wiping).
     #[partial]
-    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
+    {
         self.e.step(ev, now)
     }
 
