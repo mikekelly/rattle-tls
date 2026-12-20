@@ -194,3 +194,16 @@ programme decides proposal W0-D2-1 and B and F agree: the rows citing D-T4–D-T
 `validate_server` mapping and I2's error-path log framing, the I3(3) admission reading, and the
 alert-transmission policy of §5.5. No D2 code is written yet; D2 executes in Wave 3 behind the
 gates of PLAN-D2 §3.
+
+## 10. Programme decisions acknowledged (D2 execution)
+
+- **W0-D2-1 approved and applied** (rattle-http bf56157, about 15:12 UTC): PROFILE.md revision 4
+  (D-T1–D-T9 with identifiers), I3 client (3) "admitted", I2's error-path log framing with
+  `LogFull` (built by B), schema v2 to F. PLAN-D2 §11 marked approved; its provisional rows are
+  final. Later rulings CR-1–CR-3 (WORKSTREAMS.md) acknowledged; PROFILE.md revision 5 adds no TLS
+  identifiers.
+- **W0-3** (per-connection `CryptoLog`, owned by move, `LOG_LIMIT` 256) and the I1 gate's
+  spellings (F-I1-GATE: `LogIds::take`, keys as bytes in entries, wrappers `#[partial]`) are
+  followed by `tls_hscrypto` and `tls_engine`.
+- D2's I3 TLS spellings as built are recorded for F as a D-note in WORKSTREAMS.md (no frozen
+  change).

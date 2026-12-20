@@ -631,6 +631,12 @@ conformance review recorded separately in `docs/REVIEWS.md`.
 
 ## 11. Proposed changes to frozen documents (first review 8, 24; second review 14)
 
+**Status: approved and applied** by the orchestrator at about 15:12 UTC (rattle-http bf56157):
+PROFILE.md revision 4 holds D-T1–D-T9 with deviation identifiers; INTERFACES.md I3's client (3)
+reads "admitted application_data plaintexts"; I2 states `validate_server`'s `CryptoLog` framing on
+every path with a distinct `LogFull` (built by B, which agreed §4.5's alert map unchanged); schema
+v2 is F's. The rows below that were provisional on it are therefore final. The proposal as filed:
+
 **Proposal W0-D2-1**, for the orchestrator to file and decide through CONVENTIONS.md "Changing a
 frozen document" (D2 does not edit `rattle-http`; the orchestrator edits the frozen documents
 and the schema version, and D acknowledges in `docs/REVIEWS.md`). The orchestrator's current
