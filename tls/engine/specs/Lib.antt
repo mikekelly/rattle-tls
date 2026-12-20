@@ -3,6 +3,8 @@
 -- in the terms of the providers' twins (I1's log entries and CertificateVerify content,
 -- rattle-tls's key schedule and Finished, H5's Finished message).
 
+pub mod Lemmas
+
 from RattleGenerated.Prelude use List, Some, true, ℕ, ◌++◌, ◌≡◌
 from native.List use drop, get_elem?, replicate
 from Rattle.rattle_http_shared.specs.Sig use Log, entry
@@ -33,7 +35,7 @@ from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
-from Rattle.tls_engine.types use C, Machine, S, ServerConfig
+from Rattle.tls_engine.types use C, ClientConfig, Machine, S, ServerConfig
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
 from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
@@ -479,6 +481,10 @@ IsServer m = elim m [ C c ↦ ⊥ | S s ↦ ⊤ ]
 -- A server machine whose configuration is k.
 abbrev pub CfgIs : Machine → ServerConfig → Type 0
 CfgIs m k = elim m [ C c ↦ ⊥ | S s ↦ s.cfg ≡ k ]
+
+-- A client machine whose configuration is k (CR-8 follow-up: `Client::new`'s contract).
+abbrev pub CCfgIs : Machine → ClientConfig → Type 0
+CCfgIs m k = elim m [ C c ↦ c.cfg ≡ k | S s ↦ ⊥ ]
 
 -- The identity of the machine's log, and the log's length when the connection took it.
 abbrev pub mlog_id : Machine → ℕ

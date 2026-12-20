@@ -1,0 +1,227 @@
+-- The run lemmas of the engines' I3 history (CR-6) and of server configuration reuse (CR-8),
+-- exported so that another crate (F's concrete fold over `Client::new` and `step`) can import
+-- them as `Rattle.tls_engine.specs.Lemmas.Run` instead of proving its own copies. They are the
+-- statements of tls/engine/proofs/Lib.antt over the specs alone (the transcript- and log-growth
+-- lemmas, `pm-grow`, `extends-refl`/`-trans`, `run-extends`, `client-history`, the completion
+-- counting and `client-at-most-once`, `client-no-early-appdata`, and `server-config-run`),
+-- copied with their proofs; the crate's own proofs keep theirs, so its proof structure is
+-- unchanged.
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from native.List use elements, lengths, get_elem?, drop
+from std.List use append-nil, append_assoc
+from RattleGenerated.Prelude use ◌∷◌, List, Some, [], true, false, length, ℕ, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌+◌, ◌⊎◌, inl, inr, refl
+from Rattle.rattle_http_shared.specs.Sig use entry, Entry, log, Log
+from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ClientHsOk
+from Rattle.tls_hscrypto.types use HandshakeSecrets
+from Rattle.tls_engine.types use C, Machine, S, ServerConfig
+from std.Path use subst, sym, ap
+from RattleGenerated.Prelude use Result, Err, Option, None, Ok, Bool, ⊤, cond, not, ◌&&◌
+from Rattle.pki_validate.specs use Peer
+from Rattle.tls_engine.specs use CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc, emittedc, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
+
+pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
+shok-grow th x _ _ _ h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9)
+
+pub eeok-grow : (th x : List ℕ) → EeOk th → EeOk (th ++ x)
+eeok-grow th x h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6)
+
+-- (1)(b)'s facts survive the transcript's and the log's growth.
+pub valok-th : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th x : List ℕ) (entries : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t (th ++ x) entries peer
+valok-th _ _ _ _ _ _ None h = absurd h
+valok-th _ _ _ th x _ (Some p) h =
+    (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13)
+
+pub valok-log : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th : List ℕ) (entries x : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t th (entries ++ x) peer
+valok-log _ _ _ _ _ _ None h = absurd h
+valok-log _ _ _ _ entries x (Some p) h =
+    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11 ++ x, grind (append_assoc, h.12), h.13)
+
+
+pub clienths-grow : (th x private : List ℕ) (hs : Option HandshakeSecrets) → ClientHsOk th private hs → ClientHsOk (th ++ x) private hs
+clienths-grow _ _ _ None h = absurd h
+clienths-grow th x private (Some g) h =
+    (h.0, h.1 ++ x, grind (append_assoc, h.2), h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13, h.14)
+
+
+pub alldone-app : (P : Facts → Type 0) (xs ys : List Action) → AllDone P xs → AllDone P ys → AllDone P (xs ++ ys)
+alldone-app P [] ys hx hy = hy
+alldone-app P (a ∷ xs) ys hx hy = (hx.0, alldone-app P xs ys hx.1 hy)
+
+pub alldone-map : (P Q : Facts → Type 0) → ((f : Facts) → P f → Q f) → (xs : List Action) → AllDone P xs → AllDone Q xs
+alldone-map P Q g [] h = tt
+alldone-map P Q g (NeedInput ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (NetWrite n ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (HandshakeComplete f ∷ xs) h = (g f h.0, alldone-map P Q g xs h.1)
+alldone-map P Q g (AppData d ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (AppEof b ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (Close ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+alldone-map P Q g (Fail a ∷ xs) h = (tt, alldone-map P Q g xs h.1)
+
+pub alldone-top : (xs : List Action) → AllDone (λ _. ⊤) xs
+alldone-top [] = tt
+alldone-top (NeedInput ∷ xs) = (tt, alldone-top xs)
+alldone-top (NetWrite n ∷ xs) = (tt, alldone-top xs)
+alldone-top (HandshakeComplete f ∷ xs) = (tt, alldone-top xs)
+alldone-top (AppData d ∷ xs) = (tt, alldone-top xs)
+alldone-top (AppEof b ∷ xs) = (tt, alldone-top xs)
+alldone-top (Close ∷ xs) = (tt, alldone-top xs)
+alldone-top (Fail a ∷ xs) = (tt, alldone-top xs)
+
+pub peerfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (i : ℕ)
+    (peer : Option Peer) → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs
+    → PeerFacts a e lg th i peer → PeerFacts a e lg' (th ++ ys) i peer
+peerfacts-grow a e lg lg' th ys xs i peer idq enq h =
+    (h.0,
+     rw enq (valok-log a e h.0 (th ++ ys) lg.entries xs peer (valok-th a e h.0 th ys lg.entries peer h.1)),
+     h.2, h.3, h.4, h.5, clienths-grow th ys h.5 (Some h.4) h.6,
+     h.7 ++ ys, h.8, grind (append_assoc, h.9),
+     h.10, h.11 ++ xs, grind (append_assoc, enq, h.12),
+     subst (λ k. DoneOk (log k h.10) h.8 h.2 i h.4.server_finished h.4.client_finished) (sym idq) h.13)
+
+pub cfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (f : Facts)
+    → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs → CFacts a e lg th f → CFacts a e lg' (th ++ ys) f
+cfacts-grow a e lg lg' th ys xs f idq enq h =
+    (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
+     peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
+
+pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
+pm-grow (C c) (C c') f e h =
+    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
+pm-grow (C c) (S s) f e h = absurd e
+pm-grow (S s) (C c) f e h = absurd e
+pm-grow (S s) (S s') f e h = tt
+
+pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDone (Pm m) xs → AllDone (Pm m') xs
+alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
+
+pub extends-refl : (m : Machine) → Extends m m
+extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
+extends-refl (S s) = refl
+
+pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
+extends-trans (C x) (C y) (C z) e1 e2 =
+    (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
+     grind (append_assoc, e1.5, e2.5))
+extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
+extends-trans (C x) (S y) d e1 e2 = absurd e1
+extends-trans (S x) (C y) d e1 e2 = absurd e1
+extends-trans (S x) (S y) (C z) e1 e2 = absurd e2
+extends-trans (S x) (S y) (S z) e1 e2 = grind (e1, e2)
+
+
+pub run-extends : (m0 : Machine) (ss : List (List Action × Machine)) → StepsOk m0 ss → Extends m0 (final m0 ss)
+run-extends m0 [] h = extends-refl m0
+run-extends m0 (st ∷ rest) h = extends-trans m0 st.1 (final st.1 rest) h.0 (run-extends st.1 rest h.2)
+
+-- I3 client (1)(a)–(d) and (2) over any finite run: every completion that any step of the run
+-- emitted satisfies the facts against the client state that the run ends in (its log,
+-- transcript and configuration), so against the run's own history.
+pub client-history : (m0 : Machine) (ss : List (List Action × Machine)) → StepsOk m0 ss
+    → AllDone (Pm (final m0 ss)) (emitted ss)
+client-history m0 [] h = tt
+client-history m0 (st ∷ rest) h =
+    alldone-app (Pm (final st.1 rest)) st.0 (emitted rest)
+      (alldone-ext st.1 (final st.1 rest) st.0 (run-extends st.1 rest h.2) h.1)
+      (client-history st.1 rest h.2)
+
+
+
+pub hcs-app : (xs ys : List Action) → hcs (xs ++ ys) ≡ hcs xs + hcs ys
+hcs-app [] ys = grind
+hcs-app (NeedInput ∷ xs) ys = hcs-app xs ys
+hcs-app (NetWrite n ∷ xs) ys = hcs-app xs ys
+hcs-app (HandshakeComplete f ∷ xs) ys = grind (hcs-app xs ys)
+hcs-app (AppData d ∷ xs) ys = hcs-app xs ys
+hcs-app (AppEof b ∷ xs) ys = hcs-app xs ys
+hcs-app (Close ∷ xs) ys = hcs-app xs ys
+hcs-app (Fail a ∷ xs) ys = hcs-app xs ys
+
+pub apps-app : (xs ys : List Action) → apps (xs ++ ys) ≡ apps xs + apps ys
+apps-app [] ys = grind
+apps-app (NeedInput ∷ xs) ys = apps-app xs ys
+apps-app (NetWrite n ∷ xs) ys = apps-app xs ys
+apps-app (HandshakeComplete f ∷ xs) ys = apps-app xs ys
+apps-app (AppData d ∷ xs) ys = grind (apps-app xs ys)
+apps-app (AppEof b ∷ xs) ys = apps-app xs ys
+apps-app (Close ∷ xs) ys = apps-app xs ys
+apps-app (Fail a ∷ xs) ys = apps-app xs ys
+
+
+pub bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+pub oncerun-mono : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss → c0 ≡ true → lastc c0 ss ≡ true
+oncerun-mono c0 [] h e = e
+oncerun-mono c0 (st ∷ rest) h e = oncerun-mono st.1 rest h.1 (h.0.0 e)
+
+-- Over any finite run, the completions emitted are exactly one if `complete` went from false
+-- to true, else none: so at most one, and from a fresh client (complete false) exactly one iff
+-- the run ends complete.
+pub client-at-most-once : (c0 : Bool) (ss : List (List Action × Bool)) → OnceRun c0 ss
+    → hcs (emittedc ss) ≡ cond (not c0 && lastc c0 ss) 1 0
+client-at-most-once c0 [] h = grind
+client-at-most-once true (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    let c1 : st.1 ≡ true = h.0.0 refl in
+    grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+client-at-most-once false (st ∷ rest) h =
+    let ih = client-at-most-once st.1 rest h.1 in
+    elim (bool-cases st.1) [
+      inl c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1, oncerun-mono st.1 rest h.1 c1)
+    | inr c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1)
+    ]
+
+pub apporder-trans : (a : Bool) (xs ys zs : List Action) → AppOrd a xs ys → AppOrd a ys zs → AppOrd a xs zs
+apporder-trans a xs ys zs o1 o2 =
+    elim o1 [ inl e1 ↦ elim o2 [ inl e2 ↦ inl (grind (e1, e2)) | inr t ↦ inr t ] | inr t ↦ inr t ]
+
+pub apporder-refl : (a : Bool) (xs : List Action) → AppOrd a xs xs
+apporder-refl a xs = inl refl
+
+-- ── No AppData before the completion (CR-6) ───────────────────────────────────────────────
+
+pub oncerun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → OnceRun c0 (pre ++ rest)
+    → OnceRun c0 pre × OnceRun (lastc c0 pre) rest
+oncerun-split c0 [] rest h = (tt, h)
+oncerun-split c0 (st ∷ pre) rest h =
+    let r = oncerun-split st.1 pre rest h.1 in ((h.0, r.0), r.1)
+
+pub apprun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → AppRun c0 (pre ++ rest) → AppRun (lastc c0 pre) rest
+apprun-split c0 [] rest h = h
+apprun-split c0 (st ∷ pre) rest h = apprun-split st.1 pre rest h.1
+
+-- I3 client (3)'s ordering: in any finite run of a fresh client (complete false), a step that
+-- emits AppData comes after the run's one completion: the steps before it emitted exactly one
+-- HandshakeComplete.
+pub client-no-early-appdata : (pre : List (List Action × Bool)) (st : List Action × Bool) (post : List (List Action × Bool))
+    → OnceRun false (pre ++ (st ∷ post)) → AppRun false (pre ++ (st ∷ post)) → (apps st.0 ≡ 0 → ⊥)
+    → hcs (emittedc pre) ≡ 1
+client-no-early-appdata pre st post ho ha napp =
+    let os = oncerun-split false pre (st ∷ post) ho in
+    let ord = (apprun-split false pre (st ∷ post) ha).0 in
+    let lt : lastc false pre ≡ true = elim ord [ inl e ↦ absurd (napp (grind (e))) | inr t ↦ t ] in
+    grind (client-at-most-once false pre os.0, lt)
+
+-- ── CR-8: a server keeps its configuration through any run ──────────────────────────────
+
+pub cfgis-ext : (m m' : Machine) (k : ServerConfig) → Extends m m' → CfgIs m k → CfgIs m' k
+cfgis-ext (C c) m' k e h = absurd h
+cfgis-ext (S s) (C c) k e h = absurd e
+cfgis-ext (S s) (S s') k e h = grind (e, h)
+
+pub isserver-ext : (m m' : Machine) → Extends m m' → IsServer m → IsServer m'
+isserver-ext (C c) m' e h = absurd h
+isserver-ext (S s) (C c) e h = absurd e
+isserver-ext (S s) (S s') e h = tt
+
+-- From `Server::new` (CfgIs m0 cfg) through the steps of any run (each `Server::step` ensures
+-- `Extends`), the configuration that `retire` gives back is the one given.
+pub server-config-run : (m0 : Machine) (k : ServerConfig) (ss : List (List Action × Machine))
+    → StepsOk m0 ss → CfgIs m0 k → CfgIs (final m0 ss) k
+server-config-run m0 k ss h c = cfgis-ext m0 (final m0 ss) k (run-extends m0 ss h) c
+

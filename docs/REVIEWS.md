@@ -322,3 +322,14 @@ projections `log_id`, `log_start`, `write_side`, `read_side`, `status`, `complet
 refused). Open under F-CR9: the `ValidationError`–`Fail` link at `Client::step`, a general
 failure-stage category, and counts or accessors for admitted `AppData` and accepted sends. No
 further Astra round (the coordinator's final programme review covers D2).
+
+## 18. CR-8 follow-up: a contract for `Client::new` and exported run lemmas (20 December 2026)
+
+For F's concrete fold (rattle-cat `ClientTls`, 2d314aa): `Client::new` now ensures the client
+machine is under `cfg` (`CCfgIs`), `complete ≡ false`, and the log's id and starting length as
+given — so `client-no-early-appdata`'s premise is discharged from `new` with a fresh log. The run
+lemmas F re-proved (`pm-grow`, `extends-refl` and their dependencies, with the history, counting
+and configuration theorems) are exported in `lemmas/Run.antt` as
+`Rattle.tls_engine.specs.Lemmas.Run`, copied with their proofs so that `proofs/` is untouched.
+Additive; the driver is unchanged (138830c9…6da6). Plants: `complete ≡ true` in `new`'s
+ensures and a wrong `client-no-early-appdata` conclusion, each refused.
