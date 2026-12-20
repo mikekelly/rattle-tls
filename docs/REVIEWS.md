@@ -300,3 +300,12 @@ decomposed transcript parts and `complete_server` checks equality with its argum
 §8.3 experiments differ (6), the ALPN/CV-scheme state plants are "accepted, value-equal, not run"
 (7), and ticket receipt is indirect (8). All adopted in the README, DESIGN-D2 and §14; the
 handshakes output now says the post-completion records were consistent with ticket discard.
+
+## 16. Programme ruling CR-6 and the client history (20 December 2026)
+
+CR-6 (rattle-http WORKSTREAMS.md): D2 hands off to F on the conditional basis; phase-1 exit does
+not wait for the I3 history theorems; whatever is proved by the final review is claimed and the
+rest reported open; PLAN-D2 §4's two corrections (row 8 after row 9; EOF drains our queued
+`close_notify`) are acknowledged. Afterwards: the scripted protected-epoch tests and the fresh-log
+driver commands (8cba54d, 188f669), and H4's client history over runs (`d2-history`, merged at
+19097f5). No further Astra round (the coordinator's final programme review covers D2).

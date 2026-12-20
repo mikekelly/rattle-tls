@@ -81,3 +81,9 @@ configuration.
       writes only what the transport accepts, reports exactly that, keeps unconsumed input in
       the session, and keeps every action in order. Tests that compare runs use fixed test
       entropy (`peers.fixed_entropy`), never used by the interop rows.
+12. **Client history** (H4, programme ruling CR-6, merged at 19097f5): `Client::step` gains the
+    `history`, `extends`, `once` and `order` ensures, and `tls/engine/proofs/Lib.antt` lifts them to
+    any finite run (`client-history`, `client-at-most-once`, `client-no-early-appdata`). To carry
+    them, the engine's step is factored, with no change in behaviour, into `start`/`event`/
+    `finish`/`end`, `dispatch` and `on_message`, and the server's flight queueing into
+    `accept_ccs_if` and `accept_flight`.
