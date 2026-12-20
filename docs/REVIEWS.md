@@ -81,3 +81,38 @@ evidence).
   built); the nonce-offset and padding-scan plants are mandatory: both done, the padding scan
   three ways (from the front; content off by one; scan stopping one byte early, which only the
   proof of `unpad` catches); D2 items carried into docs/PLAN-D2.md.
+
+## 4. D2 plan review, 20 December 2026
+
+Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on `docs/PLAN-D2.md` at commit
+646a617 (question, events and verdict in `rattle/logs/astra-tls-d2-plan/`). **Verdict:
+revise** — approve the D1/D2 boundary, the sans-IO architecture and the refinement-then-invariant
+approach; do not dispatch workers before the matrix, the trace and provider theorems, and the
+executable acceptance table are corrected. Disposition, all in `docs/PLAN-D2.md` revision 2:
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | ClientHello `legacy_version` ≠ 0x0303 must be `protocol_version` | must-fix | Adopted (§4.2 #1, citing §4.2.2); a legacy ClientHello is `protocol_version` (#2) |
+| 2 | Separate missing extensions, negotiation failure and malformed values | must-fix | Adopted: §4.2 rows 8–16 with `missing_extension`, `handshake_failure`, `decode_error`, `illegal_parameter` as proposed; share order not checked, stated |
+| 3 | ServerHello order and version alerts | must-fix | Adopted (§4.3: random first, then `supported_versions` with the downgrade check, a wrong selected version `illegal_parameter`, `missing_extension` for an absent share); HRR refusal declared as the profile's |
+| 4 | A common extension classifier | must-fix | Adopted (§4.1, with the recognised set and precedence; §4.0 puts structural checks before policy and providers) |
+| 5 | ALPN and SNI dispositions | must-fix | Adopted (§4.2 #17–19, §4.4) |
+| 6 | Certificate and CertificateVerify error rules | must-fix | Adopted (§4.5: empty list `decode_error`, shape and size `bad_certificate`, entry extensions via the classifier, a proposed `ValidationError` mapping marked open until B freezes its error kinds, CV length → `decrypt_error`) |
+| 7 | Records, message order and closure | must-fix | Adopted (§4.6–§4.9: plaintext records, CCS dropped before deprotection and reassembly, end-of-record at each read-key change, main-handshake CertificateRequest, tickets only post-handshake, alerts by description, EOF in each phase, what is plaintext) |
+| 8 | Reconcile extra profile restrictions with the deviations register | must-fix | Proposed as D-T4–D-T8 and a wording fix (§11), for the orchestrator to raise; rows marked provisional until approved |
+| 9 | State the actual trace theorem over histories and actions | must-fix | Adopted (§5.1 table, induction over finite histories, actions as well as states) |
+| 10 | Relate external outcomes to the actual calls; log and config ownership | must-fix | Adopted (§5.2, §2: per-step `Ctx`, `log_start`, append-only as a recorded dependency on F) |
+| 11 | Totality and hybrid claims | must-fix | Adopted (§5.3, the outcome table in §4.2 #20 and §4.3 #11) |
+| 12 | Transcript premises and the four checkpoints | should-fix | Adopted (§5.4) |
+| 13 | Backpressure, terminal transitions, independent epochs | must-fix | Adopted (§5.5: sealing on exposure, so nothing sealed is discarded; all-or-nothing `AppSend` keeping the last seal; alert-or-close rule) |
+| 14 | Reconcile N4a with the gates; an early OpenSSL checkpoint | must-fix | Adopted (§3, S1–S6, S5 before the bulk of the proofs) |
+| 15 | N4b is a forward simulation | must-fix | Adopted (§5.6) |
+| 16 | D1 supplies the cryptography; D2 owns the composition | note | Adopted (§6, with three small D1 lemma exports at S2) |
+| 17 | The must-fail matrix needs peers and observation points | must-fix | Adopted (§7.1 table; wrong identity kept apart from SNI) |
+| 18 | D1's OpenSSL chain is not profile-exact | must-fix | Adopted (§7.2) |
+| 19 | One driver per repository; Python as transport only; requirements | must-fix | Adopted: `tlscli` extended (§7.3); `tests/requirements.txt` added |
+| 20 | Three mandatory plants missing; the configured-group plant | must-fix | Adopted (§8, with the provenance construction and an honest *neither* if it fails) |
+| 21 | Event-sequence and ownership tests | should-fix | Adopted (§7.4) |
+| 22 | Freeze a shared transition specification before dividing roles | should-fix | Adopted (§10) |
+| 23 | Budget proof complexity and memory | should-fix | Adopted (§9) |
+| 24 | Crate naming (`tls_` prefix); evidence coordination | should-fix | Adopted (§2 names; §11 evidence items) |
