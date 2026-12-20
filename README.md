@@ -252,7 +252,7 @@ rounds of seed 1), to show that the tests bite independently of the proofs:
 | `testdata/` | NIST's CAVP vectors, Wycheproof's, and the Illustrated TLS 1.3 session, pinned ([SOURCES.md](SOURCES.md)) |
 | `third_party/` | The pinned RFCs, the Verilith files the twins' decomposition follows, licences |
 | `tools/` | The CAVP reader and the KAT generators (`rfc9846keys_*`, `fips197_model.py`) |
-| `docs/` | [PLAN.md](docs/PLAN.md) (the workstream plan), [REVIEWS.md](docs/REVIEWS.md) (its review), [SPEC-REVIEW.md](docs/SPEC-REVIEW.md) (the twins against the standards) |
+| `docs/` | [PLAN.md](docs/PLAN.md) (the workstream plan and D1's design), [PLAN-D2.md](docs/PLAN-D2.md) (D2's plan, not yet executed), [REVIEWS.md](docs/REVIEWS.md) (the reviews and their disposition), [SPEC-REVIEW.md](docs/SPEC-REVIEW.md) (the twins against the standards, and the source-level shape), [PORTING.md](docs/PORTING.md) (what came from donors) |
 
 ## Building and testing
 
