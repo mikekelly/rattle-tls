@@ -192,6 +192,17 @@ def openssl(cmd, log):
     return p
 
 
+def wait_for(p, *texts, timeout=5.0):
+    """Waits (bounded) until the peer's output shows one of `texts` or it exits, so that closing
+    its stdin cannot race its reading of our last record."""
+    end = time.time() + timeout
+    while time.time() < end and p.poll() is None:
+        out = open(p.log, "rb").read().decode(errors="replace")
+        if any(t in out for t in texts):
+            return
+        time.sleep(0.05)
+
+
 def finish(p, timeout=10):
     try:
         p.stdin.close()
@@ -278,6 +289,7 @@ def s_client_vs_rattle(binary, files, extra=None, servername="example.test", sen
             p.stdin.write(b"k\n")
             p.stdin.flush()
             peers.tcp_relay(conn, srv, lambda x: x.fails or x.closed, timeout=10)
+            wait_for(p, "SSL alert number")
         else:
             p.stdin.write(send)
             p.stdin.flush()
@@ -380,6 +392,7 @@ def client_vs_keyupdate(binary, files):
         p.stdin.write(b"k\n")
         p.stdin.flush()
         peers.tcp_relay(s, cl, lambda x: x.fails or x.closed, timeout=10)
+        wait_for(p, "SSL alert number", "unexpected_message")
     s.close()
     out = finish(p, timeout=5)
     d.close()

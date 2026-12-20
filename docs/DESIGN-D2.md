@@ -63,7 +63,14 @@ configuration.
     - **Facts** (H4/H3, finding 12): the client's certificate scheme is the validated leaf's
       outer algorithm; the server's version, suite and group are read back from the
       ServerHello sent, its CertificateVerify scheme from the CertificateVerify sent; the SNI
-      fact is the canonical `dns_name_from_wire` name.
+      fact is the canonical `dns_name_from_wire` name. After the confirmation review, the server's
+      ALPN fact is also read back (from the EncryptedExtensions sent), and the server's version,
+      suite, group, CertificateVerify scheme and ALPN are proved equal to the messages absorbed
+      (`negotiated`, `SignOk`'s scheme, `complete_server`'s precondition).
+    - **Handshake secrets** (H4, finding 2): both roles carry the derivation of their handshake
+      secrets from this connection's hybrid exchange and the transcript through the ServerHello
+      as invariants (`ClientHsOk`, `ServerHsOk`); `tls_engine` depends on
+      rattle-x25519mlkem768's twin for this.
     - **The queue** is PROFILE.md's 49,920 bytes (finding 3).
     - **The test helper** (`tests/peers.py`, findings 7–9) models the exposure exactly: it
       writes only what the transport accepts, reports exactly that, keeps unconsumed input in

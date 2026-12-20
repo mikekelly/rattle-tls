@@ -33,9 +33,14 @@ from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verd
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
 from Rattle.tls_engine.types use C, Machine, S
-from Rattle.tls_hscrypto.specs use ApSecrets
+from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
+from Rattle.tls_msg_spec.specs.Msg use server_hello_out
+from Rattle.tls_hscrypto.types use HandshakeSecrets
+use Rattle.x25519mlkem768.specs as hy
 from RattleGenerated.Prelude use ◌⊎◌
-from RattleGenerated.Prelude use Bool, cond
+from RattleGenerated.Prelude use Bool, cond, length, ltb, eqb
+from native.List use get_or
+from Rattle.tls_msg_spec.specs.Msg use alpn
 from RattleGenerated.Prelude use Option, None
 from RattleGenerated.Prelude use Ok, []
 
@@ -74,15 +79,25 @@ DoneOk log th key i fk_s fk_c =
     × (cfin ≡ finished_message fk_c (T ++ cvm ++ sfin))
     × CertEnd T × CvEncodes cvm s
 
+-- The negotiation that a message we built and absorbed carries, decoded back by H1's parsers
+-- (PLAN-D2 §5.1's provenance of the server's facts): a ServerHello's (version, group, suite),
+-- from its supported_versions and key_share extensions and its cipher_suite; a
+-- CertificateVerify's scheme.
+abbrev pub sent_cv_scheme : List ℕ → Option ℕ
+sent_cv_scheme msg =
+    cond (ltb (length msg) 4) None
+      (elim (parse_certificate_verify (drop 4 msg)) [ Err _ ↦ None | Ok cv ↦ Some cv.0 ])
+
 -- The server mirror, held from its flight on: the transcript is T ‖ cvm ‖ rest, and entry i of
 -- its own log is the `ok = true` signature by the configured key `key` of the
 -- CertificateVerify content over Transcript-Hash(T) (T: ClientHello … Certificate), s, and cvm
 -- is the CertificateVerify message carrying s.
-abbrev pub SignOk : Log → List ℕ → List ℕ → ℕ → Type 0
-SignOk log th key i =
+abbrev pub SignOk : Log → List ℕ → List ℕ → ℕ → ℕ → Type 0
+SignOk log th key i scheme =
     (T : List ℕ) × (cvm : List ℕ) × (rest : List ℕ) × (s : List ℕ) × (th ≡ T ++ cvm ++ rest)
     × (get_elem? log.entries i ≡ Some (entry Sign TlsServerCv key (tls_cv (transcript_hash T)) s true))
     × (handshake_message 15 (cv_body s) ≡ Some cvm)
+    × (sent_cv_scheme cvm ≡ Some scheme)
 
 -- The server, once Connected: the client Finished cfin ends the transcript and its
 -- verify_data is verify_data_h(fk_c, Transcript-Hash through the server Finished).
@@ -239,4 +254,82 @@ Scrubbed m =
     elim m [
       C c ↦ (c.hs ≡ None) × (c.app ≡ None) × (c.peer ≡ None) × (c.private ≡ replicate 2432 0)
     | S s ↦ (s.entropy ≡ None) × (s.secrets ≡ None) × (s.app ≡ None)
+    ]
+
+abbrev pub sent_hello : List ℕ → Option (ℕ × ℕ × ℕ)
+sent_hello msg =
+    cond (ltb (length msg) 4) None
+      (elim (parse_server_hello (drop 4 msg)) [
+        Err _ ↦ None
+      | Ok sh ↦ elim (sh_selection sh) [ Err _ ↦ None | Ok vg ↦ Some (vg.0, vg.1, sh.cipher_suite) ]
+      ])
+
+-- The server's facts version, suite and group are those of the ServerHello message sh that it
+-- built and absorbed into this transcript.
+abbrev pub SentSh : List ℕ → ℕ → ℕ → ℕ → Type 0
+SentSh th version suite group =
+    (pre : List ℕ) × (sh : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ sh ++ rest)
+    × (sent_hello sh ≡ Some (version, group, suite))
+
+
+-- The ALPN protocol that an EncryptedExtensions extension list selected: its one ALPN name.
+abbrev pub ee_alpn : List (ℕ × List ℕ) → Result (List ℕ) ℕ
+ee_alpn exts =
+    elim (find_ext 16 exts) [
+      None ↦ Err 109
+    | Some b ↦ elim (alpn b) [ Err a ↦ Err a | Ok names ↦ cond (eqb (length names) 1) (Ok (get_or names 0 [])) (Err 50) ]
+    ]
+
+-- The ALPN protocol of an EncryptedExtensions message that we built, decoded back.
+abbrev pub sent_alpn : List ℕ → Option (List ℕ)
+sent_alpn msg =
+    cond (ltb (length msg) 4) None
+      (elim (parse_encrypted_extensions (drop 4 msg)) [
+        Err _ ↦ None
+      | Ok exts ↦ elim (ee_alpn exts) [ Err _ ↦ None | Ok n ↦ Some n ]
+      ])
+
+-- The server's facts ALPN is that of the EncryptedExtensions message ee that it built and
+-- absorbed into this transcript.
+abbrev pub SentEe : List ℕ → List ℕ → Type 0
+SentEe th protocol =
+    (pre : List ℕ) × (ee : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ ee ++ rest) × (sent_alpn ee ≡ Some protocol)
+
+-- Part of finding 2: the client's handshake secrets are this connection's. The transcript is
+-- Tsh ‖ rest, Tsh ending with a ServerHello message shm that §4.3 accepted with the server
+-- share ssh; `shared` is the X25519MLKEM768 client_finish of the client's own kept private
+-- state and ssh (the provider's twin, for some ML-KEM acceptance bit and K, as its contract
+-- states it); and h is H5's HsSecrets of `shared` over Tsh (ClientHello … ServerHello).
+abbrev pub ClientHsOk : List ℕ → List ℕ → Option HandshakeSecrets → Type 0
+ClientHsOk th private hs =
+    elim hs [
+      None ↦ ⊥
+    | Some h ↦
+        (Tsh : List ℕ) × (rest : List ℕ) × (th ≡ Tsh ++ rest)
+        × (shared : List ℕ) × HsSecrets shared Tsh h
+        × (ssh : List ℕ) × (acc : Bool) × (k : List ℕ) × (finish_result (hy.client_finish acc k private ssh) ≡ Ok shared)
+        × (pre : List ℕ) × (shm : List ℕ) × (Tsh ≡ pre ++ shm)
+        × (m : ServerHello) × (parse_server_hello (drop 4 shm) ≡ Ok m) × (client_accept_sh m [] ≡ Ok ssh)
+    ]
+
+-- Part of finding 2, the server: its handshake secrets are this connection's. The transcript is
+-- Tsh ‖ rest with Tsh = pre ‖ ch ‖ shm: ch a ClientHello message that §4.2 accepted for the
+-- configured name with the selection sel; `shared` (with the server's share ss) is the
+-- X25519MLKEM768 server_respond on sel's client share (the provider's twin, for some ML-KEM
+-- acceptance bit, ciphertext, K and X25519 secret, as its contract states it); shm is H1's
+-- ServerHello carrying ss; and h is H5's HsSecrets of `shared` over Tsh.
+abbrev pub ServerHsOk : List ℕ → List ℕ → Option HandshakeSecrets → Type 0
+ServerHsOk th name hs =
+    elim hs [
+      None ↦ ⊥
+    | Some h ↦
+        (Tsh : List ℕ) × (rest : List ℕ) × (th ≡ Tsh ++ rest)
+        × (shared : List ℕ) × HsSecrets shared Tsh h
+        × (pre : List ℕ) × (ch : List ℕ) × (shm : List ℕ) × (Tsh ≡ pre ++ ch ++ shm)
+        × (m : ClientHello) × (parse_client_hello (drop 4 ch) ≡ Ok m)
+        × (sel : Selection) × (server_accept m name ≡ Ok sel)
+        × (ss : List ℕ) × (acc : Bool) × (ct : List ℕ) × (k : List ℕ) × (x : List ℕ)
+        × (respond_result (hy.server_respond acc ct k sel.1 x) ≡ Ok (ss, shared))
+        × (r : List ℕ) × (sid : List ℕ) × (body : List ℕ)
+        × (server_hello_out r sid ss ≡ Some body) × (handshake_message 2 body ≡ Some shm)
     ]

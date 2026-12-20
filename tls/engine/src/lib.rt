@@ -30,7 +30,11 @@
 //!   suite and group from the accepted ServerHello), (1)(b) `specs.ValOk`, (1)(c) `specs.CvOk`,
 //!   and in `Connected` (1)(c), (1)(d) and (2) `specs.DoneOk`; `complete_client`'s precondition
 //!   ties the emitted facts to them. `ServerState`'s invariant: the server mirror
-//!   (`specs.SignOk`, `specs.ClientFinOk`); `ServerConfig`'s: `specs.ConfigOk`.
+//!   (`specs.SignOk` with the CertificateVerify's scheme, `specs.ClientFinOk`), the facts'
+//!   negotiation read back from the ServerHello and EncryptedExtensions sent (`specs.SentSh`,
+//!   `specs.SentEe`, required by `complete_server`), and the handshake secrets' derivation from
+//!   this connection's hybrid exchange (`specs.ServerHsOk`; the client's `specs.ClientHsOk`);
+//!   `ServerConfig`'s: `specs.ConfigOk`.
 //! - `deliver` (the only `AppData` emitter) requires `Connected` and `HandshakeComplete`
 //!   emitted; `set_read` (the only read-key change) requires the end-of-record flag.
 //!
@@ -360,6 +364,7 @@ struct ClientState {
     app: Option<AppSecrets>,
     ghost ident: { log.id ≡ log_id },
     ghost fresh: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ (log_start ≡ 0) },
+    ghost derived: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ specs.ClientHsOk th private hs },
     ghost keys: {
         elim hs [
           None ↦ ⊤
@@ -407,6 +412,7 @@ struct ServerState {
     suite: u16,
     group: u16,
     cv_scheme: u16,
+    alpn: Vec<u8>,
     ghost ident: { log.id ≡ log_id },
     ghost fresh: { (phase ≡ acc.AwaitClientHello) ⊎ (phase ≡ acc.AwaitServerHello) ⊎ (log_start ≡ 0) },
     ghost keys: {
@@ -420,12 +426,19 @@ struct ServerState {
     },
     ghost signed: {
         phase ≡ acc.AwaitClientFinished
-        → specs.SignOk log th cfg.key cv_index × elim secrets [ None ↦ ⊥ | Some h ↦ ⊤ ]
+        → specs.SignOk log th cfg.key cv_index cv_scheme × elim secrets [ None ↦ ⊥ | Some h ↦ ⊤ ]
     },
     ghost done: {
         phase ≡ acc.Connected
-        → specs.SignOk log th cfg.key cv_index
+        → specs.SignOk log th cfg.key cv_index cv_scheme
           × elim secrets [ None ↦ ⊥ | Some h ↦ specs.ClientFinOk th h.client_finished ]
+    },
+    ghost derived: {
+        (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected) → specs.ServerHsOk th cfg.name secrets
+    },
+    ghost negotiated: {
+        (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected)
+        → specs.SentSh th version suite group × specs.SentEe th alpn
     },
     ghost application: {
         (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected)
@@ -604,7 +617,9 @@ impl Engine {
     }
 
     /// `NetInput(b)`: whole records, in order, until the bytes run out, the connection fails
-    /// or the read side closes (the rest is then ignored, and consumed).
+    /// or the read side closes; the result is the length of the records processed, and the
+    /// rest is not consumed (the driver discards it once it has seen `Fail`, `Close` or
+    /// `AppEof`).
     #[partial]
     fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize {
         // Consumption is whole records only: a record that the engine processed (the one that
@@ -785,7 +800,9 @@ fn sh_selection(sh: &tls_msg::ServerHello) -> Result<(u16, u16), u8>
 }
 
 /// The protocol that an accepted EncryptedExtensions selected (its one ALPN name).
-fn ee_alpn(ee: &[(u16, Vec<u8>)]) -> Result<Vec<u8>, u8> {
+fn ee_alpn(ee: &[(u16, Vec<u8>)]) -> Result<Vec<u8>, u8>
+    ensures { result ≡ specs.ee_alpn ee.now }
+{
     match tls_msg::find_extension(ee, 16) {
         None => Err(109),
         Some(b) => match tls_msg::alpn(b.as_slice()) {
@@ -855,7 +872,9 @@ fn cert_scheme_of(der: &[u8]) -> u16 {
 }
 
 /// (version, group, suite) of a ServerHello message that we serialized.
-fn sent_hello(msg: &[u8]) -> Option<(u16, u16, u16)> {
+fn sent_hello(msg: &[u8]) -> Option<(u16, u16, u16)>
+    ensures { result ≡ specs.sent_hello msg.now }
+{
     if msg.len() < 4 {
         return None;
     }
@@ -868,8 +887,26 @@ fn sent_hello(msg: &[u8]) -> Option<(u16, u16, u16)> {
     }
 }
 
+/// The ALPN protocol of an EncryptedExtensions message that we serialized.
+fn sent_alpn(msg: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.sent_alpn msg.now }
+{
+    if msg.len() < 4 {
+        return None;
+    }
+    match tls_msg::parse_encrypted_extensions(&msg[4..]) {
+        Err(_) => None,
+        Ok(exts) => match ee_alpn(exts.as_slice()) {
+            Err(_) => None,
+            Ok(n) => Some(n),
+        },
+    }
+}
+
 /// The scheme of a CertificateVerify message that we serialized.
-fn sent_cv_scheme(msg: &[u8]) -> Option<u16> {
+fn sent_cv_scheme(msg: &[u8]) -> Option<u16>
+    ensures { result ≡ specs.sent_cv_scheme msg.now }
+{
     if msg.len() < 4 {
         return None;
     }
@@ -934,8 +971,22 @@ fn complete_client(
 /// to the server's state, whose invariant in `Connected` (`specs.SignOk`, `specs.ClientFinOk`)
 /// is the server mirror of I3: the CertificateVerify sent is this connection's own `sign_tls_cv`
 /// entry, and the client Finished verified.
-fn complete_server(phase: Phase, cv_index: usize, f: HandshakeFacts, actions: &mut Vec<TlsAction>)
-    requires { (phase ≡ acc.Connected) × (f.cv_index ≡ cv_index) × (f.role ≡ sp.Server) }
+fn complete_server(
+    phase: Phase,
+    version: u16,
+    suite: u16,
+    group: u16,
+    cv_scheme: u16,
+    alpn: &[u8],
+    cv_index: usize,
+    f: HandshakeFacts,
+    actions: &mut Vec<TlsAction>,
+)
+    requires {
+        (phase ≡ acc.Connected) × (f.cv_index ≡ cv_index) × (f.role ≡ sp.Server)
+        × (f.version ≡ version) × (f.suite ≡ suite) × (f.group ≡ group) × (f.cv_scheme ≡ cv_scheme)
+        × (f.alpn ≡ alpn.now)
+    }
     ensures { actions.new ≡ actions.old ++ [ sp.HandshakeComplete f ] }
 {
     actions.push(TlsAction::HandshakeComplete(f));
@@ -1198,6 +1249,10 @@ fn server_message(
                 Some(v) => v,
                 None => return Handled::Fatal(80),
             };
+            let protocol = match sent_alpn(auth.encrypted_extensions.as_slice()) {
+                Some(p) => p,
+                None => return Handled::Fatal(80),
+            };
             let cv_scheme = match sent_cv_scheme(auth.certificate_verify.as_slice()) {
                 Some(v) => v,
                 None => return Handled::Fatal(80),
@@ -1232,6 +1287,7 @@ fn server_message(
             s.version = version;
             s.group = group;
             s.cv_scheme = cv_scheme;
+            s.alpn = protocol;
             s.phase = Phase::AwaitClientFinished;
             return Handled::Go;
         }
@@ -1265,12 +1321,12 @@ fn server_message(
                 group: s.group,
                 cv_scheme: s.cv_scheme,
                 cert_scheme: s.cfg.cert_scheme,
-                alpn: copy(&tls_accept::HTTP11),
+                alpn: copy(s.alpn.as_slice()),
                 sni: copy(s.sni.as_slice()),
                 peer: None,
                 cv_index: s.cv_index,
             };
-            complete_server(s.phase, s.cv_index, facts, actions);
+            complete_server(s.phase, s.version, s.suite, s.group, s.cv_scheme, s.alpn.as_slice(), s.cv_index, facts, actions);
             return Handled::Go;
         }
         _ => return Handled::Fatal(10),
@@ -1397,6 +1453,7 @@ impl Server {
                     suite: 0,
                     group: 0,
                     cv_scheme: 0,
+                    alpn: Vec::new(),
                 }),
             },
         }

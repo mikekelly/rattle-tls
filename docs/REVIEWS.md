@@ -274,3 +274,15 @@ independently.
 | 9 | The uncovered-case list overstated KATs: no D2 KAT at one or two seals left or on receive exhaustion; the closure KATs have no phase or reassembler; protected CCS is exercised by D1's `records.py` | should-fix | **Fixed** in the README list; the two engine boundary KATs recorded as **open** |
 | 10 | `check_history` let a no-alert failure `Close` in a later step | should-fix | **Fixed**: with no alert, `Close` must follow in the failing step; a ninth synthetic invalid history added |
 | 11 | KeyUpdate-from-server row did not reject data; "tickets discarded" was printed, not asserted; rattle-pki moved to ef67e27 | should-fix | **Fixed**: the row rejects data; the `s_server` pairing asserts at least four protected records after completion with only the echo delivered; README and SOURCES record ef67e27 (its change is in `pki/`, which D2 does not use) |
+
+## 14. After the confirmation review (20 December 2026)
+
+Beyond the review's scope, merged after 7a488f0: the server's facts provenance proved
+(`negotiated`, `SignOk`'s scheme, `complete_server`'s precondition; the ALPN fact read back from
+the EncryptedExtensions sent — §12's finding 8), the handshake secrets' derivation from this
+connection's exchange proved for both roles (part of §11's finding 2), the stale consumption
+comment fixed, the seal-budget boundary KATs (§13's finding 9), and the literal §8.3 plants (another
+operation's log: refused; a pre-existing entry, in the closest form the log's API allows:
+refused). `HandshakeFacts.group` is now refused for the server (facts and state) and stays
+*neither* for the client. A race in `handshakes.py` (closing `s_server`'s stdin before it reported
+the received alert) was fixed by a bounded wait for the report.
