@@ -26,8 +26,15 @@ before it, nothing after Close, no transport-contract anomaly).
   after its ClientHello is unexpected_message in the server's protected epoch, no alert since
   the flight is outstanding) and after the ServerHello (the server abandons in order); the
   server's AppClose before the ClientHello (both Close, no completion, no failure);
+- a queued close_notify before completion survives a transport EOF and drains, then Close;
 - truncation: transport EOF in the middle of the server flight fails the client with no alert
-  and no completion; later input is not consumed and produces nothing.
+  and no completion; later input is not consumed and produces nothing;
+- failure with pending output also resumes the stalled transport afterwards: nothing generated
+  before the failure is written and no later event produces an action;
+- check_history itself rejects 8 invalid histories (completion and failure in one step, AppData
+  before completion, two completions, an action after Close, AppData after Fail, Close before
+  the alert is written, two writes after Fail, two AppEof) and accepts valid ones.
+Both sessions' histories are checked wherever both took part.
 """
 
 import itertools
@@ -125,9 +132,52 @@ def same_as(base, got):
     return p
 
 
+def synthetic(steps):
+    """A session with a given history, for testing check_history itself."""
+    s = peers.Session(None, -1, "synthetic")
+    s.steps = steps
+    for _, _, acts in steps:
+        for k, v in acts:
+            if k == "complete":
+                s.completes.append(v)
+            elif k == "fail":
+                s.fails.append(v)
+            elif k == "close":
+                s.closed = True
+    return s
+
+
+def checker_self_test():
+    """check_history must reject each of these histories and accept the valid one."""
+    W, C, F, X, D, E, N = ("write", 7), ("complete", ()), ("fail", 10), ("close", None), ("data", 5), ("eof", True), ("need", None)
+    bad = {
+        "completion and failure in one step": ([("net-input", 9, [C, F, W]), ("write-completed", 0, [X])], dict(completes=True, fail=10)),
+        "AppData before completion": ([("net-input", 9, [D, C])], dict(completes=True)),
+        "two completions": ([("net-input", 9, [C]), ("net-input", 9, [C])], dict(completes=True)),
+        "an action after Close": ([("net-input", 9, [C]), ("app-close", 0, [W]), ("write-completed", 0, [X]), ("net-input", 9, [D])], dict(completes=True)),
+        "AppData after Fail": ([("net-input", 9, [F, W]), ("net-input", 9, [D])], dict(completes=False, fail=10)),
+        "Close before the alert is written": ([("net-input", 9, [F, W, X])], dict(completes=False, fail=10)),
+        "two writes after Fail": ([("net-input", 9, [F, W]), ("write-completed", 0, [W, X])], dict(completes=False, fail=10)),
+        "two AppEof": ([("net-input", 9, [C]), ("net-input", 9, [E]), ("net-eof", 0, [E])], dict(completes=True)),
+    }
+    problems = []
+    for name, (steps, kw) in bad.items():
+        if not synthetic(steps).check_history(**kw):
+            problems.append(f"accepted: {name}")
+    good = [("net-input", 0, [N, W]), ("write-completed", 0, []), ("net-input", 9, [C]), ("net-input", 9, [D]),
+            ("net-input", 9, [E]), ("app-close", 0, [W]), ("write-completed", 0, [X])]
+    if synthetic(good).check_history(True, closed=True):
+        problems.append("rejected a valid history")
+    good_fail = [("net-input", 0, [N, W]), ("write-completed", 0, []), ("net-input", 9, [F, W]), ("write-completed", 0, [X])]
+    if synthetic(good_fail).check_history(False, fail=10, alert_sent=True, closed=True):
+        problems.append("rejected a valid failure history")
+    record("check_history rejects 8 invalid histories and accepts 2 valid ones", problems)
+
+
 def main():
     binary = sys.argv[1]
     seeds = int(sys.argv[2]) if len(sys.argv) > 2 else 8
+    checker_self_test()
     base = scenario(binary)
     bp = list(base["problems"])
     if base["data"] != (RESP, REQ) or base["eof"] != (True, True) or not all(base["facts"]):
@@ -173,16 +223,18 @@ def main():
     srv.feed(cl.take_out())
     cl.feed(bytes.fromhex("140303000102") + srv.take_out())
     d.close()
-    record("CCS of value 02 refused", cl.check_history(False, fail=10, alert_sent=True, closed=True), f"Fail({cl.fail})")
+    record("CCS of value 02 refused", cl.check_history(False, fail=10, alert_sent=True, closed=True)
+           + ["server: " + x for x in srv.check_history(False)], f"Fail({cl.fail})")
 
     for side in ("client", "server"):
         d, cl, srv = pair(binary)
         peers.relay_pair(cl, srv)
-        target = cl if side == "client" else srv
+        target, other = (cl, srv) if side == "client" else (srv, cl)
         target.feed(CCS)
         d.close()
         record(f"CCS after the peer's Finished refused ({side})",
-               target.check_history(True, fail=10, alert_sent=True, closed=True), f"Fail({target.fail})")
+               target.check_history(True, fail=10, alert_sent=True, closed=True) + other.check_history(True),
+               f"Fail({target.fail})")
 
     # Backpressure at the queue limit, with the transport stalled.
     d, cl, srv = pair(binary)
@@ -199,7 +251,7 @@ def main():
     cl.ack = None
     peers.relay_pair(cl, srv)
     d.close()
-    p = cl.check_history(True)
+    p = cl.check_history(True) + srv.check_history(True)
     if (c1, c2, c3, c4) != (0, 49808, 0, 1) or acts1 or srv.data != b"z" * 49808 + b"!":
         p.append(f"consumed {c1}, {c2}, {c3}, {c4}; first refusal's actions {acts1}; server got {len(srv.data)} bytes")
     record("queue limit 49,920: 49,809 refused whole, 49,808 accepted, full queue refuses 1 byte until written", p,
@@ -214,8 +266,16 @@ def main():
             cl.ack = lambda n: 0
             cl.send(b"pending")
         cl.feed(plain)
+        # Let the transport resume: nothing generated before the failure may be written now,
+        # and no further event may produce an action.
+        cl.ack = None
+        written, steps = len(cl.wire_out), len(cl.steps)
+        cl.pump()
+        cl.net_eof()
         d.close()
-        p = cl.check_history(True, fail=10, alert_sent=not pending)
+        p = cl.check_history(True, fail=10, alert_sent=not pending, closed=True) + srv.check_history(True)
+        if pending and (len(cl.wire_out) != written or any(a for _, _, a in cl.steps[steps:])):
+            p.append(f"after the failure: {len(cl.wire_out) - written} more bytes written, steps {cl.steps[steps:]}")
         if not pending and not (cl.last_record_out()[0] == 23 and len(cl.last_record_out()[2]) == 19):
             p.append("the alert written is not a protected alert record")
         record(f"failure {'with' if pending else 'without'} pending output: alert {'withheld' if pending else 'written'}",
@@ -267,6 +327,25 @@ def main():
     record("server AppClose before the ClientHello: both abandon in order and Close", p,
            f"client closed {cl.closed}, server closed {srv.closed}")
 
+    # A queued close_notify survives transport EOF before completion and drains (PLAN-D2 §4.8,
+    # as amended): the client's ClientHello and close_notify stay unwritten, EOF arrives, then
+    # the transport resumes.
+    d = peers.Driver(binary)
+    c = peers.chain()
+    cl = d.client(c["root"], deterministic=b"events", ack=lambda n: 0)
+    cl.start()
+    cl.close_app()
+    cl.net_eof()
+    pending = len(cl.exposed)
+    cl.ack = None
+    cl.pump()
+    d.close()
+    p = cl.check_history(False, closed=True)
+    if not cl.wire_out.endswith(bytes.fromhex("15030300020100")) or pending != len(cl.wire_out):
+        p.append(f"wrote {len(cl.wire_out)} of {pending} exposed; tail {cl.wire_out[-7:].hex()}")
+    record("queued close_notify before completion survives transport EOF and drains, then Close", p,
+           f"{pending} bytes drained (ClientHello and plaintext close_notify), closed {cl.closed}")
+
     # Truncation.
     d, cl, srv = pair(binary)
     srv.feed(cl.take_out())
@@ -277,7 +356,7 @@ def main():
     rest = cl.feed(flight[len(flight) // 2:])
     later = cl.steps[n:]
     d.close()
-    p = cl.check_history(False, fail=0, alert_sent=False, closed=True)
+    p = cl.check_history(False, fail=0, alert_sent=False, closed=True) + srv.check_history(False)
     if any(c != 0 or acts for _, c, acts in later):
         p.append(f"later input: {later}")
     record("EOF mid-flight: client fails, no alert, no completion; later input not consumed", p,

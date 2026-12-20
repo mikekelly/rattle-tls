@@ -45,6 +45,7 @@ MALFORMED = [
     "server-new 00 00 00 00", "log-len 0", "log-len x",
     "hs-header", "hs-header 0 1", "parse-extensions", "parse-finished zz", "hybrid-alert 4", "hybrid-alert x",
     "reassemble 0b", "reassemble 0b 0b000001aa,", "reassemble 0b 0b0,00",
+    f"msg-finished {'00' * 47}", "msg-finished -", "msg-alert 2", "msg-alert 256 0", "msg-alert 2 x",
 ]
 ACCEPTED = [
     (f"aes {K32.upper()} {'00' * 16}", GOOD_ANSWER),
@@ -70,6 +71,8 @@ ACCEPTED = [
     ("reassemble 0b 0b008005", "alert:50 held:0"), ("reassemble 0b 0b008004", "0 held:1"),
     ("reassemble 0b 0b000001aa08000000", "alert:10 held:0"), ("reassemble 0b -", "0 held:0"),
     ("reassemble 0b14 0b000001aa14000001bb", "2:0b000001aa:14000001bb held:0"),
+    (f"msg-finished {'5a' * 48}", "5a" * 48), ("msg-alert 2 40", "0228"), ("msg-alert 1 0", "0100"),
+    ("msg-alert 255 255", "ffff"),
 ]
 
 

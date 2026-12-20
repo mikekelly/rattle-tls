@@ -272,7 +272,7 @@ table overclaimed; the rows below follow its dispositions.
 | The handshake-message parsers and extension decoders compute the RFC 9846 §4 twin exactly (total; `decode_error` for malformed input), and so does the extension classifier (PLAN-D2 §4.1: duplicates and misplaced types 47, unsolicited 110) | **Proved** | `tls/msg/src/lib.rt`; twin `tls/msg/spec/specs/Msg.antt` |
 | Parses consume exactly and keep the received bytes; our serializers' output parses back to the message meant, for the covered structures at the profile's lengths (a discarded ticket's parser returns unit) | **Proved** on the twin | `tls/msg/spec/lemmas/{Inverse,RoundTrip,Fuel}.antt` |
 | The message twin agrees with The Illustrated TLS 1.3 Connection and a pinned live OpenSSL 3.5.5 X25519MLKEM768/ML-DSA session, message by message (88 checks, synthetic and negative cases included) | **Proved**, by `refl` | `tls/msg/spec/lemmas/Kats.antt` |
-| Record dispatch (plaintext records; the dummy CCS dropped only inside its window and before any deprotection; outer and inner types; application data only when connected and no handshake message is partial) computes the twin of RFC 9846 §5–§5.1, §6 and PLAN-D2 §4.8; and the engine's record input (stage 1) equals the twin `open_record` built from those classifiers and D1's `open`, so a dropped CCS leaves the read state, sequence number included, unchanged | **Proved**; 30 record checks by `refl` | `tls/rec/src/lib.rt`, twin `tls/rec/spec/specs/Records.antt`; `open_record` in `tls/engine/src/lib.rt` |
+| Record dispatch (plaintext records; the dummy CCS dropped only inside its window and before any deprotection; outer and inner types; application data only when connected and no handshake message is partial) computes the twin of RFC 9846 §5–§5.1, §6 and PLAN-D2 §4.8; and the engine's record input (`open_record`) equals the twin `open_record` built from those classifiers and D1's `open`, so a dropped CCS leaves the supplied read state, sequence number included, unchanged. The window, connected and partial flags and the record framing passed to it are computed outside that equality | **Proved** (component functions; the engine's computation of their inputs is not); 30 record checks by `refl` | `tls/rec/src/lib.rt`, twin `tls/rec/spec/specs/Records.antt`; `open_record` in `tls/engine/src/lib.rt` |
 | Reassembly checks the permitted type and the 32,772-byte body limit when a header completes, before buffering; refusals change nothing; at most 32,775 bytes are held (a type invariant); emitted messages followed by the held bytes are the pushed fragments (for one permitted set) | **Proved** (the last on the twin); 31 checks by `refl` | `tls/rec/src/lib.rt` (`Reassembler`), `tls/rec/spec/lemmas/Stream.antt` |
 | The acceptance matrix — PLAN-D2 §4.2 rows 1–20 (stage-6 order 5, 6, 7, 9, 8, 10, …, as PROFILE.md and RFC 9846 §9.2 require), §4.3 rows 1–9, §4.4, §4.5's Certificate and CertificateVerify rows, `ValidationError` and hybrid outcomes to alerts, §4.6's permitted types — is computed exactly, rows in §4.0's stage order; the server's accepted name is the canonical `dns_name_from_wire` result | **Proved** against the acceptance twin; 125 hand-written checks by `refl`, one or more per row with the precedence cases | `tls/accept/src/lib.rt`; twin `tls/accept/spec/specs/Accept.antt` |
 | The matrix twin says what PLAN-D2 §4 says (six plan reviews before it was frozen; row 8's place corrected after the D2 review) | **Reviewed** | `docs/PLAN-D2.md` §4, `docs/REVIEWS.md` §4–§11 |
@@ -280,37 +280,46 @@ table overclaimed; the rows below follow its dispositions.
 | CertificateVerify checking carries I1's exact log equations with the given `CryptoLog`: an `ok` entry at the returned index over `tls_cv` of the transcript through Certificate under the validated leaf's key; `decrypt_error` with an `ok = false` entry; `internal_error` with the log unchanged. Signing (`server_auth`): success is one `ok` entry at `cv_index` under the configured key, signed before anything is returned; every failure is `internal_error` (80), with the log unchanged if a serializer refused or the log was full, and with exactly one new `ok = false` entry for any other signing error. That the primitive is ML-DSA is rattle-mldsa's (H-MLDSA-*), behind the shared crate's reviewed bridges (H-WRAP-*) | **Proved** (O1, O2 above the wrapper) | `tls/hscrypto/src/lib.rt` (`verify_server_cv`, `server_auth`) |
 | Finished: accepted exactly when the body is verify_data over the transcript before it (50 for a length other than 48, 51 otherwise); ours is under our finished key | **Proved** for supplied keys, messages and transcripts | `verify_finished_message`, `finished_message`, `server_auth` |
 | The engine's output queue (49,920 bytes, PROFILE.md), closure states, failure rule (an alert only when nothing generated is outstanding, the write side is open and two seals are left; otherwise none) and all-or-nothing `AppSend` (the last seal and a 24-byte closure record reserved: on an empty queue 49,808 bytes are accepted, 49,809 refused) equal the PLAN-D2 §5.5 component twin, new state and actions | **Proved**; 27 checks by `refl`, the boundaries among them | `tls/engine/src/conn.rt`; twin `tls/engine/spec/specs/Conn.antt` |
-| The connection's log: each role state records the log's id and its length at construction (`log_id`, `log_start`); the log keeps that id through every provider call (`ident`), and a role past its first phase started from an empty log (`fresh`; a non-empty log fails at the first step with 80), so every entry, `cv_index` and B's two among them, was appended during this connection. That only this connection's calls append rests on the log being owned by move and the providers' append-only contracts | **Proved** as state invariants (not a history theorem) | `ClientState`, `ServerState` in `tls/engine/src/lib.rt` |
-| Client state invariants: ServerHello and EncryptedExtensions bodies in the held transcript passed §4.3–§4.4 (`ShOk`, `EeOk`); the peer is the `Ok` of `validate_server` on a Certificate-shaped part of it with the configured anchor and name, its two entries in the log (`ValOk`); the transcript through Certificate ends with an accepted Certificate (`CertEnd`); the entry at `cv_index` is an `ok` `Verify, TlsServerCv` under the peer's key over `tls_cv` of that prefix, and the CertificateVerify held parses with scheme 0x0905 to exactly the logged signature (`CvOk`, `CvEncodes`); in `Connected` the server Finished verified and our Finished is ours (`DoneOk`). `complete_client` requires them | **Proved** as state invariants and the emitter's precondition. Each states its own decomposition of the transcript; one ordered decomposition (CH ‖ SH ‖ EE ‖ Cert ‖ CV ‖ sFin ‖ cFin) tied to the received messages, the secrets' derivation from this connection's exchange and the outbound queue's correspondence are not proved | `tls/engine/src/lib.rt` (`ClientState`, `complete_client`), `tls/engine/specs/Lib.antt` |
-| Server state invariants: the CertificateVerify sent is this connection's `sign_tls_cv` entry over `TH_cert` with the configured key, whose public key is the leaf's (`SignOk`, a `ServerConfig` invariant); the ClientHello was accepted by §4.2; the client Finished verified before `Connected` (`ClientFinOk`) | **Proved** as state invariants; that the decomposition is the flight actually queued is not | `ServerState`, `ServerConfig`, `complete_server` |
+| The connection's log: each role state records the log's id and its length at construction (`log_id`, `log_start`, from `log.id()` and `log.len()`); the log keeps that id through every provider call (`ident`, from the providers' `id` ensures), and a role past its first phase has `log_start ≡ 0` (`fresh`; a non-empty log fails at the first step with 80). That every entry, `cv_index` and B's two among them, was appended during this connection further relies on that initialization, the recorded values never changing, the log being owned by move and the providers' append-only contracts; the state predicates do not quantify over an initial state | **Proved** as state invariants (not a history theorem) | `ClientState`, `ServerState` in `tls/engine/src/lib.rt` |
+| Client state invariants, each over its own decomposition of the held transcript: ServerHello and EncryptedExtensions bodies (after their 4 header bytes) in it passed §4.3–§4.4 (`ShOk`, `EeOk`); the peer is the `Ok` of `validate_server` on a Certificate-shaped part of it with the configured anchor and name, its two entries in the log (`ValOk`); the prefix through Certificate ends with a part whose body parses and passes certificate acceptance (`CertEnd`; not shown to be `ValOk`'s chain); the entry at `cv_index` is an `ok` `Verify, TlsServerCv` under the peer's key over `tls_cv` of that prefix, and the CertificateVerify-shaped part that follows parses, with scheme 0x0905, to exactly the logged signature (`CvOk`, `CvEncodes`); in `Connected` the server Finished verified and our Finished is ours (`DoneOk`). `complete_client` directly requires the phase, the facts' equalities with the state, the peer-key relation and `ValOk`; the others hold as the state's invariants there | **Proved** as state invariants and that precondition. One ordered decomposition (CH ‖ SH ‖ EE ‖ Cert ‖ CV ‖ sFin ‖ cFin) with headers tied to the received messages, the secrets' derivation from this connection's exchange and the outbound queue's correspondence are not proved | `tls/engine/src/lib.rt` (`ClientState`, `complete_client`), `tls/engine/specs/Lib.antt` |
+| Server state invariants: the log's entry at `cv_index` is an `ok` `sign_tls_cv` entry with the configured key (whose public key is the leaf's: `ConfigOk`, a `ServerConfig` invariant) over `tls_cv` of a prefix of the held transcript, followed in it by the CertificateVerify message, header included, carrying that signature (`SignOk`; the prefix is not shown to end with the Certificate); the ClientHello was accepted by §4.2; in `Connected` the held transcript ends with a message whose body (after 4 header bytes) is verify_data under the client finished key over the hash of everything before it (`ClientFinOk`) | **Proved** as state invariants; that the prefix is `TH_cert` and that the held messages are the flight actually queued and sent are not | `ServerState`, `ServerConfig`, `complete_server` |
 | I3 client (1)(a)–(d) and (2), and the server mirror, as stated in INTERFACES.md (over the actual messages and the provider calls of this connection) | **Open** (the rows above are the proved parts) | — |
 | I3 (4): in `Connected` a running client writes under the client application key and IV of its `AppSecrets`, and the server under its server application key from its flight on (`EngOk`); those secrets are H5's `ApSecrets` of the handshake secret over a prefix of the held transcript (`AppOk`); sealing advances only the sequence number | **Proved** as an engine invariant; which prefix (through the server Finished) and the handshake secret's derivation from the exchange are not stated, so full I3 (4) is **open** | `Engine`'s `epochs` invariant, `tls/engine/spec/lemmas/Keys.antt` |
 | No `AppData` before `HandshakeComplete`: the only emitter requires `Connected` and the completion flag | **Proved** for `deliver`; that completion was emitted earlier in the observable history has no history theorem (**open**) | `deliver` |
-| A failed or closed connection keeps no secrets: when a step leaves the connection not running, the role state holds no hybrid private state (zeroed), handshake or application secrets, peer or unused entropy, (RFC 9846 §6; the §5.5 twin's failure transition also drops both record epochs); the log, transcript and configuration stay as evidence. This is unreachability, not wiping | **Proved** (`ensures retired` on both `step`s) | `Client::step`, `Server::step`, `Engine::retire` |
-| Every read-key change requires the end-of-record flag, and a message handled with the flag set leaves no byte of its record after it and an empty reassembler | **Proved** as `set_read`'s and `message`'s preconditions; that the flag's `end` is exactly the message's end comes from the loop's arithmetic over `push_one`'s count, without a loop invariant | `set_read`, `message` |
+| After a step that leaves the connection not running, no established connection secrets remain in the role state: no hybrid private state (zeroed), handshake or application secrets, peer or unused entropy (RFC 9846 §6; the §5.5 twin's failure transition also drops both record epochs); the log, transcript and configuration stay as evidence — the configuration keeps the server's long-term `TlsLeafKey`, and an engine built with a non-empty log holds its private state or entropy until its first step. This is unreachability, not wiping | **Proved** (`ensures retired` on both `step`s) | `Client::step`, `Server::step`, `Engine::retire` |
+| Every read-key change requires the end-of-record flag (`set_read`), and `message` requires `at_end ≡ true → (length f ≤ end) × (the reassembler is empty)`: with the flag set, no byte of the record lies beyond `end` | **Proved** as preconditions; that `end` is the handled message's actual end comes from the loop's arithmetic over `push_one`'s count, with no loop invariant tying them | `set_read`, `message` |
 | I3 (3): the delivered application stream is the admitted plaintexts, in order | **Tested only** | `tests/handshakes.py`, `tests/engine_events.py` |
-| No duplicate completion; no completion in a step that fails | **Tested only** (every test checks each session's ordered actions) | the same |
-| The I3 theorems as induction over event histories against a twin of `step` (PLAN-D2 §5.1, §5.6) | **Open** | — |
-| The driver, linked with every D1 and D2 crate, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR; it reaches every public D2 parser (`hs-header`, `parse-extensions`, `parse-finished`, `hybrid-alert`, `reassemble`) | **Proved**: the driver's verdict | `cli/` |
+| No duplicate completion; no completion in a step that fails; nothing after `Close` | **Tested only**: every scenario checks each participating session's ordered steps with `check_history`, which is itself tested on 8 invalid and 2 valid histories | `tests/peers.py`, the suites |
+| The I3 theorems as induction over event histories against a twin of `step` (PLAN-D2 §5.1, §5.6) | **Open**: there is no twin of the role machines' `step`; the first missing goal is a functional postcondition `result ≡ twin.step …` on `Client::step` (`tls/engine/src/lib.rt`), which has only `ensures retired` | — |
+| The driver, linked with every D1 and D2 crate, is a whole program whose MIR has no undefined behavior for any input, and whose executable refines that MIR | **Proved**: the driver's verdict | `cli/` |
 | The handshakes, refusals and event sequences of `tests/handshakes.py`, `tests/matrix.py` and `tests/engine_events.py` | **Tested only** | below |
 
 The tests (each `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; `tests/requirements.txt` pins
 `cryptography`; the OpenSSL peers are OpenSSL 3.5.5 on 127.0.0.1 with ephemeral ports). The
 helper `tests/peers.py` is transport only: it writes only what the transport takes of each
-exposure and reports exactly that with `write-completed`, keeps unconsumed input across calls,
-and keeps every step's actions in order; `check_history` rejects a second completion, `AppData`
-before completion, anything after `Fail` but its alert's write and `Close`, anything after
-`Close`, and an exposure that drops outstanding bytes.
+exposure and reports exactly that with `write-completed`; it revokes the exposure at `Fail` (the
+engine discards its queue; a `NetWrite` after `Fail` in that step exposes the alert alone) and
+writes nothing after `Close`; it keeps unconsumed input across calls and every step's actions in
+order. `check_history` works on the ordered steps: it rejects a completion count other than the
+expected one, `AppData` before completion, completion and `Fail` in one step, anything after
+`Fail` in its step but the alert's write (or `Close` when no alert is written), anything in
+later steps but that one `Close`, more than one `AppEof` or `Close`, anything after `Close`, and
+an exposure that drops outstanding bytes; `engine_events.py` tests it on 8 invalid and 2 valid
+histories, and a copy of the helper without the revocation fails the pending-output case.
+Every scenario checks the history of each session that took part.
 
 - `tests/handshakes.py`: the three positive pairings — Rattle client ↔ Rattle server over
   loopback TCP, Rattle client → `openssl s_server`, `openssl s_client` → Rattle server — with
   rattle-pki's chain (ML-DSA-87 root and intermediate, ML-DSA-65 leaf for `example.test`, made
   through I1), application bytes both ways and `close_notify` both ways. Each checks the
-  negotiated facts (0x0304, 0x1302, 0x11EC, 0x0905, 0x0906, `http/1.1`, `example.test`), and from
+  negotiated facts (0x0304, 0x1302, 0x11EC, 0x0905, 0x0906, `http/1.1`, `example.test`, and the
+  client's validated peer leaf is the fixture's), and from
   the wire: the ClientHello's record version 0x0301 and session id, the ServerHello's echo, the
-  server's dummy CCS (none for our empty session id; exactly one, right after the ServerHello,
-  for `s_client`'s), and the protected flight's records (more than 2^14 bytes over several
-  records, each ≤ 2^14 + 17). From OpenSSL: `Verification: OK`, the group, the suite, `Peer
+  server's dummy CCS records (each exactly `14 03 03 00 01 01`; from our server none for our
+  empty session id and exactly one, right after the ServerHello, for `s_client`'s; `s_server`
+  sends one regardless, which the RFC permits), and the server's flight measured up to the
+  record that completed the handshake (several protected records, more than 2^14 bytes in all,
+  each ≤ 2^14 + 17 from our server and ≤ 2^14 + 256 from OpenSSL). From OpenSSL: `Verification: OK`, the group, the suite, `Peer
   signature type: mldsa65`, ALPN, and two certificates (`-showcerts`). The must-fail rows each
   check the deciding endpoint's ordered actions (`Fail(a)`, the alert written, `Close`, no
   completion unless the row needs one first, no data) and the alert record on the wire
@@ -338,15 +347,33 @@ before completion, anything after `Fail` but its alert's write and `Close`, anyt
   (the protected alert); closure before completion (the client before any key, whose plaintext
   `close_notify` the server refuses (10) with no alert while its flight is outstanding; the
   client after the ServerHello, which the server abandons in order; the server before the
-  ClientHello); EOF mid-flight (no alert, no completion, later input not consumed). 30 of 30.
-- `tests/protocol.py` drives the new parser commands with answers written by hand.
+  ClientHello); a queued `close_notify` before completion that survives a transport EOF and
+  drains; EOF mid-flight (no alert, no completion, later input not consumed); after a failure
+  with pending output, a resumed transport writes nothing more. 32 of 32.
+- `tests/protocol.py` drives the D2 commands `hs-header`, `parse-extensions`, `parse-finished`,
+  `hybrid-alert`, `reassemble`, `msg-finished` and `msg-alert` with answers written by hand from
+  the functions' documented contracts (134 of 134 cases with D1's). The driver reaches those
+  public functions directly, and the engines' public API and every public function the engines
+  call through its engine sessions; the facts' `peer` is printed (the validated leaf), and
+  `handshakes.py` checks it is the fixture leaf. Public functions of the D2 crates that neither
+  the engines nor a driver command call are not driven; no list of them has been audited.
 
-Not covered by tests (twin-level KATs and proofs only, or open): extra bytes after the server
-Finished or the client Finished (protected records the scripts cannot make), a full
-`CryptoLog`, provider failures, receive exhaustion and the last-seal reservation in a live run.
+Not exercised by any executable test, with what covers them instead:
+- extra bytes after the server or the client Finished in a protected record: `message`'s and
+  `set_read`'s proved preconditions (with the qualification above); no KAT;
+- a protected record of inner type 20 (a protected CCS): `tls_rec`'s proved dispatch and its
+  KATs, and `open_record`'s equality; no live run;
+- closure while a handshake message is partly reassembled, and in the client's protected
+  handshake phases: the §5.5 twin's proved closure transitions and their KATs;
+- receive exhaustion and the last-seal reservation: D1's proved `Protection` transitions and
+  the §5.5 twin's KATs at boundary states;
+- a full `CryptoLog` and provider failures in the engine: `tls_hscrypto`'s exact log contracts
+  (proved); the engines' handling is covered only by their invariants. The non-empty-log rule
+  is enforced in code but not exercised (the driver always passes fresh logs).
 
 Planted bugs in D2, each alone in a disposable copy and then reverted; "proofs" means the
-crate's build refused it (the goal is in the workers' reports and `rattle/logs/tls-d2/`),
+crate's build refused it (the goals and diffs are in the workers' reports, collected in
+`rattle/logs/tls-d2/plants-after-review.md` for the plants made after the review),
 "tests" means a D2 suite failing on a build of the planted driver, and *neither* means
 neither refused it:
 
@@ -364,10 +391,11 @@ neither refused it:
 | CertificateVerify verified over the transcript through CertificateVerify instead of Certificate | refused (`verify_server_cv`) | — |
 | CertificateVerify verdict replaced by `true` | refused | none (no available peer signs wrongly) |
 | CertificateVerify verified under another key (a fixed fixture key instead of the validated leaf's) | refused (`verify_server_cv`: the appended entry must be under the peer's key) | — |
-| The CertificateVerify decision taken from another operation's log entry (`cv_index − 1`, B's validation entry) | refused (`client_message`: `CvOk`'s entry at `cv_index`) | — |
-| A pre-existing log entry used: the `log_start` guard bypassed in `new` and at the first message | refused (the `fresh` invariant has nothing to establish `log_start ≡ 0`) | — |
+| The CertificateVerify decision taken from another entry of the same log (`cv_index − 1`: B's validation entry, a wrong-purpose entry) | refused (`client_message`: `CvOk`'s entry at `cv_index`) | — |
+| The freshness guards removed (in `new` and at the first message), so a role may start from a non-empty log | refused (the `fresh` invariant has nothing to establish `log_start ≡ 0`) | — |
+| The literal plants of PLAN-D2 §8.3 — a decision read from **another operation's log**, and acceptance of a **matching pre-existing successful CV entry** | not run: the two rows above and the replacement row below are the nearest mutations; recorded as **open** | — |
 | The log replaced by a fresh `CryptoLog` after validation, before the CertificateVerify | refused (`ident: log.id ≡ log_id`, and `ValOk`'s log prefix) | — |
-| A dropped dummy CCS changing the read state: in the code (the read `Protection` closed; D1 has no call that only advances the sequence number); in the twin (the sequence number advanced) | refused (`open_record` equals its twin) | `engine_events.py`'s CCS placements would fail if a later record did not open |
+| A dropped dummy CCS changing the read state: in the code (the read `Protection` closed; D1 has no call that only advances the sequence number); in the twin (the sequence number advanced) | refused (`open_record` equals its twin) | not run on a planted driver (a closed or advanced read state would fail the later records of `engine_events.py`'s CCS placements; that is a prediction) |
 | `HandshakeFacts.group` from a constant (0x11EC) instead of the ServerHello: in the server; in the client | ***neither***: the server's facts group has no invariant, and the client's is provably the received group's under the singleton profile (row 8 accepts only 0x11EC); a control plant with 0x001D was refused | ***neither*** (`handshakes.py` 12/12, `matrix.py` 35/35 on both planted drivers) |
 | Finished verification skipped; Finished compared over 47 bytes | refused (`verify_finished_message`) | the skip: none against honest peers; with a fixture server whose Finished uses the client's key, the intact client refuses it (51) and the planted client accepts it |
 | The server signing over the transcript through EncryptedExtensions only; its Finished under the client's key (tls_hscrypto); and one in its twin | refused | the second: `handshakes.py` (both Rattle↔Rattle and `s_client` refuse) |
@@ -426,7 +454,7 @@ From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a sh
 (under `nice`) at D1, most of it checking Rattle's standard library. D1's verdict driver had
 SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1`; the D2 driver,
 which links every D1 and D2 crate, has SHA-256
-`e7956b0597d195a909a0350a91e072ab11e40ddb41fc2a23bf3067ec3a185182`, built against rattle-http's shared crate
+`a30b2bc7a0a42abbe83aebcda8cb7a0e7468bfba38f9cc09099104b74717df06`, built against rattle-http's shared crate
 at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`). The tests
 need Python 3 with `cryptography` (46.0.5 here, over OpenSSL 3.5.5). Settings for one machine, such
 as `--jobs`, go in an untracked `user.bazelrc`.

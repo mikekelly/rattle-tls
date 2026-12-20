@@ -91,12 +91,12 @@ def run_row(binary, name, edit, alert, with_ext_block=True, prefix=b"", suffix=b
     out = srv.take_out()
     d.close()
     if alert:
-        problems = srv.check_history(False, fail=alert, alert_sent=True, closed=True)
+        problems = srv.check_history(False, fail=alert, alert_sent=True, closed=True) + cl.check_history(False)
         if out != bytes.fromhex("1503030002") + bytes([2, alert]):
             problems.append(f"wrote {out[:12].hex()}")
         what = f"Fail({srv.fail}), wrote {out[:7].hex()}, closed {srv.closed}"
     else:
-        problems = srv.check_history(False)
+        problems = srv.check_history(False) + cl.check_history(False)
         if out[:1] != b"\x16" or not srv.steps or any(k == "fail" for _, k, _ in srv.actions()):
             problems.append("no ServerHello")
         what = f"accepted, ServerHello record {out[:5].hex()}"
@@ -120,7 +120,7 @@ def client_row(binary, name, suffix, alert):
     sh = rs[0][2] + suffix
     cl.feed(bytes([22, 3, 3]) + struct.pack(">H", len(sh)) + sh + flight[5 + len(rs[0][2]):])
     d.close()
-    problems = cl.check_history(False, fail=alert, alert_sent=True, closed=True)
+    problems = cl.check_history(False, fail=alert, alert_sent=True, closed=True) + srv.check_history(False)
     RESULTS.append((name, not problems))
     print(f"{'PASS' if not problems else 'FAIL'} {name}: expected {alert}; Fail({cl.fail}), alert written "
           f"{cl.alert_sent()}, last record type {cl.last_record_out()[0] if cl.last_record_out() else None}"

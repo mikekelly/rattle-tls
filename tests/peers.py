@@ -14,9 +14,11 @@ The transport model follows the engine's I3 contract exactly:
   duplicate is visible. `check_history` checks the ordering rules that every test relies on.
 """
 
+import atexit
 import hashlib
 import os
 import select
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -108,6 +110,9 @@ class Session:
         self.anomalies = []       # transport-contract breaches the helper saw
         self.transport_eof = False
         self.transport_errors = []
+        self.consumed_in = 0      # input bytes the engine consumed, in all
+        self.complete_out = None  # len(wire_out) and consumed_in at the completing step
+        self.complete_in = None
 
     @property
     def facts(self):
@@ -122,8 +127,12 @@ class Session:
         ans = self.d.ask(line)
         parts = ans.split(" ")
         consumed = int(parts[0])
+        if kind == "net-input":
+            self.consumed_in += consumed
         acts = []
         for a in parts[1:]:
+            if self.closed:
+                self.anomalies.append(f"step {len(self.steps)}: action {a[:20]} after Close")
             if a.startswith("write:"):
                 b = a[6:]
                 exp = b"" if b == "-" else bytes.fromhex(b)
@@ -134,6 +143,8 @@ class Session:
             elif a.startswith("complete:"):
                 f = a[9:].split(":")
                 self.completes.append(f)
+                if self.complete_out is None:
+                    self.complete_out, self.complete_in = len(self.wire_out), self.consumed_in
                 acts.append(("complete", tuple(f)))
             elif a.startswith("data:"):
                 b = b"" if a[5:] == "-" else bytes.fromhex(a[5:])
@@ -143,10 +154,16 @@ class Session:
                 self.eof = a[4:] == "1"
                 acts.append(("eof", self.eof))
             elif a == "close":
+                if self.exposed:
+                    self.anomalies.append(f"step {len(self.steps)}: Close with {len(self.exposed)} bytes exposed")
                 self.closed = True
+                self.exposed = b""
                 acts.append(("close", None))
             elif a.startswith("fail:"):
+                # The engine discards its queue on failure and revokes the exposure; a NetWrite
+                # that follows in this step exposes the alert alone (PLAN-D2 §5.5).
                 self.fails.append(int(a[5:]))
+                self.exposed = b""
                 acts.append(("fail", int(a[5:])))
             elif a == "need":
                 acts.append(("need", None))
@@ -159,7 +176,7 @@ class Session:
         """Writes what the transport takes of the exposure, reporting exactly the bytes written.
         Returns True if any byte moved."""
         moved = False
-        while self.exposed:
+        while self.exposed and not self.closed:
             if self.writer is not None:
                 k = self.writer(self.exposed)
                 if k is None:
@@ -235,32 +252,44 @@ class Session:
         return rs[-1] if rs else None
 
     def check_history(self, completes, fail=None, alert_sent=None, closed=None):
-        """Violations of the ordering rules (empty if none): the completion count; no AppData
-        before completion; at most one Fail, nothing but its alert's write and Close after it;
-        nothing after Close; the expected alert and whether it went out; no anomalies."""
+        """Violations of the ordering rules over the ordered steps (empty if none):
+        - exactly one HandshakeComplete if `completes`, else none; no AppData before it;
+        - at most one AppEof and one Close; nothing after Close, in its step or later;
+        - the failure (exactly [fail], or none): never in the step that completed; in the
+          failing step only `write` (the alert) and then `Close` may follow it, and `Close`
+          not in that step if the alert is still to be written; in every later step nothing
+          but that one `Close`;
+        - the expected alert transmission and closure; no transport anomaly."""
         v = list(self.anomalies)
         acts = self.actions()
         kinds = [k for _, k, _ in acts]
-        if kinds.count("complete") != (1 if completes else 0):
-            v.append(f"{kinds.count('complete')} completions (expected {1 if completes else 0})")
-        if "data" in kinds and ("complete" not in kinds or kinds.index("data") < kinds.index("complete")):
+        cs = [n for n, (_, k, _) in enumerate(acts) if k == "complete"]
+        if len(cs) != (1 if completes else 0):
+            v.append(f"{len(cs)} completions (expected {1 if completes else 0})")
+        if "data" in kinds and (not cs or kinds.index("data") < cs[0]):
             v.append("AppData before HandshakeComplete")
+        if kinds.count("eof") > 1 or kinds.count("close") > 1:
+            v.append(f"{kinds.count('eof')} AppEof, {kinds.count('close')} Close")
         if fail is None and self.fails:
             v.append(f"unexpected failure {self.fails}")
-        if fail is not None:
-            if self.fails != [fail]:
-                v.append(f"failures {self.fails} (expected [{fail}])")
-            else:
-                i = kinds.index("fail")
-                after = kinds[i + 1:]
-                if any(k not in ("write", "close") for k in after):
-                    v.append(f"actions after Fail: {after}")
-                if after.count("write") > 1:
-                    v.append("more than one write after Fail")
+        if fail is not None and self.fails != [fail]:
+            v.append(f"failures {self.fails} (expected [{fail}])")
+        fs = [n for n, (_, k, _) in enumerate(acts) if k == "fail"]
+        if fs:
+            n = fs[0]
+            step = acts[n][0]
+            if any(acts[c][0] == step for c in cs):
+                v.append("HandshakeComplete and Fail in one step")
+            same = [k for (i, k, _) in acts[n + 1:] if i == step]
+            later = [k for (i, k, _) in acts[n + 1:] if i != step]
+            if same not in ([], ["write"], ["close"]):
+                v.append(f"in the failing step after Fail: {same}")
+            if any(k != "close" for k in later):
+                v.append(f"after the failing step: {later}")
         if "close" in kinds:
-            i = kinds.index("close")
-            if kinds[i + 1:]:
-                v.append(f"actions after Close: {kinds[i + 1:]}")
+            n = kinds.index("close")
+            if kinds[n + 1:]:
+                v.append(f"actions after Close: {kinds[n + 1:]}")
         if alert_sent is not None and self.alert_sent() != alert_sent:
             v.append(f"alert sent {self.alert_sent()} (expected {alert_sent})")
         if closed is not None and self.closed != closed:
@@ -313,10 +342,11 @@ def free_port():
 
 class OpenSSLFiles:
     """PEM files for an OpenSSL peer: the chain, the leaf key from its public fixture seed, the
-    root."""
+    root; in a private temporary directory removed at exit."""
 
     def __init__(self, which="chain2", key_seed=b"rattle-pki fixture leaf"):
         self.dir = tempfile.mkdtemp(prefix="rattle-tls-peer-")
+        atexit.register(shutil.rmtree, self.dir, True)
         c = chain(which)
         for k in ("root", "int", "leaf"):
             subprocess.run(["openssl", "x509", "-inform", "DER", "-in", "/dev/stdin", "-out", self.path(k + ".pem")],
@@ -397,6 +427,7 @@ def loopback_pair():
     lst = socket.socket()
     lst.bind(("127.0.0.1", 0))
     lst.listen(1)
+    lst.settimeout(10)
     a = socket.create_connection(lst.getsockname(), timeout=5)
     b, _ = lst.accept()
     lst.close()

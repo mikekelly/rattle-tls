@@ -47,7 +47,11 @@ def facts_problems(f, role):
     if f is None:
         return [f"{role}: no facts"]
     want = [role, "772", "4866", "4588", "2309", "2310", b"http/1.1".hex(), peers.NAME.hex()]
-    return [] if f[:8] == want else [f"{role} facts {f[:8]} != {want}"]
+    p = [] if f[:8] == want else [f"{role} facts {f[:8]} != {want}"]
+    peer = peers.chain()["leaf"].hex() if role == "client" else "-"
+    if len(f) < 10 or f[9] != peer:
+        p.append(f"{role} facts' peer is not {'the fixture leaf' if role == 'client' else '-'}")
+    return p
 
 
 def hs_msgs(frag):
@@ -67,7 +71,9 @@ def hello_sid(body):
 
 def wire_facts(client_stream, server_stream):
     """From the bytes on the wire: the ClientHello's record version and session id, the
-    ServerHello's echo, the server's dummy CCS count, and its protected flight's records."""
+    ServerHello's echo, the server's dummy CCS records, and its protected flight's records.
+    `server_stream` must end at the handshake boundary (the record carrying the server
+    Finished), so that tickets, application data and closure are not counted as flight."""
     p = []
     cr, sr = peers.records(client_stream), peers.records(server_stream)
     if not cr or cr[0][0] != 22 or cr[0][1] != b"\x03\x01":
@@ -77,6 +83,8 @@ def wire_facts(client_stream, server_stream):
         return ["the first server record is not a handshake record"], {}
     sh = hs_msgs(sr[0][2])[0]
     ccs = [r for r in sr if r[0] == 20]
+    if any(r[1] != b"\x03\x03" or r[2] != b"\x01" for r in ccs):
+        p.append("a dummy CCS record is not 14 03 03 00 01 01")
     flight, i = [], 1
     while i < len(sr) and sr[i][0] in (20, 23):
         if sr[i][0] == 23:
@@ -87,6 +95,15 @@ def wire_facts(client_stream, server_stream):
     if ch[0] != 1 or sh[0] != 2 or hello_sid(ch[1]) != hello_sid(sh[1]):
         p.append("the ServerHello does not echo the ClientHello's session id")
     return p, info
+
+
+def peer_flight_problems(info):
+    """An OpenSSL server's flight: several protected records, each at most 2^14 + 256 bytes
+    (RFC 9846 §5.2), more than 2^14 bytes in all. Its CCS count is the peer's choice."""
+    fl = info.get("flight", [])
+    if len(fl) < 2 or any(n > 2 ** 14 + 256 for n in fl) or sum(fl) - 17 * len(fl) <= 2 ** 14:
+        return [f"s_server flight records {fl}"]
+    return []
 
 
 def server_wire_problems(info, ch_sid_empty):
@@ -134,7 +151,7 @@ def rattle_rattle(binary):
     b.close()
     logs = (d.ask(f"log-len {cl.id}"), d.ask(f"log-len {srv.id}"))
     d.close()
-    wp, info = wire_facts(cl.wire_out, srv.wire_out)
+    wp, info = wire_facts(cl.wire_out, srv.wire_out[:srv.complete_out or 0])
     p = (facts_problems(cl.facts, "client") + facts_problems(srv.facts, "server")
          + cl.check_history(True, closed=True) + srv.check_history(True, closed=True) + wp
          + server_wire_problems(info, True) + cl.transport_errors + srv.transport_errors)
@@ -213,8 +230,9 @@ def rattle_client_vs_s_server(binary, files):
     s.close()
     out = finish(p)
     d.close()
-    wp, info = wire_facts(cl.wire_out, cl.wire_in)
-    pr = facts_problems(cl.facts, "client") + cl.check_history(True, closed=True) + wp + cl.transport_errors
+    wp, info = wire_facts(cl.wire_out, cl.wire_in[:cl.complete_in or 0])
+    pr = (facts_problems(cl.facts, "client") + cl.check_history(True, closed=True) + wp + peer_flight_problems(info)
+          + cl.transport_errors)
     if cl.data != b"elttar olleh\n":
         pr.append(f"echo {cl.data!r}")
     if cl.eof is not True:
@@ -223,7 +241,7 @@ def rattle_client_vs_s_server(binary, files):
         pr.append("our ClientHello's session id is not empty")
     record("Rattle client -> openssl s_server", pr,
            f"client facts {cl.facts[:6] if cl.facts else None}; echoed {cl.data!r}; session id {info.get('ch_sid')}, "
-           f"echo {info.get('sh_echo')}; s_server CCS {info.get('ccs')}; server flight records {info.get('flight')}; "
+           f"echo {info.get('sh_echo')}; s_server CCS {info.get('ccs')} (its choice); server flight records {info.get('flight')}; "
            f"tickets discarded; close {cl.closed}, eof {cl.eof}; s_server: "
            f"{grab(out, 'ERROR', 'CIPHER', 'Shared', 'Peer signature', 'DONE')}")
 
@@ -235,6 +253,7 @@ def s_client_vs_rattle(binary, files, extra=None, servername="example.test", sen
     lst = socket.socket()
     lst.bind(("127.0.0.1", 0))
     lst.listen(1)
+    lst.settimeout(15)
     port = lst.getsockname()[1]
     args = extra if extra is not None else PROFILE_CLIENT
     cmd = ["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-servername", servername,
@@ -273,7 +292,7 @@ def s_client_vs_rattle(binary, files, extra=None, servername="example.test", sen
 
 def positive_s_client(binary, files):
     srv, out = s_client_vs_rattle(binary, files)
-    wp, info = wire_facts(srv.wire_in, srv.wire_out)
+    wp, info = wire_facts(srv.wire_in, srv.wire_out[:srv.complete_out or 0])
     p = (facts_problems(srv.facts, "server") + srv.check_history(True, closed=True) + wp
          + server_wire_problems(info, info.get("ch_sid") == "empty") + srv.transport_errors)
     if srv.data != b"hello server\n":
@@ -332,9 +351,10 @@ def client_refuses(binary, name, root, alert, expected=peers.NAME, srv_name=peer
     if not protected_alert_last(cl):
         p.append("the client's last record is not a protected alert")
     # The peer fails with the received alert, in a step that consumed input, and sends nothing.
-    if srv.fails != [alert] or srv.alert_sent() or srv.completes or srv.data or cl.data:
-        p.append(f"server saw {srv.fails}, sent alert {srv.alert_sent()}, completed {bool(srv.completes)}")
-    elif srv.steps[srv.fail_step()][0] != "net-input":
+    p += ["server: " + x for x in srv.check_history(False, fail=alert, alert_sent=False, closed=True)]
+    if srv.data or cl.data:
+        p.append("application data")
+    elif srv.fails and srv.steps[srv.fail_step()][0] != "net-input":
         p.append("the server's failure did not come from received input")
     record(name, p, f"deciding endpoint: Rattle client, Fail({cl.fail}) (expected {alert}), protected alert written; "
            f"client log {logs} entries; server received alert {srv.fail} and sent none; no completion, no data")

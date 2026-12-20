@@ -50,7 +50,8 @@
 //! - `event ID NOW net-input BYTES | net-eof | write-completed K | app-send BYTES | app-close`:
 //!   one `step`, answered with the consumed length and the actions, split by spaces: `need`,
 //!   `write:BYTES` (the queue's first n bytes, which the caller writes and then reports with
-//!   `write-completed n`), `complete:ROLE:VERSION:SUITE:GROUP:CV:CERT:ALPN:SNI:CVINDEX`,
+//!   `write-completed n`), `complete:ROLE:VERSION:SUITE:GROUP:CV:CERT:ALPN:SNI:CVINDEX:PEER`
+//!   (PEER: the validated peer's leaf certificate, `-` for a server),
 //!   `data:BYTES`, `eof:0|1`, `close`, `fail:ALERT`;
 //! - `log-len ID`: the number of entries in that session's `CryptoLog`;
 //! - `hs-header BYTES`, `parse-extensions BYTES`, `parse-finished BYTES`: `tls_msg`'s
@@ -60,7 +61,9 @@
 //!   InvalidEncapsulationKey, 2 InvalidDecapsulationKey, 3 ZeroX25519Secret): the alert or `none`;
 //! - `reassemble PERMITTED FRAGMENTS`: a new `tls_rec::Reassembler`, `push` of each fragment (split
 //!   by `,`) with the permitted types (bytes): per fragment the number of messages emitted and
-//!   each message, or `alert:N`; then `held:1` if a message is partly held.
+//!   each message, or `alert:N`; then `held:1` if a message is partly held;
+//! - `msg-finished VERIFY-DATA` (48 bytes), `msg-alert LEVEL DESCRIPTION` (each 0–255): the
+//!   bytes of `tls_msg::finished` and `tls_msg::alert`.
 //!
 //! Empty lines are skipped. At a malformed line it stops, with exit status 2. The input is UTF-8
 //! text: a line that is not valid UTF-8 is an input error, like any other, and gives status 1,
@@ -552,6 +555,11 @@ mod sessions {
                     text::push_field(out, f.sni());
                     out.push(b':');
                     text::push_number(out, f.cv_index() as u64);
+                    out.push(b':');
+                    match f.peer() {
+                        Some(p) => text::push_field(out, p.leaf_der()),
+                        None => out.push(b'-'),
+                    }
                 }
                 TlsAction::AppData(d) => {
                     out.extend_from_slice(b"data:");
@@ -763,6 +771,16 @@ fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Ve
         } else {
             out.push(b'0');
         }
+    } else if n == 2 && text::same(name, b"msg-finished") {
+        let vd = text::unhex_array::<48>(fields[1].as_slice())?;
+        text::push_field(&mut out, tls_msg::finished(&vd).as_slice());
+    } else if n == 3 && text::same(name, b"msg-alert") {
+        let level = text::number(fields[1].as_slice())?;
+        let desc = text::number(fields[2].as_slice())?;
+        if level > 255 || desc > 255 {
+            return None;
+        }
+        text::push_field(&mut out, &tls_msg::alert(level as u8, desc as u8));
     } else if n == 2 && text::same(name, b"log-len") {
         let id = text::number(fields[1].as_slice())?;
         let len = sessions::log_len(st, id)?;

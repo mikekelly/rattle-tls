@@ -236,3 +236,26 @@ commit after it.
 | 13 | Whole-record consumption vs terminal discard | should-fix | **Fixed**: only processed records are consumed; after `Fail`, `Close` or `AppEof` later input is not consumed and the driver drops it; a transport EOF after our queued `close_notify` before completion drains it |
 | 14 | Driver reachability; stale README references | should-fix | **Fixed**: `hs-header`, `parse-extensions`, `parse-finished`, `hybrid-alert`, `reassemble` in the driver, with hand-written cases in `protocol.py`; README references updated |
 | 15–17 | Matrix faithful; providers and key binding correct; no proof escape | note | — |
+
+## 12. D2 re-review, 20 December 2026
+
+Astra (gpt-6.3-astra, high), the same session resumed, read-only, on 9768abb
+(`rattle/logs/astra-tls-d2-review-r2/`). It confirmed the driver and verdict hashes, ran
+`protocol.py`, `matrix.py` and `engine_events.py` and extra queue, closure and consumption checks,
+and found no further engine implementation defect; findings 3, 6 and 11 above are fixed, the
+others fixed or partly fixed as recorded, and no prohibited proof escape.
+
+**Verdict: accept with changes, for a conditional engineering handoff**; full phase-1 acceptance
+waits on the I3 theorems (finding 1 above), which need an explicit programme decision.
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1 | `tests/peers.py` kept revoked output after `Fail` (reproduced: 29 stale bytes written after resuming) | must-fix | **Fixed**: the exposure is revoked at `Fail` and `Close`, nothing is written after `Close`; `engine_events.py` resumes the transport after a failure with pending output and asserts nothing more is written; the old helper fails that case (`rattle/logs/tls-d2/plants-after-review.md`) |
+| 2 | `check_history` flattened steps (a completion and `Fail` in one step passed); some scenarios checked one session | must-fix | **Fixed**: step-level checks (completion and failure in one step, the failure drain, one `AppEof`/`Close`); tested on 8 invalid and 2 valid synthetic histories; every scenario checks each session that took part |
+| 3 | The flight measurement counted later records | must-fix | **Fixed**: the server stream is cut at the record that completed the handshake; the `s_server` pairing is checked too; CCS contents are checked; `s_server`'s unconditional CCS is recorded as its choice |
+| 4 | PLAN-D2 §4.8 still failed EOF after our own queued `close_notify` | must-fix | **Fixed**: §4.8's row amended (D-note 2); `engine_events.py` adds the stalled close / EOF / drain case |
+| 5 | Plant descriptions: `cv_index − 1` is the same log; removing the guards is not a pre-existing-entry acceptance; the CCS test column was a prediction | must-fix | **Fixed** in the README: relabelled; the literal other-operation and pre-existing-entry plants recorded as not run (open); the CCS test column says "not run"; the workers' diagnostics collected in `rattle/logs/tls-d2/plants-after-review.md` |
+| 6 | Narrow `complete_client`, the server mirror, `open_record` and `message` claims | should-fix | **Adopted** in the README rows |
+| 7 | Qualify the log-provenance inference and the retirement wording | should-fix | **Adopted** |
+| 8 | The server's ALPN fact from a constant; uncalled public functions | should-fix | ALPN: see H4's facts work below; the driver gains `msg-finished` and `msg-alert` and prints the facts' peer leaf (checked against the fixture); the remaining scope is stated |
+| 9 | Record §7's uncovered cases precisely; harness hygiene | should-fix | **Adopted**: the README lists each uncovered case with what covers it; OpenSSL temporary directories are removed at exit and every `accept()` has a timeout |
