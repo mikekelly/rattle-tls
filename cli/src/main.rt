@@ -53,6 +53,9 @@
 //!   `write-completed n`), `complete:ROLE:VERSION:SUITE:GROUP:CV:CERT:ALPN:SNI:CVINDEX:PEER`
 //!   (PEER: the validated peer's leaf certificate, `-` for a server),
 //!   `data:BYTES`, `eof:0|1`, `close`, `fail:ALERT`;
+//! - `client-new-used …`, `server-new-used …` (the same fields): the same, but the session's log
+//!   already holds one entry (a fixture TLS leaf key generation), to exercise the engines'
+//!   fresh-log rule;
 //! - `log-len ID`: the number of entries in that session's `CryptoLog`;
 //! - `hs-header BYTES`, `parse-extensions BYTES`, `parse-finished BYTES`: `tls_msg`'s
 //!   `handshake_header` (`TYPE LENGTH` or `none`), `parse_extensions` (`ok TYPE:BODY…` or
@@ -468,7 +471,7 @@ mod records {
 mod sessions {
     use super::text;
     use rattle_http_shared::keys::{Entropy, FixtureEntropy};
-    use rattle_http_shared::sig::{generate_tls_leaf, new_log, LogIds};
+    use rattle_http_shared::sig::{generate_tls_leaf, new_log, CryptoLog, LogIds};
     use tls_engine::{Client, ClientConfig, ClientEntropy, Server, ServerConfig, ServerEntropy, Step, TlsAction, TlsEvent, TlsRole};
 
     #[derive(Drop)]
@@ -483,12 +486,25 @@ mod sessions {
         pub list: Vec<Session>,
     }
 
+    /// One entry appended to a new log before it is given to an engine (`client-new-used`,
+    /// `server-new-used`): a TLS leaf key generated from a fixture seed, so that the engine is
+    /// built with a log that is not empty.
+    #[partial]
+    fn prior_entry(log: &mut CryptoLog) -> Option<()> {
+        let mut fe = FixtureEntropy::new(b"rattle-tls prior log entry");
+        let _key = generate_tls_leaf(log, &mut fe)?;
+        Some(())
+    }
+
     /// A new client session; its id, or None if the anchor or the name is refused.
     #[partial]
-    pub fn client_new(st: &mut Sessions, root: &[u8], name: &[u8], random: [u8; 32], mlkem_seed: [u8; 64], x25519: [u8; 32]) -> Option<usize> {
+    pub fn client_new(st: &mut Sessions, root: &[u8], name: &[u8], random: [u8; 32], mlkem_seed: [u8; 64], x25519: [u8; 32], used: bool) -> Option<usize> {
         let anchor = pki_validate::anchor_from_root(root)?;
         let cfg = ClientConfig::new(anchor, name)?;
-        let log = new_log(&mut st.ids);
+        let mut log = new_log(&mut st.ids);
+        if used {
+            prior_entry(&mut log)?;
+        }
         let e = ClientEntropy { random, mlkem_seed, x25519 };
         let c = Client::new(cfg, log, e);
         st.list.push(Session::C(c));
@@ -499,14 +515,17 @@ mod sessions {
     /// generated from the fixture seed named `key_seed` (as rattle-pki's fixtures make theirs),
     /// and whose CertificateVerify randomness is the first draw of the fixture seed `cv_seed`.
     #[partial]
-    pub fn server_new(st: &mut Sessions, leaf: &[u8], intermediate: &[u8], name: &[u8], key_seed: &[u8], random: [u8; 32], mlkem_m: [u8; 32], x25519: [u8; 32], cv_seed: &[u8]) -> Option<usize> {
+    pub fn server_new(st: &mut Sessions, leaf: &[u8], intermediate: &[u8], name: &[u8], key_seed: &[u8], random: [u8; 32], mlkem_m: [u8; 32], x25519: [u8; 32], cv_seed: &[u8], used: bool) -> Option<usize> {
         let mut klog = new_log(&mut st.ids);
         let mut fe = FixtureEntropy::new(key_seed);
         let key = generate_tls_leaf(&mut klog, &mut fe)?;
         let cfg = ServerConfig::new(leaf, intermediate, key, name)?;
         let mut ce = FixtureEntropy::new(cv_seed);
         let cv_rnd = ce.draw()?;
-        let log = new_log(&mut st.ids);
+        let mut log = new_log(&mut st.ids);
+        if used {
+            prior_entry(&mut log)?;
+        }
         let e = ServerEntropy { random, mlkem_m, x25519, cv_rnd };
         let srv = Server::new(cfg, log, e);
         st.list.push(Session::S(srv));
@@ -638,17 +657,19 @@ fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Ve
     let name = fields[0].as_slice();
     let n = fields.len();
     let mut out = Vec::new();
-    if n == 6 && text::same(name, b"client-new") {
+    if n == 6 && (text::same(name, b"client-new") || text::same(name, b"client-new-used")) {
+        let used = text::same(name, b"client-new-used");
         let root = text::field(fields[1].as_slice())?;
         let host = text::field(fields[2].as_slice())?;
         let random = text::unhex_array::<32>(fields[3].as_slice())?;
         let seed = text::unhex_array::<64>(fields[4].as_slice())?;
         let x = text::unhex_array::<32>(fields[5].as_slice())?;
-        match sessions::client_new(st, root.as_slice(), host.as_slice(), random, seed, x) {
+        match sessions::client_new(st, root.as_slice(), host.as_slice(), random, seed, x, used) {
             Some(id) => text::push_number(&mut out, id as u64),
             None => out.extend_from_slice(b"refused"),
         }
-    } else if n == 9 && text::same(name, b"server-new") {
+    } else if n == 9 && (text::same(name, b"server-new") || text::same(name, b"server-new-used")) {
+        let used = text::same(name, b"server-new-used");
         let leaf = text::field(fields[1].as_slice())?;
         let int = text::field(fields[2].as_slice())?;
         let host = text::field(fields[3].as_slice())?;
@@ -657,7 +678,7 @@ fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Ve
         let m = text::unhex_array::<32>(fields[6].as_slice())?;
         let x = text::unhex_array::<32>(fields[7].as_slice())?;
         let cv_seed = text::field(fields[8].as_slice())?;
-        match sessions::server_new(st, leaf.as_slice(), int.as_slice(), host.as_slice(), key_seed.as_slice(), random, m, x, cv_seed.as_slice()) {
+        match sessions::server_new(st, leaf.as_slice(), int.as_slice(), host.as_slice(), key_seed.as_slice(), random, m, x, cv_seed.as_slice(), used) {
             Some(id) => text::push_number(&mut out, id as u64),
             None => out.extend_from_slice(b"refused"),
         }

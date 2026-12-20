@@ -65,18 +65,19 @@ class Driver:
         self.p.stdin.close()
         return self.p.wait()
 
-    def client(self, root, name=NAME, deterministic=None, ack=None):
+    def client(self, root, name=NAME, deterministic=None, ack=None, used=False):
         if deterministic is None:
             r, m, x = os.urandom(32), os.urandom(64), os.urandom(32)
         else:
             e = fixed_entropy(b"client " + deterministic, 128)
             r, m, x = e[:32], e[32:96], e[96:]
-        a = self.ask(f"client-new {root.hex()} {name.hex()} {r.hex()} {m.hex()} {x.hex()}")
+        cmd = "client-new-used" if used else "client-new"
+        a = self.ask(f"{cmd} {root.hex()} {name.hex()} {r.hex()} {m.hex()} {x.hex()}")
         if a == "refused":
             raise SystemExit("FAIL: client-new refused")
         return Session(self, int(a), "client", ack)
 
-    def server(self, leaf, inter, name=NAME, key_seed=b"rattle-pki fixture leaf", deterministic=None, ack=None):
+    def server(self, leaf, inter, name=NAME, key_seed=b"rattle-pki fixture leaf", deterministic=None, ack=None, used=False):
         self.servers += 1
         if deterministic is None:
             r, m, x = os.urandom(32), os.urandom(32), os.urandom(32)
@@ -85,7 +86,8 @@ class Driver:
             e = fixed_entropy(b"server " + deterministic, 96)
             r, m, x = e[:32], e[32:64], e[64:]
             cv = b"rattle-tls deterministic cv " + deterministic
-        a = self.ask(f"server-new {leaf.hex()} {inter.hex()} {name.hex()} {key_seed.hex()} "
+        cmd = "server-new-used" if used else "server-new"
+        a = self.ask(f"{cmd} {leaf.hex()} {inter.hex()} {name.hex()} {key_seed.hex()} "
                      f"{r.hex()} {m.hex()} {x.hex()} {cv.hex()}")
         if a == "refused":
             raise SystemExit("FAIL: server-new refused")

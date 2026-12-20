@@ -353,22 +353,31 @@ Every scenario checks the history of each session that took part.
   with pending output, a resumed transport writes nothing more. 32 of 32.
 - `tests/protocol.py` drives the D2 commands `hs-header`, `parse-extensions`, `parse-finished`,
   `hybrid-alert`, `reassemble`, `msg-finished` and `msg-alert` with answers written by hand from
-  the functions' documented contracts (134 of 134 cases with D1's). The driver reaches those
+  the functions' documented contracts, and `client-new-used`/`server-new-used` (138 of 138 cases with D1's). The driver reaches those
   public functions directly, and the engines' public API and every public function the engines
   call through its engine sessions; the facts' `peer` is printed (the validated leaf), and
   `handshakes.py` checks it is the fixture leaf. Public functions of the D2 crates that neither
   the engines nor a driver command call are not driven; no list of them has been audited.
 
+- `tests/scripted.py`, a scripted peer with its own keys: the client runs from fixed test
+  entropy, and the script derives the handshake keys itself (ML-KEM-768 decapsulation by
+  OpenSSL from the client's seed, its public key checked against the ClientHello; X25519 by
+  `cryptography`; RFC 9846 §7 over SHA-384 written in the test; AES-256-GCM records), opens and
+  reseals protected records, and checks (control: the resealed flight completes): a complete
+  and a partial message after the server Finished in its record (client: 10) and after the
+  client Finished (server: 10); a protected record of inner type 20 to either engine (10); a
+  protected `close_notify` between the Certificate's fragments (client: 10), and the client's
+  own `AppClose` while the Certificate is partly held (`close_notify`, `Close`); a changed
+  CertificateVerify signature (client: 51, the failed verification logged as the third entry);
+  the hybrid refusals — a ServerHello share with a zero X25519 part (client: 47), a ClientHello
+  share with an invalid ML-KEM key or a zero X25519 part (server: 47, plaintext alert); and the
+  fresh-log rule through `client-new-used`/`server-new-used` (each fails at once with 80,
+  nothing written, the log holding only the prior entry). 14 of 14.
+
 Not exercised by any executable test, with what covers them instead:
-- extra bytes after the server or the client Finished in a protected record: `message`'s and
-  `set_read`'s proved preconditions (with the qualification above); no KAT;
-- a protected record of inner type 20 (a protected CCS): `tls_rec`'s proved dispatch and its
-  KATs, `open_record`'s equality, and D1's executable `tests/records.py`; never through a live
-  D2 engine session;
-- closure while a handshake message is partly reassembled, and in the client's protected
-  handshake phases other than right after the ServerHello (which `engine_events.py` runs):
-  the §5.5 twin's proved closure transitions only — its generic closure KATs have no phase or
-  reassembler, so nothing phase-specific is checked;
+- closure in the client's other protected handshake phases (after the EncryptedExtensions,
+  Certificate or CertificateVerify, with nothing partly held): the §5.5 twin's proved closure
+  transitions only — its generic closure KATs have no phase or reassembler;
 - receive exhaustion and the last-seal reservation: D1's proved `Protection` transitions and
   KATs (`rfc9846/record/lemmas/Kats.antt`: the key limit, receive exhaustion), the §5.5 twin's
   proved budget conditions, and the twin's boundary KATs (`tls/engine/spec/lemmas/Budget.antt`,
@@ -377,9 +386,10 @@ Not exercised by any executable test, with what covers them instead:
   two-record `AppSend` is refused; receive exhaustion's silent verdict fails with 80 and no
   alert. The accepting sides seal (AES), which the kernel does not evaluate, and no live run
   reaches these states;
-- a full `CryptoLog` and provider failures in the engine: `tls_hscrypto`'s exact log contracts
-  (proved); the engines' handling is covered only by their invariants. The non-empty-log rule
-  is enforced in code but not exercised (the driver always passes fresh logs).
+- a full `CryptoLog`: unreachable through an engine (the log must start empty, and a handshake
+  appends three entries under `LOG_LIMIT` 256); `tls_hscrypto`'s exact `full` clauses (proved);
+- a signing failure in the server (`internal_error`): the fixture key always signs;
+  `server_auth`'s exact failure contract (proved).
 
 Planted bugs in D2, each alone in a disposable copy and then reverted; "proofs" means the
 crate's build refused it (the goals and diffs are in the workers' reports, collected in
@@ -461,13 +471,14 @@ python3 -I tests/protocol.py bazel-bin/cli/tlscli
 python3 -I tests/handshakes.py bazel-bin/cli/tlscli          # D2; needs openssl 3.5 or later
 python3 -I tests/matrix.py bazel-bin/cli/tlscli
 python3 -I tests/engine_events.py bazel-bin/cli/tlscli
+python3 -I tests/scripted.py bazel-bin/cli/tlscli            # needs openssl 3.5 (ML-KEM decapsulation)
 ```
 
 From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a shared machine
 (under `nice`) at D1, most of it checking Rattle's standard library. D1's verdict driver had
 SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1`; the D2 driver,
 which links every D1 and D2 crate, has SHA-256
-`b2a918669bd51c2aa044233b07f0c2494aab95e077947503594cf6e7439e17ad`, built against rattle-http's shared crate
+`5a4fe10db6001415256a71b1d44168e8f3441aeb24a6d8fb2fbee86e52e12c23`, built against rattle-http's shared crate
 at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`; builds
 from 19:24 UTC on 20 December saw rattle-pki's working tree at ef67e27, whose change is
 confined to its `pki/` package and documents, which D2 does not use: `decode`, `spec` and
