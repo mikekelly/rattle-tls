@@ -98,7 +98,8 @@ fd9060c16815f684c38c077728bd88bfa640ce26df987fc64d53fc108f62f3f0  third_party/ve
 - Built against the unpublished siblings by `local_path_override`: rattle-http `shared/` at
   `fbe939b` (F-I1-GATE `e8a359b` plus the additive F-R1 fixes) and rattle-pki `d582498` (from
   19:24 UTC on 20 December its working tree was at `ef67e27`, an additive change to its `pki/`
-  package only; D2 uses `decode`, `spec` and `validate`, unchanged).
+  package only, and from 22:59 UTC at `4f8c976`, B's B-R4 round, outside the same three packages;
+  D2 uses `decode`, `spec` and `validate`, unchanged).
 
 ```
     61d14d150a64ba60cdd462fe8bc309bcebf273b9d49f680b01b0fa582b6581f6  testdata/pki/chain1/boot.der
