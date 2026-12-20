@@ -258,7 +258,8 @@ def rattle_client_vs_s_server(binary, files):
     record("Rattle client -> openssl s_server", pr,
            f"client facts {cl.facts[:6] if cl.facts else None}; echoed {cl.data!r}; session id {info.get('ch_sid')}, "
            f"echo {info.get('sh_echo')}; s_server CCS {info.get('ccs')} (its choice); server flight records {info.get('flight')}; "
-           f"{len(after)} protected records after completion, only the echo delivered (tickets discarded); "
+           f"{len(after)} protected records after completion, only the echo delivered (consistent with "
+           f"s_server's tickets being discarded; their contents are not visible); "
            f"close {cl.closed}, eof {cl.eof}; s_server: "
            f"{grab(out, 'ERROR', 'CIPHER', 'Shared', 'Peer signature', 'DONE')}")
 

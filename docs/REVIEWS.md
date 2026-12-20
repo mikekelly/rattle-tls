@@ -277,12 +277,26 @@ independently.
 
 ## 14. After the confirmation review (20 December 2026)
 
-Beyond the review's scope, merged after 7a488f0: the server's facts provenance proved
+Beyond the review's scope, merged after 7a488f0: the server negotiation-field invariants proved
 (`negotiated`, `SignOk`'s scheme, `complete_server`'s precondition; the ALPN fact read back from
-the EncryptedExtensions sent — §12's finding 8), the handshake secrets' derivation from this
-connection's exchange proved for both roles (part of §11's finding 2), the stale consumption
-comment fixed, the seal-budget boundary KATs (§13's finding 9), and the literal §8.3 plants (another
-operation's log: refused; a pre-existing entry, in the closest form the log's API allows:
-refused). `HandshakeFacts.group` is now refused for the server (facts and state) and stays
+the EncryptedExtensions sent — §12's finding 8), relational handshake-secret invariants for both
+roles (part of §11's finding 2: a hybrid-twin success on the accepted share, with existential
+exchange inputs; historical identity open), the stale consumption comment fixed, the
+seal-budget boundary KATs (7a488f0; this supersedes §13's "open" for them), and two §8.3
+wrong-operation plants (another operation's log: refused at proof level; verification skipped
+reusing an existing same-connection entry: refused; a matching entry predating the connection
+is excluded by the fresh-log rule and the log's API, not demonstrated as a mutation). `HandshakeFacts.group` is now refused for the server (facts and state) and stays
 *neither* for the client. A race in `handshakes.py` (closing `s_server`'s stdin before it reported
 the received alert) was fixed by a bounded wait for the report.
+
+## 15. D2 delta review, 20 December 2026
+
+Astra, the same session resumed, on 4ffe8ce (`rattle/logs/astra-tls-d2-review-r4/`): **accept for
+conditional engineering handoff** — no new implementation defect; the ALPN read-back preserves the
+handshake; the budget KATs are correct and independently specified; the history-check and OpenSSL
+wait changes are sound. Its should-fix findings were wording: the handshake-secret invariants are
+relational with existential exchange inputs (1), the server facts are tied to independently
+decomposed transcript parts and `complete_server` checks equality with its arguments (2), the two
+§8.3 experiments differ (6), the ALPN/CV-scheme state plants are "accepted, value-equal, not run"
+(7), and ticket receipt is indirect (8). All adopted in the README, DESIGN-D2 and §14; the
+handshakes output now says the post-completion records were consistent with ticket discard.

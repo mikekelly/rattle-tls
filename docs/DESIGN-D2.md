@@ -65,11 +65,16 @@ configuration.
       ServerHello sent, its CertificateVerify scheme from the CertificateVerify sent; the SNI
       fact is the canonical `dns_name_from_wire` name. After the confirmation review, the server's
       ALPN fact is also read back (from the EncryptedExtensions sent), and the server's version,
-      suite, group, CertificateVerify scheme and ALPN are proved equal to the messages absorbed
-      (`negotiated`, `SignOk`'s scheme, `complete_server`'s precondition).
-    - **Handshake secrets** (H4, finding 2): both roles carry the derivation of their handshake
-      secrets from this connection's hybrid exchange and the transcript through the ServerHello
-      as invariants (`ClientHsOk`, `ServerHsOk`); `tls_engine` depends on
+      suite, group, CertificateVerify scheme and ALPN are proved equal to what ServerHello-,
+      EncryptedExtensions- and CertificateVerify-shaped parts of the transcript decode to
+      (`negotiated`, `SignOk`'s scheme), and `complete_server` requires the facts to equal them
+      (the server negotiation-field invariants; not complete facts provenance).
+    - **Handshake secrets** (H4, finding 2): both roles carry, as relational invariants, that
+      their handshake secrets satisfy the schedule for a hybrid-twin success on the accepted
+      transcript share — with the client's retained private input, or existential server
+      exchange inputs — over the transcript through a ServerHello-shaped part (`ClientHsOk`,
+      `ServerHsOk`); the proofs build the witnesses from the actual calls, but the historical
+      identity of the exchange inputs is not stated. `tls_engine` depends on
       rattle-x25519mlkem768's twin for this.
     - **The queue** is PROFILE.md's 49,920 bytes (finding 3).
     - **The test helper** (`tests/peers.py`, findings 7–9) models the exposure exactly: it
