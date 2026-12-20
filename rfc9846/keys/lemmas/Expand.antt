@@ -1,0 +1,48 @@
+-- Facts about the twin that cite no goal: HKDF-Expand restricted to one block, and the
+-- corollaries that connect a transcript hash to the messages it hashes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌≤◌
+from native.List use take
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from Rattle.fips180.specs.Hmac use hmac_sha384
+from Rattle.fips180.specs.Sha2 use sha384
+from Rattle.rfc9846keys.specs.Hkdf use expand_blocks, hkdf_expand
+from Rattle.rfc9846keys.specs.KeySchedule use
+    derive_secret, derive_secret_h, expand_label, finished_key, hkdf_label, verify_data,
+    verify_data_h
+
+-- For L ≤ HashLen, N = ceil(L / HashLen) is at most 1, so the general HKDF-Expand of RFC 5869
+-- §2.3 is the first L octets of T(1) = HMAC-Hash(PRK, info ‖ 0x01). This is the one-block
+-- restriction that the code relies on.
+pub hkdf_expand-one : (prk info : List ℕ) (l : ℕ) → l ≤ 48
+    → hkdf_expand prk info l ≡ take l (hmac_sha384 prk (info ++ [ 1 ]))
+hkdf_expand-one prk info zero _ = refl
+hkdf_expand-one prk info (suc k) le =
+    let one : (suc k + 47) / 48 ≡ 1 = omega in
+    ap (λ n. take (suc k) (expand_blocks prk info [] 1 n)) one
+      ∙ ap (λ t. take (suc k) t) (append-nil (hmac_sha384 prk (info ++ [ 1 ])))
+
+-- HKDF-Expand-Label for a length of at most HashLen: one HMAC over HkdfLabel ‖ 0x01.
+pub expand_label-one : (secret label context : List ℕ) (l : ℕ) → l ≤ 48
+    → expand_label secret label context l
+        ≡ take l (hmac_sha384 secret (hkdf_label l label context ++ [ 1 ]))
+expand_label-one secret label context l le = hkdf_expand-one secret (hkdf_label l label context) l le
+
+-- Derive-Secret over the messages is Derive-Secret over their hash.
+pub derive_secret-hash : (secret label messages : List ℕ)
+    → derive_secret secret label messages ≡ derive_secret_h secret label (sha384 messages)
+derive_secret-hash secret label messages = refl
+
+-- The corollary that the handshake (D2) uses: what the code's derive_secret computes from a
+-- transcript hash, Expand-Label of that hash, is Derive-Secret of the messages whose hash it is.
+pub derive_secret-of-hash : (secret label messages hash : List ℕ) → hash ≡ sha384 messages
+    → expand_label secret label hash 48 ≡ derive_secret secret label messages
+derive_secret-of-hash secret label messages hash h = ap (λ x. expand_label secret label x 48) h
+
+-- The same for Finished: the HMAC of a finished key and a transcript hash is verify_data of the
+-- base key and the messages, when the key is that base key's and the hash is the messages'.
+pub verify_data-of-hash : (base messages fk hash : List ℕ) → fk ≡ finished_key base
+    → hash ≡ sha384 messages → verify_data_h fk hash ≡ verify_data base messages
+verify_data-of-hash base messages fk hash hk hh =
+    ap (λ k. verify_data_h k hash) hk ∙ ap (λ x. verify_data_h (finished_key base) x) hh

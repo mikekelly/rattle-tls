@@ -1,0 +1,196 @@
+-- The TLS 1.3 key schedule for TLS_AES_256_GCM_SHA384, without PSK, written from RFC 9846
+-- (third_party/ietf/rfc9846.txt): §7.1 (HKDF-Expand-Label, HkdfLabel, Derive-Secret, Figure 5),
+-- §7.2 (the next application traffic secret), §7.3 (write key and IV), §4.5.3 (finished_key,
+-- verify_data), with §3.3 and §3.4 for the encoding of HkdfLabel and §4.1 for Transcript-Hash.
+-- The suite's Hash is SHA-384 (fips180's twin), so Hash.length is 48, and its AEAD is AES-256-
+-- GCM, so key_length is 32 and iv_length is 12.
+--
+-- The labels keep the string "master" (`exp master`), though RFC 9846 calls these secrets
+-- "main" (§7.1, second Note above Figure 5).
+--
+-- Only the 1-RTT schedule without PSK is written (the profile of docs/PLAN.md §1): no binder,
+-- early traffic, early exporter or resumption secrets. Byte strings are `List ℕ` of numbers below
+-- 256; labels are written as their ASCII codes, with the text beside them.
+--
+-- Transcript checkpoints (docs/PLAN.md §4), the Messages or Context of each derivation:
+--   absent PSK, and the IKM of the last Extract     48 zero bytes (`zeros`)
+--   both `derived` steps                            Messages empty: SHA-384 of the empty string
+--   `c hs traffic`, `s hs traffic`                  ClientHello … ServerHello
+--   `c ap traffic`, `s ap traffic`, `exp master`    ClientHello … server Finished
+--   server Finished MAC                             ClientHello … server CertificateVerify
+--   client Finished MAC (no client authentication)  ClientHello … server Finished
+--   `key`, `iv`, `finished`, `traffic upd`          Context the empty string
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌
+from native.List use length, replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.fips180.specs.Sha2 use sha384
+from Rattle.fips180.specs.Hmac use hmac_sha384
+from Rattle.rfc9846keys.specs.Hkdf use hash_len, hkdf_expand, hkdf_extract
+
+-- ── Encoding (§3.3, §3.4) ──────────────────────────────────────────────────────────────────
+
+-- §3.3: a uint16, in network byte order.
+abbrev pub uint16 : ℕ → List ℕ
+uint16 n = [ n / 256, n % 256 ]
+
+-- §3.4: a variable-length vector whose ceiling is 255 (`<floor..255>`): its length in one
+-- byte, then its contents.
+abbrev pub vector8 : List ℕ → List ℕ
+vector8 v = length v ∷ v
+
+-- ── Labels (ASCII, no trailing NUL: §7.1) ─────────────────────────────────────────────────
+
+-- "tls13 ", the prefix of every label in HkdfLabel.
+abbrev pub tls13_prefix : List ℕ
+tls13_prefix = [ 116, 108, 115, 49, 51, 32 ]
+
+-- "derived"
+abbrev pub label_derived : List ℕ
+label_derived = [ 100, 101, 114, 105, 118, 101, 100 ]
+
+-- "c hs traffic"
+abbrev pub label_c_hs_traffic : List ℕ
+label_c_hs_traffic = [ 99, 32, 104, 115, 32, 116, 114, 97, 102, 102, 105, 99 ]
+
+-- "s hs traffic"
+abbrev pub label_s_hs_traffic : List ℕ
+label_s_hs_traffic = [ 115, 32, 104, 115, 32, 116, 114, 97, 102, 102, 105, 99 ]
+
+-- "c ap traffic"
+abbrev pub label_c_ap_traffic : List ℕ
+label_c_ap_traffic = [ 99, 32, 97, 112, 32, 116, 114, 97, 102, 102, 105, 99 ]
+
+-- "s ap traffic"
+abbrev pub label_s_ap_traffic : List ℕ
+label_s_ap_traffic = [ 115, 32, 97, 112, 32, 116, 114, 97, 102, 102, 105, 99 ]
+
+-- "exp master"
+abbrev pub label_exp_master : List ℕ
+label_exp_master = [ 101, 120, 112, 32, 109, 97, 115, 116, 101, 114 ]
+
+-- "traffic upd"
+abbrev pub label_traffic_upd : List ℕ
+label_traffic_upd = [ 116, 114, 97, 102, 102, 105, 99, 32, 117, 112, 100 ]
+
+-- "key"
+abbrev pub label_key : List ℕ
+label_key = [ 107, 101, 121 ]
+
+-- "iv"
+abbrev pub label_iv : List ℕ
+label_iv = [ 105, 118 ]
+
+-- "finished"
+abbrev pub label_finished : List ℕ
+label_finished = [ 102, 105, 110, 105, 115, 104, 101, 100 ]
+
+-- ── §7.1: HKDF-Expand-Label and Derive-Secret ──────────────────────────────────────────────
+
+-- struct { uint16 length = Length; opaque label<7..255> = "tls13 " + Label;
+--          opaque context<0..255> = Context; } HkdfLabel;
+-- The bounds of the vectors (a label of 1 to 249 bytes, a context of at most 255, a length
+-- below 2^16) are not in the twin: the code refuses arguments outside them.
+abbrev pub hkdf_label : ℕ → List ℕ → List ℕ → List ℕ
+hkdf_label l label context = uint16 l ++ vector8 (tls13_prefix ++ label) ++ vector8 context
+
+-- HKDF-Expand-Label(Secret, Label, Context, Length) = HKDF-Expand(Secret, HkdfLabel, Length)
+abbrev pub expand_label : List ℕ → List ℕ → List ℕ → ℕ → List ℕ
+expand_label secret label context l = hkdf_expand secret (hkdf_label l label context) l
+
+-- §4.1: Transcript-Hash(M1, …, Mn) = Hash(M1 ‖ … ‖ Mn) (no HelloRetryRequest in this profile).
+-- `messages` is the concatenation of the handshake messages, with their headers and without
+-- record headers.
+abbrev pub transcript_hash : List ℕ → List ℕ
+transcript_hash messages = sha384 messages
+
+-- Derive-Secret(Secret, Label, Messages) =
+--     HKDF-Expand-Label(Secret, Label, Transcript-Hash(Messages), Hash.length)
+abbrev pub derive_secret : List ℕ → List ℕ → List ℕ → List ℕ
+derive_secret secret label messages = expand_label secret label (transcript_hash messages) hash_len
+
+-- Derive-Secret given the transcript hash rather than the messages: what an implementation
+-- with a running hash computes (§4.5.3 notes this for Finished). lemmas/Expand.antt states that
+-- the two agree when the hash is that of the messages.
+abbrev pub derive_secret_h : List ℕ → List ℕ → List ℕ → List ℕ
+derive_secret_h secret label hash = expand_label secret label hash hash_len
+
+-- ── §7.1, Figure 5, without PSK ────────────────────────────────────────────────────────────
+
+-- "0": a string of Hash.length bytes set to zero.
+abbrev pub zeros : List ℕ
+zeros = replicate 48 0
+
+-- Early Secret = HKDF-Extract(0, 0): "if PSK is not in use, Early Secret will still be
+-- HKDF-Extract(0, 0)".
+abbrev pub early_secret : List ℕ
+early_secret = hkdf_extract zeros zeros
+
+-- Derive-Secret(., "derived", ""): the salt of the next Extract. The Messages are empty, so the
+-- context is the hash of the empty string, not an empty context.
+abbrev pub derived : List ℕ → List ℕ
+derived secret = derive_secret secret label_derived []
+
+-- Handshake Secret = HKDF-Extract(Derive-Secret(Early Secret, "derived", ""), shared secret).
+-- The shared secret is any byte string (X25519MLKEM768's is 64 bytes).
+abbrev pub handshake_secret : List ℕ → List ℕ
+handshake_secret shared = hkdf_extract (derived early_secret) shared
+
+-- Main Secret = HKDF-Extract(Derive-Secret(Handshake Secret, "derived", ""), 0).
+abbrev pub main_secret : List ℕ → List ℕ
+main_secret hs = hkdf_extract (derived hs) zeros
+
+-- client_handshake_traffic_secret = Derive-Secret(HS, "c hs traffic", ClientHello…ServerHello)
+abbrev pub client_handshake_traffic_secret : List ℕ → List ℕ → List ℕ
+client_handshake_traffic_secret hs messages = derive_secret hs label_c_hs_traffic messages
+
+-- server_handshake_traffic_secret = Derive-Secret(HS, "s hs traffic", ClientHello…ServerHello)
+abbrev pub server_handshake_traffic_secret : List ℕ → List ℕ → List ℕ
+server_handshake_traffic_secret hs messages = derive_secret hs label_s_hs_traffic messages
+
+-- client_application_traffic_secret_0 =
+--     Derive-Secret(Main Secret, "c ap traffic", ClientHello…server Finished)
+abbrev pub client_application_traffic_secret : List ℕ → List ℕ → List ℕ
+client_application_traffic_secret ms messages = derive_secret ms label_c_ap_traffic messages
+
+-- server_application_traffic_secret_0 =
+--     Derive-Secret(Main Secret, "s ap traffic", ClientHello…server Finished)
+abbrev pub server_application_traffic_secret : List ℕ → List ℕ → List ℕ
+server_application_traffic_secret ms messages = derive_secret ms label_s_ap_traffic messages
+
+-- exporter_secret = Derive-Secret(Main Secret, "exp master", ClientHello…server Finished)
+abbrev pub exporter_secret : List ℕ → List ℕ → List ℕ
+exporter_secret ms messages = derive_secret ms label_exp_master messages
+
+-- ── §7.2: the next application traffic secret ──────────────────────────────────────────────
+
+-- application_traffic_secret_N+1 =
+--     HKDF-Expand-Label(application_traffic_secret_N, "traffic upd", "", Hash.length)
+abbrev pub next_traffic_secret : List ℕ → List ℕ
+next_traffic_secret secret = expand_label secret label_traffic_upd [] hash_len
+
+-- ── §7.3: traffic keys ─────────────────────────────────────────────────────────────────────
+
+-- [sender]_write_key = HKDF-Expand-Label(Secret, "key", "", key_length), AES-256: 32 bytes.
+abbrev pub traffic_key : List ℕ → List ℕ
+traffic_key secret = expand_label secret label_key [] 32
+
+-- [sender]_write_iv = HKDF-Expand-Label(Secret, "iv", "", iv_length), AES-GCM: 12 bytes.
+abbrev pub traffic_iv : List ℕ → List ℕ
+traffic_iv secret = expand_label secret label_iv [] 12
+
+-- ── §4.5.3: Finished ───────────────────────────────────────────────────────────────────────
+
+-- finished_key = HKDF-Expand-Label(BaseKey, "finished", "", Hash.length)
+abbrev pub finished_key : List ℕ → List ℕ
+finished_key base = expand_label base label_finished [] hash_len
+
+-- verify_data given the finished key and the transcript hash, as a running hash computes it:
+-- HMAC(finished_key, hash).
+abbrev pub verify_data_h : List ℕ → List ℕ → List ℕ
+verify_data_h fk hash = hmac_sha384 fk hash
+
+-- verify_data = HMAC(finished_key, Transcript-Hash(Handshake Context, Certificate*,
+-- CertificateVerify*)), with the finished_key of BaseKey; `messages` is that concatenation.
+abbrev pub verify_data : List ℕ → List ℕ → List ℕ
+verify_data base messages = verify_data_h (finished_key base) (transcript_hash messages)

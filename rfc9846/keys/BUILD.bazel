@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin: the TLS 1.3 key schedule over SHA-384 (RFC 9846 §7.1–§7.3 and §4.5.3), on HKDF
+# (RFC 5869 §2.2–§2.3) over the twin of HMAC-SHA-384 and SHA-384 in @rattle_sha2//fips180, in
+# AnTT (specs/). The contracts of //keys cite it. lemmas/ holds facts about the twin that cite
+# no goal, and its known-answer tests. It depends on fips180 only, not on the AES/GCM chain.
+rattle_library(
+    name = "rfc9846keys",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_sha2//fips180",
+    ],
+    visibility = ["//visibility:public"],
+)

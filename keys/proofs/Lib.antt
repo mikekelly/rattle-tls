@@ -1,0 +1,87 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleGenerated.Prelude use bit_or, bit_xor, length, take, ◌++◌, ◌≡◌, ◌↔◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff
+from native.List use elements, lengths, take-length
+from std.List use List, [], append-nil, append_assoc, head-eq_of_cons-eq, tail-eq_of_cons-eq, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9846keys.specs.KeySchedule use expand_label
+from Rattle.rfc9846keys.specs.Lemmas.Expand use expand_label-one
+from Rattle.tls13keys.crate.needs use
+    append-returns-goal, expand_label-returns-clause-derives-goal,
+    verify_finished-loop-i-preserved-goal
+
+pub ruleset default_tactic = (auto, with_elements, with_lists, take_next, append_assoc, append-nil, elements, lengths)
+
+-- Two lists as long as each other, each with one more element, are equal only if the lists
+-- and the elements are.
+pub snoc-inj : (a b : List ℕ) (x y : ℕ) → length a ≡ length b → a ++ [ x ] ≡ b ++ [ y ]
+    → (a ≡ b) × (x ≡ y)
+snoc-inj [] [] x y _ h = (refl, head-eq_of_cons-eq h)
+snoc-inj [] (b ∷ bs) x y l h = absurd (omega only (l))
+snoc-inj (a ∷ xs) [] x y l h = absurd (omega only (l))
+snoc-inj (a ∷ xs) (b ∷ bs) x y l h =
+    let r = snoc-inj xs bs x y (omega only (l)) (tail-eq_of_cons-eq h) in
+    (λ i. head-eq_of_cons-eq h i ∷ r.0 i, r.1)
+
+-- One step of the comparison: the accumulated OR of XORs stays zero exactly when the prefixes
+-- still agree.
+pub snoc-iff : (d x y : ℕ) (a b : List ℕ) → length a ≡ length b → ((d ≡ 0) ↔ (a ≡ b))
+    → (bit_or d (bit_xor x y) ≡ 0) ↔ (a ++ [ x ] ≡ b ++ [ y ])
+snoc-iff d x y a b l iff =
+    ( λ h.
+        let both = (bit_or-eq-zero_iff d (bit_xor x y)).0 h in
+        let ab : a ≡ b = iff.0 both.0 in
+        let xy : x ≡ y = (bit_xor-eq-zero_iff x y).0 both.1 in
+        ap (λ s. s ++ [ x ]) ab ∙ ap (λ z. b ++ [ z ]) xy
+    , λ h.
+        let parts = snoc-inj a b x y l h in
+        (bit_or-eq-zero_iff d (bit_xor x y)).1 (iff.1 parts.0, (bit_xor-eq-zero_iff x y).1 parts.1) )
+
+-- At the loop's end i is the length of bytes, all of which have been appended.
+pub append-returns {𝓁} : append-returns-goal {𝓁}
+append-returns known =
+  let inv = known.loop-i.invariant in
+  let at_end : known.loop-i.i ≡ length known.args.bytes.now =
+    omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+  let whole : take known.loop-i.i known.args.bytes.now ≡ known.args.bytes.now =
+    ap (λ n. take n known.args.bytes.now) at_end ∙ take-length known.args.bytes.now in
+  known.end-out ∙ inv.1 ∙ ap (λ t. known.args.out.old ++ t) whole
+
+-- The copied prefix of T(1) is Expand-Label, by the twin's one-block lemma.
+pub expand_label-returns-clause-derives {𝓁} : expand_label-returns-clause-derives-goal {𝓁}
+expand_label-returns-clause-derives known _ =
+  let n = known.len-n.result in
+  let n_is : n ≡ length known.args.out.old = known.len-n.ensures.value in
+  let le : n ≤ 48 = omega (known.if-len-gt48.is, known.len-4.ensures.value, n_is) in
+  let picked : known.index.result.now ≡ take n known.borrow-expand_block.new = known.index.ensures.value in
+  known.end-out ∙ known.copy_from_slice.ensures.value ∙ picked
+    ∙ ap (λ t. take n t) known.expand_block.ensures.value
+    ∙ sym (expand_label-one known.args.secret.now known.args.label.now known.args.context.now n le)
+    ∙ ap (λ m. expand_label known.args.secret.now known.args.label.now known.args.context.now m) n_is
+
+-- One more byte compared: the invariant's equivalence moves along take_next.
+pub verify_finished-loop-i-preserved {𝓁} : verify_finished-loop-i-preserved-goal {𝓁}
+verify_finished-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let e = known.borrow-hmac_sha384.new in
+  let r = known.args.received.now in
+  let i = known.loop-i.i in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  let te : take known.i.result e ≡ take i e ++ [ known.element-expected.value ] =
+    ap (λ k. take k e) next ∙ take_next e i known.element-expected.is in
+  let tr : take known.i.result r ≡ take i r ++ [ known.element-received.value ] =
+    ap (λ k. take k r) next ∙ take_next r i known.element-received.is in
+  let lens : length (take i e) ≡ length (take i r) =
+    grind (lengths, inv.0, inv.1, known.ranges-returned-expected.expected-length) in
+  let step = snoc-iff known.loop-i.diff known.element-expected.value known.element-received.value
+    (take i e) (take i r) lens inv.3 in
+  let d : known.diff.result ≡ bit_or known.loop-i.diff (bit_xor known.element-expected.value known.element-received.value) =
+    known.diff.is in
+  ( omega (inv.0, known.loop-i-test.is, next), inv.1, inv.2,
+    ( λ h. te ∙ step.0 (sym d ∙ h) ∙ sym tr
+    , λ h. d ∙ step.1 (sym te ∙ h ∙ tr) ) )

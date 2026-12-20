@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tls13keys.crate.given use append-given, verify_finished-given
+from RattleGenerated.Prelude use length, take, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ◌↔◌
+from Rattle.fips180.specs.Hmac use hmac_sha384
+
+-- out is what it was, followed by the first i bytes of bytes.
+abbrev pub append {𝓁} : append-given {𝓁, _}
+append = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.out.old ≡ now.args.out.old ++ take now.i now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+-- diff is zero exactly when the first i bytes of the expected and the received values agree.
+abbrev pub verify_finished {𝓁} : verify_finished-given {𝓁, _}
+verify_finished = record {
+  loop-i = λ now. (now.i ≤ 48) × (length now.received.now ≡ 48)
+    × (now.expected ≡ hmac_sha384 now.finished_key.now now.transcript_hash.now)
+    × ((now.diff ≡ 0) ↔ (take now.i now.expected ≡ take now.i now.received.now));
+  loop-i-measure = λ now. 48 - now.i;
+}

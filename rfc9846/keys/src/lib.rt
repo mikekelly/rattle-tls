@@ -1,0 +1,7 @@
+//! The TLS 1.3 key schedule over SHA-384 (RFC 9846 §7.1–§7.3, §4.5.3) and HKDF (RFC 5869),
+//! as a specification. This crate has no code: its `specs/` hold the twin that the contracts
+//! of `tls13keys` cite, as `Rattle.rfc9846keys.specs.Hkdf` and
+//! `Rattle.rfc9846keys.specs.KeySchedule`, and its `lemmas/` facts about the twin and its
+//! known answers.
+
+#![targets("x86_64-linux")]

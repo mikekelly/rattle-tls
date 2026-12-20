@@ -1,0 +1,152 @@
+-- Known answers for the twin, each proved by `refl`: AnTT's kernel computes the twin on the
+-- values. Unless a comment says otherwise, every value comes from a real TLS_AES_256_GCM_SHA384
+-- session, The Illustrated TLS 1.3 Connection (syncsynchalt/illustrated-tls13 67adca0, MIT;
+-- deterministic patched OpenSSL, classical X25519), whose secrets were checked against its
+-- keylog by an independent Python model; testdata/illustrated-tls13/ holds its captures and
+-- keylog (the shared secret and the two published transcript hashes are also pinned in
+-- tests/illustrated.py; certificate_verify_hash and the Finished values were computed from the
+-- captures, and each Finished value equals the body of the captured Finished message).
+--
+-- The three contexts that a schedule most easily confuses are all pinned here: the `derived`
+-- steps hash the empty string (kat-derived-early, kat-handshake_secret, kat-main_secret), the
+-- last Extract takes 48 zero bytes (kat-main_secret), and `key`, `iv`, `finished` and
+-- `traffic upd` take the empty context (kat-traffic_key, kat-traffic_iv, the Finished KATs,
+-- kat-next_traffic_secret).
+--
+-- Transcript hashes (SHA-384 of the handshake messages without record headers, RFC 9846 §4.1),
+-- from the captures: hello_hash = ClientHello ‖ ServerHello; handshake_hash = ClientHello …
+-- server Finished; certificate_verify_hash = ClientHello … server CertificateVerify.
+
+from native.List use replicate
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from Rattle.rfc9846keys.specs.Hkdf use hkdf_expand, hkdf_extract
+from Rattle.rfc9846keys.specs.KeySchedule use
+    derive_secret_h, derived, early_secret, finished_key, handshake_secret, label_c_ap_traffic,
+    label_c_hs_traffic, label_exp_master, label_s_ap_traffic, label_s_hs_traffic, main_secret,
+    next_traffic_secret, traffic_iv, traffic_key, verify_data_h
+from Prim.Native.Nat use ℕ
+
+-- The X25519 shared secret.
+abbrev pub shared_secret : List ℕ
+shared_secret = [ 223, 74, 41, 27, 170, 30, 183, 207, 166, 147, 75, 41, 180, 116, 186, 173, 38, 151, 226, 159, 31, 146, 13, 204, 119, 200, 160, 160, 136, 68, 118, 36 ]
+
+-- SHA-384(ClientHello ‖ ServerHello).
+abbrev pub hello_hash : List ℕ
+hello_hash = [ 224, 95, 100, 252, 208, 130, 189, 176, 220, 228, 115, 173, 246, 105, 194, 118, 159, 37, 122, 28, 117, 165, 27, 120, 135, 70, 139, 94, 14, 122, 125, 228, 244, 211, 69, 85, 17, 32, 119, 241, 110, 7, 144, 25, 213, 168, 69, 189 ]
+
+-- SHA-384(ClientHello … server Finished).
+abbrev pub handshake_hash : List ℕ
+handshake_hash = [ 250, 104, 0, 22, 154, 107, 170, 193, 145, 89, 82, 79, 167, 185, 114, 27, 65, 190, 60, 157, 182, 243, 249, 63, 165, 255, 126, 61, 179, 236, 226, 4, 210, 180, 86, 197, 16, 70, 228, 14, 197, 49, 44, 85, 168, 97, 38, 245 ]
+
+-- SHA-384(ClientHello … server CertificateVerify), computed from the captures.
+abbrev pub certificate_verify_hash : List ℕ
+certificate_verify_hash = [ 229, 10, 34, 48, 119, 25, 174, 74, 21, 124, 235, 212, 36, 51, 27, 6, 4, 144, 195, 81, 36, 78, 21, 216, 214, 55, 85, 24, 167, 76, 85, 91, 14, 188, 166, 167, 146, 158, 106, 207, 196, 132, 93, 79, 110, 192, 185, 185 ]
+
+-- Early Secret.
+abbrev pub early : List ℕ
+early = [ 126, 232, 32, 111, 85, 112, 2, 62, 109, 199, 81, 158, 177, 7, 59, 196, 231, 145, 173, 55, 181, 195, 130, 170, 16, 186, 24, 226, 53, 126, 113, 105, 113, 249, 54, 47, 44, 47, 226, 167, 107, 253, 120, 223, 236, 78, 169, 181 ]
+
+-- Derive-Secret(Early Secret, "derived", "").
+abbrev pub derived_early : List ℕ
+derived_early = [ 21, 145, 218, 197, 203, 191, 3, 48, 164, 168, 77, 233, 199, 83, 51, 14, 146, 208, 31, 10, 136, 33, 75, 68, 100, 151, 47, 214, 104, 4, 158, 147, 229, 47, 43, 22, 250, 217, 34, 253, 192, 88, 68, 120, 66, 143, 40, 43 ]
+
+-- Handshake Secret.
+abbrev pub handshake : List ℕ
+handshake = [ 189, 187, 232, 117, 116, 148, 190, 242, 13, 233, 50, 89, 130, 148, 234, 101, 181, 230, 191, 109, 197, 192, 42, 150, 10, 45, 226, 234, 169, 176, 124, 146, 144, 120, 210, 202, 160, 147, 98, 49, 195, 141, 23, 37, 241, 121, 210, 153 ]
+
+-- server_handshake_traffic_secret.
+abbrev pub server_hs_traffic : List ℕ
+server_hs_traffic = [ 35, 50, 61, 160, 49, 99, 75, 36, 29, 211, 125, 97, 3, 43, 98, 164, 244, 80, 88, 77, 31, 127, 71, 152, 59, 162, 247, 204, 12, 220, 195, 154, 104, 244, 129, 242, 176, 25, 249, 64, 58, 48, 81, 144, 138, 93, 22, 34 ]
+
+-- client_handshake_traffic_secret.
+abbrev pub client_hs_traffic : List ℕ
+client_hs_traffic = [ 219, 137, 210, 214, 223, 14, 132, 254, 215, 74, 34, 136, 248, 253, 77, 9, 89, 247, 144, 255, 35, 148, 108, 223, 76, 38, 216, 94, 81, 190, 189, 66, 174, 24, 69, 1, 151, 47, 141, 48, 196, 163, 228, 163, 105, 61, 14, 240 ]
+
+-- Main Secret.
+abbrev pub main : List ℕ
+main = [ 41, 49, 32, 158, 27, 120, 64, 225, 109, 13, 107, 253, 75, 218, 17, 2, 243, 169, 132, 241, 22, 45, 196, 80, 249, 96, 102, 84, 244, 91, 213, 93, 156, 184, 133, 122, 141, 20, 181, 155, 152, 215, 37, 15, 238, 85, 211, 195 ]
+
+-- server_application_traffic_secret_0.
+abbrev pub server_ap_traffic : List ℕ
+server_ap_traffic = [ 134, 201, 103, 253, 119, 71, 163, 106, 6, 133, 180, 237, 141, 14, 107, 76, 2, 180, 221, 175, 60, 210, 148, 170, 68, 233, 246, 176, 24, 59, 249, 17, 232, 154, 24, 155, 165, 223, 215, 31, 204, 255, 181, 204, 22, 73, 1, 248 ]
+
+-- Early Secret = HKDF-Extract(0, 0) (§7.1).
+pub kat-early_secret : early_secret ≡ [ 126, 232, 32, 111, 85, 112, 2, 62, 109, 199, 81, 158, 177, 7, 59, 196, 231, 145, 173, 55, 181, 195, 130, 170, 16, 186, 24, 226, 53, 126, 113, 105, 113, 249, 54, 47, 44, 47, 226, 167, 107, 253, 120, 223, 236, 78, 169, 181 ]
+unfolding replicate
+kat-early_secret = refl
+
+-- Derive-Secret(Early Secret, "derived", ""): the context is SHA-384 of the empty string.
+pub kat-derived-early : derived early ≡ [ 21, 145, 218, 197, 203, 191, 3, 48, 164, 168, 77, 233, 199, 83, 51, 14, 146, 208, 31, 10, 136, 33, 75, 68, 100, 151, 47, 214, 104, 4, 158, 147, 229, 47, 43, 22, 250, 217, 34, 253, 192, 88, 68, 120, 66, 143, 40, 43 ]
+unfolding replicate
+kat-derived-early = refl
+
+-- Handshake Secret = HKDF-Extract(derived, shared secret).
+pub kat-extract-handshake : hkdf_extract derived_early shared_secret ≡ [ 189, 187, 232, 117, 116, 148, 190, 242, 13, 233, 50, 89, 130, 148, 234, 101, 181, 230, 191, 109, 197, 192, 42, 150, 10, 45, 226, 234, 169, 176, 124, 146, 144, 120, 210, 202, 160, 147, 98, 49, 195, 141, 23, 37, 241, 121, 210, 153 ]
+unfolding replicate
+kat-extract-handshake = refl
+
+-- The whole chain from the shared secret to the Handshake Secret.
+pub kat-handshake_secret : handshake_secret shared_secret ≡ [ 189, 187, 232, 117, 116, 148, 190, 242, 13, 233, 50, 89, 130, 148, 234, 101, 181, 230, 191, 109, 197, 192, 42, 150, 10, 45, 226, 234, 169, 176, 124, 146, 144, 120, 210, 202, 160, 147, 98, 49, 195, 141, 23, 37, 241, 121, 210, 153 ]
+unfolding replicate
+kat-handshake_secret = refl
+
+-- Derive-Secret(Handshake Secret, "c hs traffic", ClientHello…ServerHello).
+pub kat-client_handshake_traffic_secret : derive_secret_h handshake label_c_hs_traffic hello_hash ≡ [ 219, 137, 210, 214, 223, 14, 132, 254, 215, 74, 34, 136, 248, 253, 77, 9, 89, 247, 144, 255, 35, 148, 108, 223, 76, 38, 216, 94, 81, 190, 189, 66, 174, 24, 69, 1, 151, 47, 141, 48, 196, 163, 228, 163, 105, 61, 14, 240 ]
+unfolding replicate
+kat-client_handshake_traffic_secret = refl
+
+-- Derive-Secret(Handshake Secret, "s hs traffic", ClientHello…ServerHello).
+pub kat-server_handshake_traffic_secret : derive_secret_h handshake label_s_hs_traffic hello_hash ≡ [ 35, 50, 61, 160, 49, 99, 75, 36, 29, 211, 125, 97, 3, 43, 98, 164, 244, 80, 88, 77, 31, 127, 71, 152, 59, 162, 247, 204, 12, 220, 195, 154, 104, 244, 129, 242, 176, 25, 249, 64, 58, 48, 81, 144, 138, 93, 22, 34 ]
+unfolding replicate
+kat-server_handshake_traffic_secret = refl
+
+-- Main Secret = HKDF-Extract(Derive-Secret(Handshake Secret, "derived", ""), 0).
+pub kat-main_secret : main_secret handshake ≡ [ 41, 49, 32, 158, 27, 120, 64, 225, 109, 13, 107, 253, 75, 218, 17, 2, 243, 169, 132, 241, 22, 45, 196, 80, 249, 96, 102, 84, 244, 91, 213, 93, 156, 184, 133, 122, 141, 20, 181, 155, 152, 215, 37, 15, 238, 85, 211, 195 ]
+unfolding replicate
+kat-main_secret = refl
+
+-- Derive-Secret(Main Secret, "c ap traffic", ClientHello…server Finished).
+pub kat-client_application_traffic_secret : derive_secret_h main label_c_ap_traffic handshake_hash ≡ [ 158, 71, 175, 39, 203, 96, 216, 24, 169, 234, 125, 35, 60, 181, 237, 76, 197, 37, 252, 215, 70, 20, 251, 36, 176, 238, 89, 172, 184, 229, 170, 127, 248, 216, 139, 137, 121, 33, 20, 32, 143, 236, 41, 26, 111, 169, 107, 173 ]
+unfolding replicate
+kat-client_application_traffic_secret = refl
+
+-- Derive-Secret(Main Secret, "s ap traffic", ClientHello…server Finished).
+pub kat-server_application_traffic_secret : derive_secret_h main label_s_ap_traffic handshake_hash ≡ [ 134, 201, 103, 253, 119, 71, 163, 106, 6, 133, 180, 237, 141, 14, 107, 76, 2, 180, 221, 175, 60, 210, 148, 170, 68, 233, 246, 176, 24, 59, 249, 17, 232, 154, 24, 155, 165, 223, 215, 31, 204, 255, 181, 204, 22, 73, 1, 248 ]
+unfolding replicate
+kat-server_application_traffic_secret = refl
+
+-- Derive-Secret(Main Secret, "exp master", ClientHello…server Finished).
+pub kat-exporter_secret : derive_secret_h main label_exp_master handshake_hash ≡ [ 93, 161, 109, 216, 50, 93, 216, 39, 158, 69, 53, 54, 51, 132, 217, 173, 13, 190, 55, 5, 56, 252, 58, 215, 78, 83, 213, 51, 183, 122, 195, 94, 224, 114, 213, 108, 144, 135, 19, 68, 230, 133, 124, 203, 46, 252, 158, 20 ]
+unfolding replicate
+kat-exporter_secret = refl
+
+-- The server handshake write key (§7.3), 32 bytes.
+pub kat-traffic_key : traffic_key server_hs_traffic ≡ [ 159, 19, 87, 92, 227, 248, 207, 193, 223, 100, 167, 124, 234, 255, 232, 151, 0, 180, 146, 173, 49, 180, 250, 176, 28, 71, 146, 190, 27, 38, 107, 127 ]
+unfolding replicate
+kat-traffic_key = refl
+
+-- The server handshake write IV (§7.3), 12 bytes.
+pub kat-traffic_iv : traffic_iv server_hs_traffic ≡ [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ]
+unfolding replicate
+kat-traffic_iv = refl
+
+-- The server Finished's verify_data (§4.5.3), BaseKey server_handshake_traffic_secret; the value is the body of the trace's server Finished.
+pub kat-server-finished : verify_data_h (finished_key server_hs_traffic) certificate_verify_hash ≡ [ 126, 48, 238, 204, 182, 178, 59, 230, 198, 202, 54, 57, 146, 232, 66, 218, 135, 126, 230, 71, 21, 174, 127, 192, 207, 135, 249, 229, 3, 33, 130, 181, 187, 72, 209, 227, 63, 153, 121, 5, 90, 22, 12, 141, 187, 177, 86, 156 ]
+unfolding replicate
+kat-server-finished = refl
+
+-- The client Finished's verify_data (§4.5.3), BaseKey client_handshake_traffic_secret, no client authentication; the value is the body of the trace's client Finished.
+pub kat-client-finished : verify_data_h (finished_key client_hs_traffic) handshake_hash ≡ [ 191, 245, 106, 103, 27, 108, 101, 157, 10, 124, 93, 209, 132, 40, 245, 139, 221, 56, 177, 132, 163, 206, 52, 45, 159, 222, 149, 203, 213, 5, 111, 125, 167, 145, 142, 227, 32, 234, 183, 169, 58, 189, 143, 28, 2, 69, 77, 39 ]
+unfolding replicate
+kat-client-finished = refl
+
+-- server_application_traffic_secret_1 (§7.2). The trace has no KeyUpdate: this value is from an independent Python model (hashlib and hmac of the standard library), not from the trace.
+pub kat-next_traffic_secret : next_traffic_secret server_ap_traffic ≡ [ 90, 119, 106, 133, 230, 103, 169, 45, 215, 225, 231, 83, 182, 249, 188, 198, 134, 20, 84, 155, 85, 43, 110, 239, 12, 234, 109, 128, 103, 143, 196, 44, 30, 57, 194, 49, 249, 236, 232, 224, 220, 101, 188, 88, 89, 11, 123, 109 ]
+unfolding replicate
+kat-next_traffic_secret = refl
+
+-- The general HKDF-Expand (RFC 5869 §2.3) over three blocks, L = 100, PRK the Early Secret and info the ASCII "rattle-tls hkdf_expand, three blocks"; the value is from `cryptography` 46.0.5 HKDFExpand(SHA384). It pins T(2) and T(3), which the code never computes.
+pub kat-hkdf_expand-three-blocks : hkdf_expand early [ 114, 97, 116, 116, 108, 101, 45, 116, 108, 115, 32, 104, 107, 100, 102, 95, 101, 120, 112, 97, 110, 100, 44, 32, 116, 104, 114, 101, 101, 32, 98, 108, 111, 99, 107, 115 ] 100 ≡ [ 212, 214, 187, 190, 151, 62, 112, 200, 199, 210, 12, 15, 118, 202, 231, 62, 184, 2, 145, 53, 32, 193, 89, 213, 238, 42, 236, 146, 125, 191, 31, 232, 192, 175, 30, 221, 45, 98, 7, 248, 225, 99, 61, 29, 79, 248, 120, 238, 134, 132, 43, 236, 24, 41, 187, 67, 122, 139, 239, 77, 193, 193, 234, 215, 207, 206, 117, 97, 43, 181, 138, 152, 56, 78, 102, 10, 180, 226, 226, 236, 106, 166, 108, 168, 185, 119, 245, 201, 163, 8, 201, 97, 234, 120, 103, 94, 48, 154, 130, 218 ]
+unfolding replicate
+kat-hkdf_expand-three-blocks = refl

@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The TLS 1.3 key schedule over SHA-384 (RFC 9846 §7.1–§7.3, §4.5.3): HKDF-Extract, one-block
+# HKDF-Expand, HKDF-Expand-Label, Derive-Secret, the 1-RTT schedule without PSK, traffic keys
+# and IVs, Finished and the next traffic secret, on rattle-sha2's proved HMAC-SHA-384 and
+# SHA-384, with contracts proved against the twin in //rfc9846/keys.
+rattle_library(
+    name = "tls13keys",
+    deps = [
+        "//rfc9846/keys:rfc9846keys",
+        "@rattle//library/std",
+        "@rattle_sha2//fips180",
+        "@rattle_sha2//sha2",
+    ],
+    visibility = ["//visibility:public"],
+)

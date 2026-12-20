@@ -1,0 +1,295 @@
+//! The TLS 1.3 key schedule for TLS_AES_256_GCM_SHA384 (RFC 9846 §7.1–§7.3 and §4.5.3), on
+//! HKDF with SHA-384 (RFC 5869), over rattle-sha2's proved `hmac_sha384` and `sha384`.
+//!
+//! - `hkdf_extract`: HKDF-Extract (RFC 5869 §2.2).
+//! - `expand_label`, `derive_secret`: HKDF-Expand-Label and Derive-Secret given the transcript
+//!   hash (§7.1), refusing arguments outside HkdfLabel's bounds and leaving the output unchanged.
+//! - `early_secret`, `handshake_secret`, `main_secret`: the left side of Figure 5 without PSK.
+//! - `client_handshake_traffic_secret`, `server_handshake_traffic_secret`,
+//!   `client_application_traffic_secret`, `server_application_traffic_secret`,
+//!   `exporter_secret`: the five derived secrets of the 1-RTT schedule, given transcript hashes.
+//! - `traffic_key`, `traffic_iv` (§7.3), `next_traffic_secret` (§7.2).
+//! - `finished_key`, `verify_data`, `verify_finished` (§4.5.3).
+//!
+//! Each contract is an equality with the twin, `Rattle.rfc9846keys.specs` (crate
+//! `rfc9846keys`). HKDF-Expand is deliberately restricted to one HMAC block (an output of at
+//! most 48 bytes), which covers every derivation of this profile, KeyUpdate included; the twin's
+//! `hkdf_expand` is the general one of RFC 5869, and `lemmas/Expand.antt` there proves that it
+//! is the first L bytes of T(1) when L ≤ 48.
+//!
+//! Source-level shape: no branch or index depends on a secret. The branches are on public
+//! lengths (refusals), and `verify_finished` compares all 48 bytes by an OR of XORs and branches
+//! once, on the result. Constant time is not claimed, and nothing is wiped.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { use Rattle.rfc9846keys.specs.Hkdf as hkdf };
+ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
+ghost { use Rattle.fips180.specs.Hmac as hmac_spec };
+
+/// Appends `bytes` to `out`. (The loop of rattle-composite-mldsa's `combiner::append`.)
+fn append(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(bytes[i]);
+        i += 1;
+    }
+}
+
+/// HkdfLabel (RFC 9846 §7.1) for an output of `l` bytes, followed by the octet 0x01 that ends
+/// the input of T(1) (RFC 5869 §2.3).
+fn label_input(l: usize, label: &[u8], context: &[u8]) -> Vec<u8>
+    requires { (l ≤ 48) × (length label.now ≤ 249) × (length context.now ≤ 255) }
+    ensures { result ≡ rfc.hkdf_label l label.now context.now ++ [ 1 ] }
+{
+    // "tls13 "
+    let prefix: [u8; 6] = [116, 108, 115, 49, 51, 32];
+    let mut input: Vec<u8> = Vec::new();
+    input.push((l / 256) as u8);
+    input.push((l % 256) as u8);
+    input.push((6 + label.len()) as u8);
+    append(&mut input, &prefix);
+    append(&mut input, label);
+    input.push(context.len() as u8);
+    append(&mut input, context);
+    input.push(1u8);
+    input
+}
+
+/// T(1) = HMAC-SHA-384(secret, HkdfLabel ‖ 0x01): the one block of HKDF-Expand-Label that
+/// this crate computes.
+fn expand_block(secret: &[u8; 48], label: &[u8], context: &[u8], l: usize, t: &mut [u8; 48])
+    requires { (l ≤ 48) × (length label.now ≤ 249) × (length context.now ≤ 255) }
+    ensures { t.new ≡ hmac_spec.hmac_sha384 secret.now (rfc.hkdf_label l label.now context.now ++ [ 1 ]) }
+{
+    let input = label_input(l, label, context);
+    sha2::hmac_sha384(secret, input.as_slice(), t);
+}
+
+/// HKDF-Expand-Label(secret, label, context, 48), for an argument within HkdfLabel's bounds.
+fn expand_label_48(secret: &[u8; 48], label: &[u8], context: &[u8], out: &mut [u8; 48])
+    requires { (length label.now ≤ 249) × (length context.now ≤ 255) }
+    ensures { out.new ≡ rfc.expand_label secret.now label.now context.now 48 }
+{
+    expand_block(secret, label, context, 48, out);
+}
+
+/// HKDF-Extract(salt, IKM) = HMAC-SHA-384(salt, IKM) (RFC 5869 §2.2).
+pub fn hkdf_extract(salt: &[u8], ikm: &[u8], out: &mut [u8; 48])
+    ensures { out.new ≡ hkdf.hkdf_extract salt.now ikm.now }
+{
+    sha2::hmac_sha384(salt, ikm, out);
+}
+
+/// HKDF-Expand-Label(secret, label, context, out.len()) (RFC 9846 §7.1), into `out`. It refuses,
+/// returning false and leaving `out` unchanged, unless the label has 1 to 249 bytes (HkdfLabel's
+/// label is "tls13 " ‖ label, of 7 to 255 bytes), the context at most 255, and `out` at most 48
+/// (one HMAC block, which covers every derivation of TLS_AES_256_GCM_SHA384).
+pub fn expand_label(secret: &[u8; 48], label: &[u8], context: &[u8], out: &mut [u8]) -> bool
+    ensures accepts {
+        (result ≡ true)
+          ↔ ((1 ≤ length label.now) × (length label.now ≤ 249) × (length context.now ≤ 255) × (length out.old ≤ 48))
+    }
+    ensures derives { result ≡ true → out.new ≡ rfc.expand_label secret.now label.now context.now (length out.old) }
+    ensures keeps { result ≡ false → out.new ≡ out.old }
+{
+    if label.len() < 1 {
+        return false;
+    }
+    if label.len() > 249 {
+        return false;
+    }
+    if context.len() > 255 {
+        return false;
+    }
+    if out.len() > 48 {
+        return false;
+    }
+    let n = out.len();
+    let mut t = [0u8; 48];
+    expand_block(secret, label, context, n, &mut t);
+    out.copy_from_slice(&t[..n]);
+    true
+}
+
+/// Derive-Secret given the transcript hash: HKDF-Expand-Label(secret, label, transcript_hash, 48)
+/// (RFC 9846 §7.1). It refuses, returning false and leaving `out` unchanged, unless the label has
+/// 1 to 249 bytes. When transcript_hash is SHA-384 of some messages, the twin's
+/// `derive_secret-of-hash` says that this is Derive-Secret(secret, label, messages).
+pub fn derive_secret(secret: &[u8; 48], label: &[u8], transcript_hash: &[u8; 48], out: &mut [u8; 48]) -> bool
+    ensures accepts { (result ≡ true) ↔ ((1 ≤ length label.now) × (length label.now ≤ 249)) }
+    ensures derives { result ≡ true → out.new ≡ rfc.expand_label secret.now label.now transcript_hash.now 48 }
+    ensures keeps { result ≡ false → out.new ≡ out.old }
+{
+    if label.len() < 1 {
+        return false;
+    }
+    if label.len() > 249 {
+        return false;
+    }
+    expand_label_48(secret, label, transcript_hash, out);
+    true
+}
+
+/// Derive-Secret(secret, "derived", ""): the salt of the next Extract, over SHA-384 of the empty
+/// string.
+fn derived(secret: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derived secret.now }
+{
+    let empty: [u8; 0] = [];
+    let mut empty_hash = [0u8; 48];
+    sha2::sha384(&empty, &mut empty_hash);
+    // "derived"
+    let label: [u8; 7] = [100, 101, 114, 105, 118, 101, 100];
+    expand_label_48(secret, &label, &empty_hash, out);
+}
+
+/// Early Secret = HKDF-Extract(0, 0), without PSK (RFC 9846 §7.1).
+pub fn early_secret(out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.early_secret }
+{
+    let zeros = [0u8; 48];
+    hkdf_extract(&zeros, &zeros, out);
+}
+
+/// Handshake Secret = HKDF-Extract(Derive-Secret(Early Secret, "derived", ""), shared), for a
+/// shared secret of any length (X25519MLKEM768's has 64 bytes).
+pub fn handshake_secret(shared: &[u8], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.handshake_secret shared.now }
+{
+    let mut early = [0u8; 48];
+    early_secret(&mut early);
+    let mut salt = [0u8; 48];
+    derived(&early, &mut salt);
+    hkdf_extract(&salt, shared, out);
+}
+
+/// Main Secret = HKDF-Extract(Derive-Secret(Handshake Secret, "derived", ""), 0).
+pub fn main_secret(handshake_secret: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.main_secret handshake_secret.now }
+{
+    let mut salt = [0u8; 48];
+    derived(handshake_secret, &mut salt);
+    let zeros = [0u8; 48];
+    hkdf_extract(&salt, &zeros, out);
+}
+
+/// client_handshake_traffic_secret = Derive-Secret(Handshake Secret, "c hs traffic",
+/// ClientHello…ServerHello), given that transcript's hash.
+pub fn client_handshake_traffic_secret(handshake_secret: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derive_secret_h handshake_secret.now rfc.label_c_hs_traffic transcript_hash.now }
+{
+    let label: [u8; 12] = [99, 32, 104, 115, 32, 116, 114, 97, 102, 102, 105, 99];
+    expand_label_48(handshake_secret, &label, transcript_hash, out);
+}
+
+/// server_handshake_traffic_secret = Derive-Secret(Handshake Secret, "s hs traffic",
+/// ClientHello…ServerHello), given that transcript's hash.
+pub fn server_handshake_traffic_secret(handshake_secret: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derive_secret_h handshake_secret.now rfc.label_s_hs_traffic transcript_hash.now }
+{
+    let label: [u8; 12] = [115, 32, 104, 115, 32, 116, 114, 97, 102, 102, 105, 99];
+    expand_label_48(handshake_secret, &label, transcript_hash, out);
+}
+
+/// client_application_traffic_secret_0 = Derive-Secret(Main Secret, "c ap traffic",
+/// ClientHello…server Finished), given that transcript's hash.
+pub fn client_application_traffic_secret(main_secret: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derive_secret_h main_secret.now rfc.label_c_ap_traffic transcript_hash.now }
+{
+    let label: [u8; 12] = [99, 32, 97, 112, 32, 116, 114, 97, 102, 102, 105, 99];
+    expand_label_48(main_secret, &label, transcript_hash, out);
+}
+
+/// server_application_traffic_secret_0 = Derive-Secret(Main Secret, "s ap traffic",
+/// ClientHello…server Finished), given that transcript's hash.
+pub fn server_application_traffic_secret(main_secret: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derive_secret_h main_secret.now rfc.label_s_ap_traffic transcript_hash.now }
+{
+    let label: [u8; 12] = [115, 32, 97, 112, 32, 116, 114, 97, 102, 102, 105, 99];
+    expand_label_48(main_secret, &label, transcript_hash, out);
+}
+
+/// exporter_secret = Derive-Secret(Main Secret, "exp master", ClientHello…server Finished),
+/// given that transcript's hash.
+pub fn exporter_secret(main_secret: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.derive_secret_h main_secret.now rfc.label_exp_master transcript_hash.now }
+{
+    let label: [u8; 10] = [101, 120, 112, 32, 109, 97, 115, 116, 101, 114];
+    expand_label_48(main_secret, &label, transcript_hash, out);
+}
+
+/// [sender]_write_key = HKDF-Expand-Label(secret, "key", "", 32) (RFC 9846 §7.3).
+pub fn traffic_key(secret: &[u8; 48], out: &mut [u8; 32])
+    ensures { out.new ≡ rfc.traffic_key secret.now }
+{
+    let label: [u8; 3] = [107, 101, 121];
+    let empty: [u8; 0] = [];
+    let mut t = [0u8; 48];
+    expand_block(secret, &label, &empty, 32, &mut t);
+    out.copy_from_slice(&t[..32]);
+}
+
+/// [sender]_write_iv = HKDF-Expand-Label(secret, "iv", "", 12) (RFC 9846 §7.3).
+pub fn traffic_iv(secret: &[u8; 48], out: &mut [u8; 12])
+    ensures { out.new ≡ rfc.traffic_iv secret.now }
+{
+    let label: [u8; 2] = [105, 118];
+    let empty: [u8; 0] = [];
+    let mut t = [0u8; 48];
+    expand_block(secret, &label, &empty, 12, &mut t);
+    out.copy_from_slice(&t[..12]);
+}
+
+/// application_traffic_secret_N+1 = HKDF-Expand-Label(application_traffic_secret_N,
+/// "traffic upd", "", 48) (RFC 9846 §7.2).
+pub fn next_traffic_secret(secret: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.next_traffic_secret secret.now }
+{
+    let label: [u8; 11] = [116, 114, 97, 102, 102, 105, 99, 32, 117, 112, 100];
+    let empty: [u8; 0] = [];
+    expand_label_48(secret, &label, &empty, out);
+}
+
+/// finished_key = HKDF-Expand-Label(BaseKey, "finished", "", 48) (RFC 9846 §4.5.3).
+pub fn finished_key(base_key: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.finished_key base_key.now }
+{
+    let label: [u8; 8] = [102, 105, 110, 105, 115, 104, 101, 100];
+    let empty: [u8; 0] = [];
+    expand_label_48(base_key, &label, &empty, out);
+}
+
+/// verify_data = HMAC-SHA-384(finished_key, transcript hash) (RFC 9846 §4.5.3). When the key is
+/// finished_key(BaseKey) and the hash is SHA-384 of the messages, the twin's
+/// `verify_data-of-hash` says that this is verify_data(BaseKey, messages).
+pub fn verify_data(finished_key: &[u8; 48], transcript_hash: &[u8; 48], out: &mut [u8; 48])
+    ensures { out.new ≡ rfc.verify_data_h finished_key.now transcript_hash.now }
+{
+    sha2::hmac_sha384(finished_key, transcript_hash, out);
+}
+
+/// Whether `received` is exactly the 48-byte verify_data of `finished_key` and `transcript_hash`
+/// (RFC 9846 §4.5.3: a recipient MUST verify it, and terminate with "decrypt_error" if it is
+/// wrong, which is the handshake's to do). A received value of another length is refused at
+/// once; otherwise all 48 bytes are compared, by an OR of their XORs, and the result is the one
+/// branch.
+pub fn verify_finished(finished_key: &[u8; 48], transcript_hash: &[u8; 48], received: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (received.now ≡ rfc.verify_data_h finished_key.now transcript_hash.now) }
+{
+    let mut expected = [0u8; 48];
+    sha2::hmac_sha384(finished_key, transcript_hash, &mut expected);
+    if received.len() != 48 {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    let mut i: usize = 0;
+    while i < 48 {
+        diff = diff | (expected[i] ^ received[i]);
+        i += 1;
+    }
+    diff == 0
+}

@@ -1,0 +1,42 @@
+-- HKDF (RFC 5869, May 2010) with SHA-384, written from §2.2 and §2.3 of
+-- third_party/ietf/rfc5869.txt. "HMAC-Hash" is the twin of HMAC-SHA-384 that rattle-sha2's
+-- contracts cite (Rattle.fips180.specs.Hmac.hmac_sha384, RFC 2104 and FIPS 198-1 over FIPS
+-- 180-4's SHA-384), so HashLen is 48.
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first, as in fips180.
+--
+-- It imports only AnTT's own libraries, and fips180's HMAC.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.fips180.specs.Hmac use hmac_sha384
+
+-- HashLen: the length of SHA-384's output in octets.
+abbrev pub hash_len : ℕ
+hash_len = 48
+
+-- §2.2: PRK = HMAC-Hash(salt, IKM). The salt is always given here: TLS 1.3 passes the zero
+-- string itself where §2.2 would default it (RFC 9846 §7.1, "0" is HashLen zero bytes).
+abbrev pub hkdf_extract : List ℕ → List ℕ → List ℕ
+hkdf_extract salt ikm = hmac_sha384 salt ikm
+
+-- §2.3: `expand_blocks prk info previous counter n` is T(counter) ‖ T(counter + 1) ‖ … for n
+-- blocks, where previous is T(counter − 1) and
+--   T(i) = HMAC-Hash(PRK, T(i − 1) ‖ info ‖ i), i as a single octet.
+abbrev pub expand_blocks : List ℕ → List ℕ → List ℕ → ℕ → ℕ → List ℕ
+expand_blocks prk info previous counter zero = []
+expand_blocks prk info previous counter (suc n) =
+    let t = hmac_sha384 prk (previous ++ info ++ [ counter ]) in
+    t ++ expand_blocks prk info t (suc counter) n
+
+-- §2.3: N = ceil(L / HashLen), T = T(1) ‖ … ‖ T(N) with T(0) the empty string, and OKM the
+-- first L octets of T.
+--
+-- Domain: RFC 5869 allows L ≤ 255 · HashLen (12,240 octets), which keeps the counter a single
+-- octet. The twin is written for every L, and beyond that bound it is not HKDF (its counter
+-- would pass 255); nothing cites it there. The code (tls13keys) computes only L ≤ HashLen, one
+-- block, and lemmas/Expand.antt proves that the general definition is then the first L octets
+-- of T(1).
+abbrev pub hkdf_expand : List ℕ → List ℕ → ℕ → List ℕ
+hkdf_expand prk info l = take l (expand_blocks prk info [] 1 ((l + 47) / 48))
