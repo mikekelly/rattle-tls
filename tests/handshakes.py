@@ -239,10 +239,16 @@ def rattle_client_vs_s_server(binary, files):
         pr.append(f"eof {cl.eof} (expected the server's close_notify)")
     if info.get("ch_sid") != "empty":
         pr.append("our ClientHello's session id is not empty")
+    # After completion s_server sends its tickets (two by default), the echo and close_notify:
+    # every protected record after the handshake boundary but the echo must deliver nothing.
+    after = [r for r in peers.records(cl.wire_in[cl.complete_in or 0:]) if r[0] == 23]
+    if len(after) < 4:
+        pr.append(f"only {len(after)} protected records after the handshake (expected tickets, echo, close_notify)")
     record("Rattle client -> openssl s_server", pr,
            f"client facts {cl.facts[:6] if cl.facts else None}; echoed {cl.data!r}; session id {info.get('ch_sid')}, "
            f"echo {info.get('sh_echo')}; s_server CCS {info.get('ccs')} (its choice); server flight records {info.get('flight')}; "
-           f"tickets discarded; close {cl.closed}, eof {cl.eof}; s_server: "
+           f"{len(after)} protected records after completion, only the echo delivered (tickets discarded); "
+           f"close {cl.closed}, eof {cl.eof}; s_server: "
            f"{grab(out, 'ERROR', 'CIPHER', 'Shared', 'Peer signature', 'DONE')}")
 
 
@@ -378,6 +384,8 @@ def client_vs_keyupdate(binary, files):
     out = finish(p, timeout=5)
     d.close()
     pr = cl.check_history(True, fail=10, alert_sent=True, closed=True) + cl.transport_errors
+    if cl.data:
+        pr.append(f"application data delivered: {cl.data[:20]!r}")
     if not protected_alert_last(cl):
         pr.append("the client's last record is not a protected alert")
     if not sent_keyupdate(out):

@@ -31,9 +31,10 @@ before it, nothing after Close, no transport-contract anomaly).
   and no completion; later input is not consumed and produces nothing;
 - failure with pending output also resumes the stalled transport afterwards: nothing generated
   before the failure is written and no later event produces an action;
-- check_history itself rejects 8 invalid histories (completion and failure in one step, AppData
+- check_history itself rejects 9 invalid histories (completion and failure in one step, AppData
   before completion, two completions, an action after Close, AppData after Fail, Close before
-  the alert is written, two writes after Fail, two AppEof) and accepts valid ones.
+  the alert is written, two writes after Fail, two AppEof, no alert with Close only in a later
+  step) and accepts valid ones.
 Both sessions' histories are checked wherever both took part.
 """
 
@@ -159,6 +160,7 @@ def checker_self_test():
         "Close before the alert is written": ([("net-input", 9, [F, W, X])], dict(completes=False, fail=10)),
         "two writes after Fail": ([("net-input", 9, [F, W]), ("write-completed", 0, [W, X])], dict(completes=False, fail=10)),
         "two AppEof": ([("net-input", 9, [C]), ("net-input", 9, [E]), ("net-eof", 0, [E])], dict(completes=True)),
+        "no alert and Close only later": ([("net-input", 9, [F]), ("net-eof", 0, [X])], dict(completes=False, fail=10, alert_sent=False, closed=True)),
     }
     problems = []
     for name, (steps, kw) in bad.items():
@@ -171,7 +173,7 @@ def checker_self_test():
     good_fail = [("net-input", 0, [N, W]), ("write-completed", 0, []), ("net-input", 9, [F, W]), ("write-completed", 0, [X])]
     if synthetic(good_fail).check_history(False, fail=10, alert_sent=True, closed=True):
         problems.append("rejected a valid failure history")
-    record("check_history rejects 8 invalid histories and accepts 2 valid ones", problems)
+    record(f"check_history rejects {len(bad)} invalid histories and accepts 2 valid ones", problems)
 
 
 def main():

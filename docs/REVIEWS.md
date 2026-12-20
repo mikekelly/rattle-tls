@@ -259,3 +259,18 @@ waits on the I3 theorems (finding 1 above), which need an explicit programme dec
 | 7 | Qualify the log-provenance inference and the retirement wording | should-fix | **Adopted** |
 | 8 | The server's ALPN fact from a constant; uncalled public functions | should-fix | ALPN: see H4's facts work below; the driver gains `msg-finished` and `msg-alert` and prints the facts' peer leaf (checked against the fixture); the remaining scope is stated |
 | 9 | Record §7's uncovered cases precisely; harness hygiene | should-fix | **Adopted**: the README lists each uncovered case with what covers it; OpenSSL temporary directories are removed at exit and every `accept()` has a timeout |
+
+## 13. D2 confirmation review, 20 December 2026
+
+Astra, the same session resumed, read-only, on edae29d (`rattle/logs/astra-tls-d2-review-r3/`):
+**accept for conditional engineering handoff** — the five must-fix findings of §12 resolved, no new
+engine defect, no proof escape; full phase-1 exit still pending the programme decision on the I3
+theorems. It reproduced the revocation, partial alert drain, flight boundary and EOF drain
+independently.
+
+| # | Finding | Class | Disposition |
+|---|---|---|---|
+| 1–8 | §12's findings 1–8 | note | accepted; finding 6's emitter wording now names the constrained facts (role, version, suite, group, CV index) |
+| 9 | The uncovered-case list overstated KATs: no D2 KAT at one or two seals left or on receive exhaustion; the closure KATs have no phase or reassembler; protected CCS is exercised by D1's `records.py` | should-fix | **Fixed** in the README list; the two engine boundary KATs recorded as **open** |
+| 10 | `check_history` let a no-alert failure `Close` in a later step | should-fix | **Fixed**: with no alert, `Close` must follow in the failing step; a ninth synthetic invalid history added |
+| 11 | KeyUpdate-from-server row did not reject data; "tickets discarded" was printed, not asserted; rattle-pki moved to ef67e27 | should-fix | **Fixed**: the row rejects data; the `s_server` pairing asserts at least four protected records after completion with only the echo delivered; README and SOURCES record ef67e27 (its change is in `pki/`, which D2 does not use) |

@@ -256,9 +256,9 @@ class Session:
         - exactly one HandshakeComplete if `completes`, else none; no AppData before it;
         - at most one AppEof and one Close; nothing after Close, in its step or later;
         - the failure (exactly [fail], or none): never in the step that completed; in the
-          failing step only `write` (the alert) and then `Close` may follow it, and `Close`
-          not in that step if the alert is still to be written; in every later step nothing
-          but that one `Close`;
+          failing step exactly one of `write` (the alert; `Close` then comes in a later step,
+          once it is written) or `Close` (no alert: at once) follows it; in every later step
+          nothing but that one `Close`;
         - the expected alert transmission and closure; no transport anomaly."""
         v = list(self.anomalies)
         acts = self.actions()
@@ -282,7 +282,8 @@ class Session:
                 v.append("HandshakeComplete and Fail in one step")
             same = [k for (i, k, _) in acts[n + 1:] if i == step]
             later = [k for (i, k, _) in acts[n + 1:] if i != step]
-            if same not in ([], ["write"], ["close"]):
+            if same not in (["write"], ["close"]):
+                # PLAN-D2 §5.5: with no alert queued, Close follows at once, in the same step.
                 v.append(f"in the failing step after Fail: {same}")
             if any(k != "close" for k in later):
                 v.append(f"after the failing step: {later}")
