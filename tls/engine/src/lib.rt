@@ -52,6 +52,7 @@ ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
 ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
 ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
+ghost { from Rattle.tls_engine.types use C, S };
 ghost { from native.List use replicate };
 
 pub mod conn;
@@ -511,25 +512,64 @@ impl Engine {
     #[partial]
     fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
+        ensures hist { specs.AllDone (specs.Pm self.new.m) result.actions }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
+        let mut actions = self.start();
+        let consumed = self.event(ev, now, &mut actions);
+        self.finish(&mut actions);
+        self.end();
+        Step { consumed, actions }
+    }
+
+    /// The step's first actions: a failure at construction not yet reported.
+    fn start(&mut self) -> Vec<TlsAction>
+        ensures hist { specs.AllDone (specs.Pm self.new.m) result }
+        ensures ext { specs.Extends self.old.m self.new.m }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
-        let mut consumed: usize = 0;
         if self.report {
             self.report = false;
             actions.push(TlsAction::Fail(80));
+            return actions;
         }
-        match ev {
-            TlsEvent::NetInput(b) => consumed = self.input(b, now, &mut actions),
-            TlsEvent::NetEof => self.eof(&mut actions),
-            TlsEvent::NetWriteCompleted(k) => self.completed(k, &mut actions),
-            TlsEvent::AppSend(b) => consumed = self.send(b, &mut actions),
-            TlsEvent::AppClose => self.close(&mut actions),
-        }
-        self.finish(&mut actions);
+        actions
+    }
+
+    /// The end of a step: a connection that is no longer running retires.
+    #[partial]
+    fn end(&mut self)
+        ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         if !self.conn.running() {
             self.retire();
+            return;
         }
-        Step { consumed, actions }
+    }
+
+    /// One event, before the end-of-step bookkeeping: the bytes it consumed.
+    #[partial]
+    fn event(&mut self, ev: TlsEvent, now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
+        match ev {
+            TlsEvent::NetInput(b) => return self.input(b, now, actions),
+            TlsEvent::NetEof => {
+                self.eof(actions);
+                return 0;
+            }
+            TlsEvent::NetWriteCompleted(k) => {
+                self.completed(k, actions);
+                return 0;
+            }
+            TlsEvent::AppSend(b) => return self.send(b, actions),
+            TlsEvent::AppClose => {
+                self.close(actions);
+                return 0;
+            }
+        }
     }
 
     /// Failed or Closed (RFC 9846 §6: "forget the secrets and keys established"): the role
@@ -541,6 +581,7 @@ impl Engine {
     fn retire(&mut self)
         requires { sp.running self.old.conn ≡ false }
         ensures { (sp.running self.new.conn ≡ false) × specs.Scrubbed self.new.m }
+        ensures ext { specs.Extends self.old.m self.new.m }
     {
         match &mut self.m {
             Machine::C(c) => retire_client(c),
@@ -551,33 +592,54 @@ impl Engine {
     // Record-level operations on the engine: each keeps the write epoch of a running
     // connection (Rattle.tls_engine_spec.specs.Lemmas.Keys), so the engine's invariant holds.
 
-    fn completed(&mut self, k: usize, actions: &mut Vec<TlsAction>) {
+    fn completed(&mut self, k: usize, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         self.conn.completed(k, actions);
     }
 
-    fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize {
+    fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         let c = self.connected();
         self.conn.app_send(b, c, actions)
     }
 
-    fn close(&mut self, actions: &mut Vec<TlsAction>) {
+    fn close(&mut self, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         self.conn.queue_close(actions);
     }
 
-    fn finish(&mut self, actions: &mut Vec<TlsAction>) {
+    fn finish(&mut self, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         self.conn.finish(actions);
     }
 
-    fn fail(&mut self, code: u8, send: bool, actions: &mut Vec<TlsAction>) {
+    fn fail(&mut self, code: u8, send: bool, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         self.conn.fail(code, send, actions);
     }
 
-    fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>) {
+    fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         self.conn.apply(v, actions);
     }
 
     /// Transport EOF (§4.8).
-    fn eof(&mut self, actions: &mut Vec<TlsAction>) {
+    fn eof(&mut self, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         if !self.conn.running() {
             return;
         }
@@ -586,8 +648,10 @@ impl Engine {
                 if self.conn.complete {
                     self.conn.read_side = ReadSide::Eof;
                     actions.push(TlsAction::AppEof { close_notify: false });
+                    return;
                 } else if self.conn.write_open() {
                     self.fail(0, false, actions);
+                    return;
                 } else {
                     // Our close_notify is queued or sent before completion: the handshake was
                     // abandoned in order, and the queued close_notify still drains (§4.8:
@@ -602,17 +666,65 @@ impl Engine {
 
     /// A received alert (§4.8): close_notify closes the peer's write side; user_canceled is
     /// ignored; anything else is fatal, without an alert of ours.
-    fn alert(&mut self, desc: u8, actions: &mut Vec<TlsAction>) {
+    fn alert(&mut self, desc: u8, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
             if self.conn.complete {
                 actions.push(TlsAction::AppEof { close_notify: true });
+                return;
             } else {
                 self.close(actions);
+                return;
             }
         } else if desc == 90 {
+            return;
         } else {
             self.fail(desc, false, actions);
+            return;
+        }
+    }
+
+    /// One record's item (§4.8): handshake content to stage 2, an alert, application data
+    /// (delivered only in `Connected` after `HandshakeComplete`), nothing, or a failure. True
+    /// when this record completed the handshake: the step then ends with it.
+    #[partial]
+    fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
+        match item {
+            Item::Handshake(f) => {
+                let was = self.conn.complete;
+                self.handshake(f.as_slice(), now, actions);
+                // A step that completes the handshake ends with that record (so that no step
+                // both completes and fails); the driver presents the rest again.
+                return !was && self.conn.complete && self.conn.running();
+            }
+            Item::Alert(d) => {
+                self.alert(d, actions);
+                return false;
+            }
+            Item::AppData(d) => {
+                if d.len() > 0 {
+                    let ph = self.phase();
+                    if is_connected(ph) && self.conn.complete {
+                        deliver(ph, self.conn.complete, d, actions);
+                        return false;
+                    } else {
+                        self.fail(10, true, actions);
+                        return false;
+                    }
+                }
+                return false;
+            }
+            Item::Nothing => return false,
+            Item::Fail(v) => {
+                self.apply(v, actions);
+                return false;
+            }
         }
     }
 
@@ -621,7 +733,10 @@ impl Engine {
     /// rest is not consumed (the driver discards it once it has seen `Fail`, `Close` or
     /// `AppEof`).
     #[partial]
-    fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize {
+    fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
         // failed or the peer's write side closed is not consumed (0): §4.8 ignores it, and the
@@ -645,30 +760,8 @@ impl Engine {
                     }
                     pos = pos + n;
                     let item = self.open(&rest[..n]);
-                    match item {
-                        Item::Handshake(f) => {
-                            let was = self.conn.complete;
-                            self.handshake(f.as_slice(), now, actions);
-                            // A step that completes the handshake ends with that record (so
-                            // that no step both completes and fails); the driver presents the
-                            // rest again.
-                            if !was && self.conn.complete && self.conn.running() {
-                                return pos;
-                            }
-                        }
-                        Item::Alert(d) => self.alert(d, actions),
-                        Item::AppData(d) => {
-                            if d.len() > 0 {
-                                let ph = self.phase();
-                                if is_connected(ph) && self.conn.complete {
-                                    deliver(ph, self.conn.complete, d, actions);
-                                } else {
-                                    self.fail(10, true, actions);
-                                }
-                            }
-                        }
-                        Item::Nothing => {}
-                        Item::Fail(v) => self.apply(v, actions),
+                    if self.dispatch(item, now, actions) {
+                        return pos;
                     }
                 }
             }
@@ -682,7 +775,9 @@ impl Engine {
 
     /// Stage 1 for one whole record (§4.8): plaintext rules and the CCS drop, or the outer
     /// type, deprotection and the inner type.
-    fn open(&mut self, record: &[u8]) -> Item {
+    fn open(&mut self, record: &[u8]) -> Item
+        ensures same { self.new.m ≡ self.old.m }
+    {
         if record.len() < 5 {
             return Item::Fail(Verdict::Silent(80));
         }
@@ -699,7 +794,10 @@ impl Engine {
     /// two messages of one record changes the permitted set at the right byte; a message that
     /// changes the read key must end its record.
     #[partial]
-    fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>) {
+    fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>)
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+    {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
         // ignored until the closure completes.
@@ -747,6 +845,8 @@ impl Engine {
     #[partial]
     fn message(&mut self, typ: u8, msg: &[u8], f: &[u8], end: usize, at_end: bool, now: u64, actions: &mut Vec<TlsAction>) -> Handled
         requires { at_end ≡ true → (length f.now ≤ end) × (ra.is_empty self.old.reasm ≡ true) }
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -833,6 +933,7 @@ fn set_read(conn: &mut Conn, p: Protection, at_end: bool)
 /// The client's terminal state (see `Engine::retire`).
 fn retire_client(c: &mut ClientState)
     ensures { (c.new.hs ≡ None) × (c.new.app ≡ None) × (c.new.peer ≡ None) × (c.new.private ≡ replicate 2432 0) }
+    ensures keeps { (c.new.log ≡ c.old.log) × (c.new.th ≡ c.old.th) × (c.new.cfg ≡ c.old.cfg) }
 {
     c.phase = Phase::AwaitClientHello;
     c.private = [0u8; 2432];
@@ -1004,6 +1105,8 @@ fn client_message(
     actions: &mut Vec<TlsAction>,
 ) -> Handled
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
+    ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
+    ensures ext { specs.Extends (C c.old) (C c.new) }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1203,6 +1306,8 @@ fn server_message(
     actions: &mut Vec<TlsAction>,
 ) -> Handled
     ensures epoch { specs.EpochS conn.old s.old.phase s.old.app → specs.EpochS conn.new s.new.phase s.new.app }
+    ensures hist { specs.AllDone (specs.Pm (S s.old)) actions.old → specs.AllDone (specs.Pm (S s.new)) actions.new }
+    ensures ext { specs.Extends (S s.old) (S s.new) }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1400,6 +1505,8 @@ impl Client {
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
+        ensures history { specs.AllDone (specs.Pm self.new.e.m) result.actions }
+        ensures extends { specs.Extends self.old.e.m self.new.e.m }
     {
         self.e.step(ev, now)
     }
