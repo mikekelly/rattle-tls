@@ -367,17 +367,18 @@ Every scenario checks the history of each session that took part.
   and a partial message after the server Finished in its record (client: 10) and after the
   client Finished (server: 10); a protected record of inner type 20 to either engine (10); a
   protected `close_notify` between the Certificate's fragments (client: 10), and the client's
-  own `AppClose` while the Certificate is partly held (`close_notify`, `Close`); a changed
+  own `AppClose` while the Certificate is partly held (`close_notify`, `Close`); closure in each
+  client protected handshake phase (after EncryptedExtensions, Certificate, CertificateVerify:
+  our `AppClose` gives a protected `close_notify` and `Close`; the server's protected
+  `close_notify` makes the client abandon in order, with no failure) and the server's
+  `AppClose` after its flight; a changed
   CertificateVerify signature (client: 51, the failed verification logged as the third entry);
   the hybrid refusals — a ServerHello share with a zero X25519 part (client: 47), a ClientHello
   share with an invalid ML-KEM key or a zero X25519 part (server: 47, plaintext alert); and the
   fresh-log rule through `client-new-used`/`server-new-used` (each fails at once with 80,
-  nothing written, the log holding only the prior entry). 14 of 14.
+  nothing written, the log holding only the prior entry). 21 of 21.
 
 Not exercised by any executable test, with what covers them instead:
-- closure in the client's other protected handshake phases (after the EncryptedExtensions,
-  Certificate or CertificateVerify, with nothing partly held): the §5.5 twin's proved closure
-  transitions only — its generic closure KATs have no phase or reassembler;
 - receive exhaustion and the last-seal reservation: D1's proved `Protection` transitions and
   KATs (`rfc9846/record/lemmas/Kats.antt`: the key limit, receive exhaustion), the §5.5 twin's
   proved budget conditions, and the twin's boundary KATs (`tls/engine/spec/lemmas/Budget.antt`,

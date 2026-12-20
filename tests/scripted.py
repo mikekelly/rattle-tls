@@ -280,6 +280,39 @@ def main():
     record("§4.8: the client's AppClose while the Certificate is partly held: close_notify, Close", p,
            f"closed {cl.closed}")
 
+    # Closure in each of the client's protected handshake phases, nothing partly held: after
+    # EncryptedExtensions, Certificate and CertificateVerify. Our AppClose: a protected
+    # close_notify and Close (CloseSent before completion). The peer's protected close_notify:
+    # the handshake is abandoned in order — our close_notify, then Close; no failure (§4.8).
+    phases = {1: "EncryptedExtensions", 2: "Certificate", 3: "CertificateVerify"}
+    for k, after in phases.items():
+        d, cl, srv, rs, keys, plain = flight(binary)
+        cl.feed(b"".join(rs[:1 + k]))
+        cl.close_app()
+        d.close()
+        p = cl.check_history(False, closed=True)
+        last = cl.last_record_out()
+        if not (last and last[0] == 23 and len(last[2]) == 19):
+            p.append("no protected close_notify written")
+        record(f"§4.8: the client's AppClose after the {after} (nothing partly held)", p, f"closed {cl.closed}")
+        d, cl, srv, rs, keys, plain = flight(binary)
+        cl.feed(rs[0] + reseal(keys.s_hs, plain[:k] + [(21, b"\x01\x00")]))
+        d.close()
+        p = cl.check_history(False, closed=True)
+        last = cl.last_record_out()
+        if not (last and last[0] == 23 and len(last[2]) == 19):
+            p.append("no protected close_notify written in answer")
+        record(f"§4.8: the server's close_notify after the {after}: the client abandons in order", p,
+               f"closed {cl.closed}, eof {cl.eof}")
+    d, cl, srv, rs, keys, plain = flight(binary)
+    srv.close_app()
+    d.close()
+    p = srv.check_history(False, closed=True)
+    last = srv.last_record_out()
+    if not (last and last[0] == 23 and len(last[2]) == 19):
+        p.append("no protected close_notify written")
+    record("§4.8: the server's AppClose after its flight, before the client Finished", p, f"closed {srv.closed}")
+
     # A changed CertificateVerify signature.
     d, cl, srv, rs, keys, plain = flight(binary)
     cv = bytearray(plain[2][1])
