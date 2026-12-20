@@ -445,9 +445,9 @@ Not exercised by any executable test, with what covers them instead:
   `server_auth`'s exact failure contract (proved).
 
 Planted bugs in D2, each alone in a disposable copy and then reverted; "proofs" means the
-crate's build refused it (the mutations and the refusal diagnostics are in this repository:
-`docs/plants/D2-records.md` reproduces the workers' plant records verbatim, and
-`docs/plants/D2-lead.md` has the lead's),
+crate's build refused it (`docs/plants/D2-records.md` reproduces the workers' plant records
+verbatim — as prose where they wrote prose; exact diffs were not retained — and
+`docs/plants/D2-lead.md` has the lead's, with exact replacements and diagnostics),
 "tests" means a D2 suite failing on a build of the planted driver, and *neither* means
 neither refused it:
 

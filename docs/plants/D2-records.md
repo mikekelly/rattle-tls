@@ -1,11 +1,13 @@
 # D2 planted bugs: the workers' records
 
-The plant sections of the D2 workers' hand-back reports, reproduced verbatim so that the
-mutations and the refusal diagnostics are in this repository (Astra's final library review,
-finding 13). Each plant was applied alone in a disposable copy or worktree, the named target built,
-the file restored and checked identical. Where a record gives the mutation in prose rather than as
-an exact replacement, the README's plant table describes it as recorded; the D1 plants were re-run
-with exact replacements by `tools/plants.py` (`docs/plants/D1.md`). Further D2 plants made by the
+The plant sections of the D2 workers' hand-back reports, reproduced verbatim (Astra's final
+library review, finding 13). Each plant was applied alone in a disposable copy or worktree, the
+named target built, the file restored and checked identical. **These are records as the workers
+wrote them: many give the mutation in prose (a description or a code fragment) and the refusal as
+a goal name, not an exact replacement and the full diagnostic; the exact diffs were not retained**,
+so the D2 plant evidence is only partly reproducible from this file (Astra's re-review, L13). The D1
+plants, by contrast, were re-run with exact replacements by `tools/plants.py`, with their
+diagnostics (`docs/plants/D1.md`). Further D2 plants made by the
 lead (the test-harness plant, the budget KAT plant, the Client::new and Run.antt plants) are in
 `docs/plants/D2-lead.md`.
 
