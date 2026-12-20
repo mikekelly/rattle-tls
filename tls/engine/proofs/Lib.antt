@@ -13,17 +13,174 @@ from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use
     client_message-invariant_of-c-in-AwaitCertificateVerify-goal, client_message-invariant_of-c-in-AwaitFinished-goal,
-    server_message-invariant_of-s-in-AwaitClientFinished-goal
+    server_message-invariant_of-s-in-AwaitClientFinished-goal, server_message-invariant_of-s-in-AwaitClientHello-goal,
+    client_message-invariant_of-c-in-AwaitServerHello-goal, client_message-invariant_of-c-in-AwaitEncryptedExtensions-goal,
+    client_message-invariant_of-c-in-AwaitCertificate-goal, client_message-invariant_of-c-in-Err-2-goal,
+    client_message-complete_client-requires-goal
+from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ChOk
+from std.Path use subst, sym
+from RattleGenerated.Prelude use Result, Err
+from Rattle.tls_msg_spec.specs.Msg use parse_client_hello
+from Rattle.tls_accept_spec.specs.Accept use server_accept
+from Rattle.pki_validate.specs use Peer, check
+from Rattle.rattle_http_shared.specs.Sig use Entry
+from Rattle.tls_msg_spec.specs.Msg use parse_certificate
+from Rattle.tls_accept_spec.specs.Accept use client_accept_cert
+from RattleGenerated.Prelude use Option, None
+from Rattle.tls_msg_spec.specs.Msg use parse_server_hello, parse_encrypted_extensions
+from Rattle.tls_accept_spec.specs.Accept use client_accept_sh, client_accept_ee
+from RattleGenerated.Prelude use Ok
 
 pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc)
+
+-- (1)(a)'s facts survive the transcript's growth.
+pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
+shok-grow th x _ _ _ h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9)
+
+pub eeok-grow : (th x : List ℕ) → EeOk th → EeOk (th ++ x)
+eeok-grow th x h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6)
+
+-- (1)(b)'s facts survive the transcript's and the log's growth.
+pub valok-th : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th x : List ℕ) (entries : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t (th ++ x) entries peer
+valok-th _ _ _ _ _ _ None h = absurd h
+valok-th _ _ _ th x _ (Some p) h =
+    (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13)
+
+pub valok-log : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th : List ℕ) (entries x : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t th (entries ++ x) peer
+valok-log _ _ _ _ _ _ None h = absurd h
+valok-log _ _ _ _ entries x (Some p) h =
+    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11 ++ x, grind (append_assoc, h.12), h.13)
+
+-- What a contract says of a result `Ok x`.
+pub ok-elim : {A E : Type 0} (P : A → Type 0) (Q : E → Type 0) (r : Result A E) (x : A) → r ≡ Ok x
+    → elim r as (λ _. Type 0) [ Ok o ↦ P o | Err e ↦ Q e ] → P x
+ok-elim P Q r x eq h = subst (λ y. elim y as (λ _. Type 0) [ Ok o ↦ P o | Err e ↦ Q e ]) eq h
+
+pub chok-grow : (th x name sni sid : List ℕ) → ChOk th name sni sid → ChOk (th ++ x) name sni sid
+chok-grow th x _ _ _ h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9)
+
+pub opt-cases : (o : Option ℕ) → (o ≡ None) ⊎ ((k : ℕ) × (o ≡ Some k))
+opt-cases None = inl refl
+opt-cases (Some k) = inr (k, refl)
+
+pub client_message-invariant_of-c-in-AwaitServerHello {𝓁} : client_message-invariant_of-c-in-AwaitServerHello-goal {𝓁}
+client_message-invariant_of-c-in-AwaitServerHello known =
+    let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
+    let parsed : parse_server_hello (drop 4 known.args.msg.now) ≡ Ok known.in-Ok.field-0 =
+      grind (pb, known.parse_server_hello.ensures.value, known.in-Ok.is) in
+    let acc : client_accept_sh known.in-Ok.field-0 [] ≡ Ok known.in-Ok-client_accept_sh.field-0 =
+      grind (known.client_accept_sh.ensures.value, known.in-Ok-client_accept_sh.is) in
+    record {
+      keys = grind (known.handshake_secrets-s.ensures.value);
+      hello = inr (inr (known.args.c.old.th, known.args.msg.now, [], grind (append-nil, known.absorb.ensures.value),
+                        known.in-Ok.field-0, parsed, known.in-Ok-client_accept_sh.field-0, acc,
+                        grind (known.sh_selection.ensures.value, known.in-Ok-sh_selection.is, known.fields_of-sh.is),
+                        grind (known.fields_of-sh.is)));
+      extensions = inr (inl refl);
+      validated = λ d. elim d [ inl e ↦ absurd (grind (e)) | inr e ↦ absurd (grind (e)) ];
+      verified = λ e. absurd (grind (e));
+      done = λ e. absurd (grind (e));
+    }
+
+pub client_message-invariant_of-c-in-AwaitEncryptedExtensions {𝓁} : client_message-invariant_of-c-in-AwaitEncryptedExtensions-goal {𝓁}
+client_message-invariant_of-c-in-AwaitEncryptedExtensions known =
+    let ph = known.in-AwaitEncryptedExtensions.is in
+    let sh0 : ShOk known.args.c.old.th known.args.c.old.version known.args.c.old.suite known.args.c.old.group = elim known.ranges.c-invariant.hello [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ]
+      ] in
+    let th1 : known.borrow-absorb-in-AwaitEncryptedExtensions.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.absorb-in-AwaitEncryptedExtensions.ensures.value in
+    let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
+    let exts = known.in-Ok-parse_encrypted_extensions.field-0 in
+    let parsed : parse_encrypted_extensions (drop 4 known.args.msg.now) ≡ Ok exts =
+      grind (pb, known.parse_encrypted_extensions.ensures.value, known.in-Ok-parse_encrypted_extensions.is) in
+    let acc : client_accept_ee exts ≡ Ok tt =
+      grind (known.client_accept_ee.ensures.value, known.as_slice.ensures.value, known.in-Ok-client_accept_ee.is) in
+    record {
+      keys = known.ranges.c-invariant.keys;
+      hello = inr (inr (rw th1 (shok-grow known.args.c.old.th known.args.msg.now known.args.c.old.version known.args.c.old.suite known.args.c.old.group sh0)));
+      extensions = inr (inr (inr (known.args.c.old.th, known.args.msg.now, [], grind (append-nil, th1), exts, parsed, acc)));
+      validated = λ d. elim d [ inl e ↦ absurd (grind (e)) | inr e ↦ absurd (grind (e)) ];
+      verified = λ e. absurd (grind (e));
+      done = λ e. absurd (grind (e));
+    }
+
+pub client_message-invariant_of-c-in-AwaitCertificate {𝓁} : client_message-invariant_of-c-in-AwaitCertificate-goal {𝓁}
+client_message-invariant_of-c-in-AwaitCertificate known =
+    let ph = known.in-AwaitCertificate.is in
+    let sh0 : ShOk known.args.c.old.th known.args.c.old.version known.args.c.old.suite known.args.c.old.group = elim known.ranges.c-invariant.hello [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ]
+      ] in
+    let ee0 : EeOk known.args.c.old.th = elim known.ranges.c-invariant.extensions [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr r2 ↦ elim r2 [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ] ]
+      ] in
+    let th1 : known.borrow-absorb-in-AwaitCertificate.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.absorb-in-AwaitCertificate.ensures.value in
+    let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
+    let cert = known.in-Ok-parse_certificate.field-0 in
+    let chain = known.in-Ok-client_accept_cert.field-0 in
+    let parsed : parse_certificate (drop 4 known.args.msg.now) ≡ Ok cert =
+      grind (pb, known.parse_certificate.ensures.value, known.in-Ok-parse_certificate.is) in
+    let acc : client_accept_cert cert ≡ Ok chain =
+      grind (known.client_accept_cert.ensures.value, known.in-Ok-client_accept_cert.is) in
+    let ex : known.as_slice-in-AwaitCertificate.result.now ≡ known.args.c.old.cfg.expected =
+      known.as_slice-in-AwaitCertificate.ensures.value in
+    let chk = check known.args.c.old.cfg.anchor chain known.as_slice-in-AwaitCertificate.result.now known.args.now in
+    let none : chk ≡ None = elim (opt-cases chk) [
+        inl n ↦ n
+      | inr ks ↦ absurd (grind (known.validate_peer.ensures.structural ks.0 ks.1, known.in-Ok-validate_peer.is))
+      ] in
+    let framed = known.validate_peer.ensures.signed none in
+    let val : ValOk known.args.c.old.cfg.anchor known.as_slice-in-AwaitCertificate.result.now known.args.now
+                (known.args.c.old.th ++ known.args.msg.now) known.borrow-validate_peer.new.entries
+                (Some known.in-Ok-validate_peer.field-0) =
+      (known.args.c.old.th, known.args.msg.now, [], grind (append-nil), cert, parsed, chain, acc, none,
+       known.args.c.old.log.entries, known.borrow-validate_peer.new.entries, [], grind (append-nil),
+       rw (← known.in-Ok-validate_peer.is) framed) in
+    record {
+      keys = known.ranges.c-invariant.keys;
+      hello = inr (inr (rw th1 (shok-grow known.args.c.old.th known.args.msg.now known.args.c.old.version known.args.c.old.suite known.args.c.old.group sh0)));
+      extensions = inr (inr (inr (rw th1 (eeok-grow known.args.c.old.th known.args.msg.now ee0))));
+      validated = λ _. rw th1 (rw (← ex) val);
+      verified = λ e. absurd (grind (e));
+      done = λ e. absurd (grind (e));
+    }
 
 pub client_message-invariant_of-c-in-AwaitCertificateVerify {𝓁} : client_message-invariant_of-c-in-AwaitCertificateVerify-goal {𝓁}
 client_message-invariant_of-c-in-AwaitCertificateVerify known =
     let old = known.args.c.old.log.entries in
     let i = known.in-Ok-verify_server_cv.field-0 in
     let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
+    let ph = known.in-AwaitCertificateVerify.is in
+    let sh0 : ShOk known.args.c.old.th known.args.c.old.version known.args.c.old.suite known.args.c.old.group = elim known.ranges.c-invariant.hello [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ]
+      ] in
+    let ee0 : EeOk known.args.c.old.th = elim known.ranges.c-invariant.extensions [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr r2 ↦ elim r2 [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ] ]
+      ] in
+    let th1 : known.borrow-verify_server_cv-in-Some.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.verify_server_cv.ensures.absorbed i known.in-Ok-verify_server_cv.is in
+    let val0 = known.ranges.c-invariant.validated (inl ph) in
+    let logeq : (x : List Entry) × (known.borrow-verify_server_cv.new.entries ≡ old ++ x) = elim cases [
+        inr full ↦ absurd (grind (known.verify_server_cv.ensures.full full, known.in-Ok-verify_server_cv.is))
+      | inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
+      ] in
     record {
       keys = known.ranges.c-invariant.keys;
+      hello = inr (inr (rw th1 (shok-grow known.args.c.old.th known.args.msg.now known.args.c.old.version known.args.c.old.suite known.args.c.old.group sh0)));
+      extensions = inr (inr (inr (rw th1 (eeok-grow known.args.c.old.th known.args.msg.now ee0))));
+      validated = λ _. rw th1 (rw logeq.1
+        (valok-log known.args.c.old.cfg.anchor known.args.c.old.cfg.expected known.args.c.old.validated_at
+           (known.args.c.old.th ++ known.args.msg.now) old logeq.0 known.args.c.old.peer
+           (valok-th known.args.c.old.cfg.anchor known.args.c.old.cfg.expected known.args.c.old.validated_at
+              known.args.c.old.th known.args.msg.now old known.args.c.old.peer val0)));
       verified = λ _. elim cases [
         inr full ↦ absurd (grind (known.verify_server_cv.ensures.full full, known.in-Ok-verify_server_cv.is))
       | inl lt ↦
@@ -48,8 +205,22 @@ client_message-invariant_of-c-in-AwaitFinished known =
     let th1 : known.borrow-verify_finished_message.new ≡ known.args.c.old.th ++ known.args.msg.now =
       known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
     let cv = (known.ranges.c-invariant.verified known.in-AwaitFinished.is).0 in
+    let ph = known.in-AwaitFinished.is in
+    let sh0 : ShOk known.args.c.old.th known.args.c.old.version known.args.c.old.suite known.args.c.old.group = elim known.ranges.c-invariant.hello [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ]
+      ] in
+    let ee0 : EeOk known.args.c.old.th = elim known.ranges.c-invariant.extensions [
+        inl e ↦ absurd (grind (e, ph))
+      | inr r ↦ elim r [ inl e ↦ absurd (grind (e, ph)) | inr r2 ↦ elim r2 [ inl e ↦ absurd (grind (e, ph)) | inr h ↦ h ] ]
+      ] in
+    let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
+      grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
     record {
       keys = known.ranges.c-invariant.keys;
+      hello = inr (inr (rw th2 (shok-grow known.args.c.old.th (known.args.msg.now ++ known.finished_message-fin.result) known.args.c.old.version known.args.c.old.suite known.args.c.old.group sh0)));
+      extensions = inr (inr (inr (rw th2 (eeok-grow known.args.c.old.th (known.args.msg.now ++ known.finished_message-fin.result) ee0))));
+      validated = λ d. elim d [ inl e ↦ absurd (grind (e)) | inr e ↦ absurd (grind (e)) ];
       verified = λ e. absurd (grind (e));
       done = λ _.
         let T = cv.0 in
@@ -75,10 +246,88 @@ server_message-invariant_of-s-in-AwaitClientFinished known =
       grind (append_assoc, th1, sg.4) in
     let d4 : drop 4 known.args.msg.now ≡ verify_data_h h.client_finished (transcript_hash known.args.s.old.th) =
       grind (known.verify_finished_message.ensures.accepted.0 known.in-Ok-verify_finished_message.is) in
+    let ch0 : ChOk known.args.s.old.th known.args.s.old.cfg.name known.args.s.old.sni known.args.s.old.session_id =
+      elim known.ranges.s-invariant.hello [ inl e ↦ absurd (grind (e, known.in-AwaitClientFinished.is)) | inr h ↦ h ] in
     record {
       keys = known.ranges.s-invariant.keys;
+      hello = inr (rw th1 (chok-grow known.args.s.old.th known.args.msg.now known.args.s.old.cfg.name known.args.s.old.sni
+                             known.args.s.old.session_id ch0));
       signed = λ e. absurd (grind (e));
       done = λ _.
         ((sg.0, sg.1, sg.2 ++ known.args.msg.now, sg.3, eq1, sg.5, sg.6),
          rw known.in-Some-secrets.is (known.args.s.old.th, known.args.msg.now, th1, d4));
+    }
+
+pub client_message-invariant_of-c-in-Err-2 {𝓁} : client_message-invariant_of-c-in-Err-2-goal {𝓁}
+client_message-invariant_of-c-in-Err-2 known =
+    let ph = known.in-AwaitCertificateVerify.is in
+    let old = known.args.c.old.log.entries in
+    let thk : known.borrow-verify_server_cv-in-Some.new ≡ known.args.c.old.th =
+      known.verify_server_cv.ensures.kept known.in-Err-verify_server_cv.field-0 known.in-Err-verify_server_cv.is in
+    let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
+    let logeq : (x : List Entry) × (known.borrow-verify_server_cv.new.entries ≡ old ++ x) = elim cases [
+        inr full ↦ ([], grind (append-nil, known.verify_server_cv.ensures.full full))
+      | inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
+      ] in
+    record {
+      keys = known.ranges.c-invariant.keys;
+      hello = rw thk known.ranges.c-invariant.hello;
+      extensions = rw thk known.ranges.c-invariant.extensions;
+      validated = λ d. rw thk (rw logeq.1
+        (valok-log known.args.c.old.cfg.anchor known.args.c.old.cfg.expected known.args.c.old.validated_at
+           known.args.c.old.th old logeq.0 known.args.c.old.peer (known.ranges.c-invariant.validated d)));
+      verified = λ e. absurd (grind (e, ph));
+      done = λ e. absurd (grind (e, ph));
+    }
+
+pub client_message-complete_client-requires {𝓁} : client_message-complete_client-requires-goal {𝓁}
+client_message-complete_client-requires known =
+    let ph = known.in-AwaitFinished.is in
+    let th1 : known.borrow-verify_finished_message.new ≡ known.args.c.old.th ++ known.args.msg.now =
+      known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
+    let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
+      grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
+    let val0 = known.ranges.c-invariant.validated (inr ph) in
+    let val1 = valok-th known.args.c.old.cfg.anchor known.args.c.old.cfg.expected known.args.c.old.validated_at
+                 known.args.c.old.th (known.args.msg.now ++ known.finished_message-fin.result)
+                 known.args.c.old.log.entries known.args.c.old.peer val0 in
+    let key0 = (known.ranges.c-invariant.verified ph).1 in
+    (grind, refl, refl, refl, refl, refl,
+     rw (known.take-peer.ensures.value, known.as_slice-in-AwaitFinished-4.ensures.value) key0,
+     rw (known.take-peer.ensures.value, known.as_slice-in-AwaitFinished-5.ensures.value, th2) val1)
+
+pub server_message-invariant_of-s-in-AwaitClientHello {𝓁} : server_message-invariant_of-s-in-AwaitClientHello-goal {𝓁}
+server_message-invariant_of-s-in-AwaitClientHello known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    let old = known.args.s.old.log.entries in
+    let e = entry Sign TlsServerCv known.args.s.old.cfg.key
+              (tls_cv (transcript_hash (known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate))) sg.2 true in
+    let at : get_elem? (old ++ [ e ]) (length old) ≡ get_elem? [ e ] 0 = at_back old [ e ] (length old) 0 (grind) in
+    let T = known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate in
+    let thT : known.borrow-server_auth-in-AwaitClientHello.new ≡ T ++ a.certificate_verify ++ a.finished =
+      grind (append_assoc, thc) in
+    let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
+    let parsed : parse_client_hello (drop 4 known.args.msg.now) ≡ Ok known.in-Ok.field-0 =
+      grind (pb, known.parse_client_hello.ensures.value, known.in-Ok.is) in
+    let acc : server_accept known.in-Ok.field-0 known.args.s.old.cfg.name ≡ Ok known.in-Ok-server_accept.field-0 =
+      grind (known.server_accept.ensures.value, known.as_slice.ensures.value, known.in-Ok-server_accept.is) in
+    let rest = o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished))) in
+    let thch : known.borrow-server_auth-in-AwaitClientHello.new ≡ known.args.s.old.th ++ known.args.msg.now ++ rest =
+      grind (append_assoc, tha, thb, thc) in
+    record {
+      keys = grind (ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.secrets);
+      hello = inr (known.args.s.old.th, known.args.msg.now, rest, thch, known.in-Ok.field-0, parsed,
+                   known.in-Ok-server_accept.field-0, acc, grind (known.fields_of-sel.is), grind (known.fields_of-sel.is));
+      signed = λ _. ((T, a.certificate_verify, a.finished, sg.2, thT,
+                      subst (λ l. get_elem? l a.cv_index ≡ Some e) (sym sg.3)
+                        (subst (λ i. get_elem? (old ++ [ e ]) i ≡ Some e) (sym sg.1) at), sg.4), tt);
+      done = λ x. absurd (grind (x));
     }

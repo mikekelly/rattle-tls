@@ -3,7 +3,7 @@
 -- in the terms of the providers' twins (I1's log entries and CertificateVerify content,
 -- rattle-tls's key schedule and Finished, H5's Finished message).
 
-from RattleGenerated.Prelude use List, None, Some, true, ℕ, ◌++◌, ◌≡◌, ◌×◌
+from RattleGenerated.Prelude use List, Some, true, ℕ, ◌++◌, ◌≡◌
 from native.List use drop, get_elem?
 from Rattle.rattle_http_shared.specs.Sig use Log, entry
 from Rattle.rattle_http_shared.specs.Msg use tls_cv
@@ -12,7 +12,17 @@ from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
 from Rattle.tls_msg_spec.specs.Msg use cv_body, handshake_message
 from Rattle.pki_spec.specs.Decode use decode_cert
-from RattleGenerated.Prelude use ⊥
+from Rattle.tls_msg_spec.specs.Msg use
+    ServerHello, find_ext, key_share_sh, parse_encrypted_extensions, parse_server_hello, supported_version_sh
+from RattleGenerated.Prelude use Err, Result
+from Rattle.tls_accept_spec.specs.Accept use Selection, client_accept_cert, client_accept_ee, client_accept_sh, server_accept
+from Rattle.tls_msg_spec.specs.Msg use ClientHello, parse_client_hello
+from Rattle.tls_msg_spec.specs.Msg use Certificate, parse_certificate
+from Rattle.pki_validate.specs use Framed, Peer, check
+from Rattle.rattle_http_shared.specs.Sig use Entry
+from Rattle.rattle_http_shared.types use LOG_LIMIT
+from RattleGenerated.Prelude use Option, None
+from RattleGenerated.Prelude use Ok, []
 
 -- I3 client (1)(c), held while awaiting the server Finished: the transcript is T ‖ cvm, where
 -- cvm is the CertificateVerify message, and entry i of this connection's own log is the
@@ -57,3 +67,66 @@ ClientFinOk th fk_c =
 abbrev pub ConfigOk : List ℕ → List ℕ → Type 0
 ConfigOk leaf key =
     elim (decode_cert leaf) [ None ↦ ⊥ | Some t ↦ (t.0.key ≡ key) × (t.0.key_alg ≡ 65) × (t.1 ≡ 87) ]
+
+-- PLAN-D2 §5.1's provenance of the client's facts: the version and group that a ServerHello
+-- selected, from its supported_versions and key_share extensions (RFC 9846 §4.2.1, §4.2.8).
+abbrev pub sh_selection : ServerHello → Result (ℕ × ℕ) ℕ
+sh_selection sh =
+    elim sh.extensions [
+      None ↦ Err 70
+    | Some exts ↦ elim (find_ext 43 exts) [
+        None ↦ Err 70
+      | Some b ↦ elim (supported_version_sh b) [
+          Err a ↦ Err a
+        | Ok v ↦ elim (find_ext 51 exts) [
+            None ↦ Err 109
+          | Some b2 ↦ elim (key_share_sh b2) [ Err a ↦ Err a | Ok e ↦ Ok (v, e.0) ]
+          ]
+        ]
+      ]
+    ]
+
+-- I3 client (1)(a), ServerHello: the transcript (this connection's received and sent handshake
+-- messages, in order) holds a message sh whose body parses as a ServerHello that §4.3
+-- accepted (`client_accept_sh` with our empty session id, the 1,120-byte share k); and the
+-- facts' version, suite and group are that ServerHello's (§5.1 provenance).
+abbrev pub ShOk : List ℕ → ℕ → ℕ → ℕ → Type 0
+ShOk th version suite group =
+    (pre : List ℕ) × (sh : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ sh ++ rest)
+    × (m : ServerHello) × (parse_server_hello (drop 4 sh) ≡ Ok m) × (k : List ℕ) × (client_accept_sh m [] ≡ Ok k)
+    × (sh_selection m ≡ Ok (version, group)) × (m.cipher_suite ≡ suite)
+
+-- I3 client (1)(a), EncryptedExtensions: the transcript holds a message ee whose body parses
+-- as an extension list that §4.4 accepted.
+abbrev pub EeOk : List ℕ → Type 0
+EeOk th =
+    (pre : List ℕ) × (ee : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ ee ++ rest)
+    × (exts : List (ℕ × List ℕ)) × (parse_encrypted_extensions (drop 4 ee) ≡ Ok exts) × (client_accept_ee exts ≡ Ok tt)
+
+-- I3 client (1)(b), held from the Certificate on: the validated peer p is the `Ok` of
+-- `validate_server` on exactly the chain that §4.5 accepted from a Certificate message cm of
+-- this transcript, under the configured anchor and expected name and the time t sampled for
+-- that call: the chain passed the structural checks (`check … ≡ None`) and B's log framing
+-- `Framed` holds from the log before the call (l0) to the log after it (l1), which is a
+-- prefix of this connection's log now.
+abbrev pub ValOk : List ℕ × List ℕ × List ℕ → List ℕ → ℕ → List ℕ → List Entry → Option Peer → Type 0
+ValOk anchor expected t th entries peer =
+    elim peer [
+      None ↦ ⊥
+    | Some p ↦
+        (pre : List ℕ) × (cm : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ cm ++ rest)
+        × (cert : Certificate) × (parse_certificate (drop 4 cm) ≡ Ok cert)
+        × (chain : List (List ℕ)) × (client_accept_cert cert ≡ Ok chain)
+        × (check anchor chain expected t ≡ None)
+        × (l0 : List Entry) × (l1 : List Entry) × (more : List Entry) × (entries ≡ l1 ++ more)
+        × Framed anchor chain expected l0 l1 (Ok p) LOG_LIMIT
+    ]
+
+-- The server mirror of I3 (1)(a), held from its flight on: the transcript holds a message ch
+-- whose body parses as a ClientHello that §4.2 accepted for the configured name, with the
+-- selection sel; the facts' SNI is sel's name (row 20) and the echoed session id sel's.
+abbrev pub ChOk : List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+ChOk th name sni session_id =
+    (pre : List ℕ) × (ch : List ℕ) × (rest : List ℕ) × (th ≡ pre ++ ch ++ rest)
+    × (m : ClientHello) × (parse_client_hello (drop 4 ch) ≡ Ok m)
+    × (sel : Selection) × (server_accept m name ≡ Ok sel) × (sel.2 ≡ sni) × (sel.0 ≡ session_id)

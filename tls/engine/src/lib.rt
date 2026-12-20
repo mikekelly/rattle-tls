@@ -1,22 +1,40 @@
 //! The sans-IO TLS 1.3 client and server engines of the phase-1 profile (I3; docs/PLAN-D2.md
-//! §4.6–§4.9 and §5).
+//! §4.6–§4.9 and §5), over //tls/msg (messages), //tls/rec (records, reassembly),
+//! //tls/accept (the acceptance matrix, the phase table) and //tls/hscrypto (transcript,
+//! schedule, providers), and D1's //record (`Protection` per epoch).
 //!
 //! - `Client::new(cfg, log, entropy)` builds the ClientHello and queues it (plaintext, legacy
-//!   version 0x0301); `Server::new(cfg, log, entropy)` queues nothing.
+//!   version 0x0301); `Server::new(cfg, log, entropy)` queues nothing. Each owns its log.
 //! - `step(ev, now)` processes one event and returns the bytes it consumed and its actions, in
 //!   order. `NetInput(b)` consumes whole records only (the driver presents the rest again with
-//!   more bytes; a step that completes the handshake stops after that record without
-//!   `NeedInput`, so a driver steps again at once with the unconsumed rest); `AppSend(b)` consumes |b| or 0 (all or nothing); the others consume 0.
+//!   more bytes); a step that completes the handshake stops after that record without
+//!   `NeedInput` (so that no step both completes and fails), and the driver steps again at once
+//!   with the unconsumed rest. `AppSend(b)` consumes |b| or 0 (all or nothing); the others
+//!   consume 0.
 //! - `output()` is the queue of generated, not yet completed bytes. `NetWrite(n)`: the first n
 //!   bytes of `output()` may be written now (n is the whole queue; it is emitted whenever the
 //!   queue has grown); `NetWriteCompleted(k)` reports that the first k of them were written
 //!   (k at most the exposed length; a larger k is a driver error and fails the connection).
-//!   A driver should step once with `NetInput(&[])` after `new` to receive the first
-//!   `NetWrite` (the client's ClientHello).
+//!   A driver steps once with `NetInput(&[])` after `new` to receive the first `NetWrite`.
 //! - `Fail(a)`: the connection failed, deciding alert a (sent iff a `NetWrite` follows in the
 //!   same step); for a failure that calls for no alert, a is the peer's fatal alert, 0 for a
 //!   transport EOF before the handshake completed, or 80 for a local failure. `Close` follows
 //!   once the closure output (our close_notify or the fatal alert) has completed, or at once.
+//!
+//! What is proved (contracts, invariants, preconditions of the only emitting functions):
+//! - `conn`: every queue, closure, failure and AppSend function equals the twin
+//!   `Rattle.tls_engine_spec.specs.Conn` (PLAN-D2 §5.5), new state and actions included.
+//! - `ClientState`'s invariant: (1)(a) `specs.ShOk`/`specs.EeOk` (with the facts' version,
+//!   suite and group from the accepted ServerHello), (1)(b) `specs.ValOk`, (1)(c) `specs.CvOk`,
+//!   and in `Connected` (1)(c), (1)(d) and (2) `specs.DoneOk`; `complete_client`'s precondition
+//!   ties the emitted facts to them. `ServerState`'s invariant: the server mirror
+//!   (`specs.SignOk`, `specs.ClientFinOk`); `ServerConfig`'s: `specs.ConfigOk`.
+//! - `deliver` (the only `AppData` emitter) requires `Connected` and `HandshakeComplete`
+//!   emitted; `set_read` (the only read-key change) requires the end-of-record flag.
+//!
+//! Source-level shape: no branch or index depends on secret data here; the branches are on
+//! public lengths, record and message types, the providers' verdicts and the log's length.
+//! Constant time is not claimed, and nothing is wiped (dropped states are unreachable).
 
 #![targets("x86_64-linux")]
 #![total]
@@ -205,21 +223,6 @@ pub struct ServerConfig {
     ghost spki: { specs.ConfigOk leaf key },
 }
 
-/// Whether two byte strings are equal.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i: usize = 0;
-    'scan: while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i = i + 1;
-    }
-    true
-}
-
 fn copy(b: &[u8]) -> Vec<u8>
     ensures { result ≡ b.now }
 {
@@ -282,6 +285,7 @@ struct ClientState {
     hs: Option<HandshakeSecrets>,
     peer: Option<ValidatedPeer>,
     peer_key: Vec<u8>,
+    validated_at: u64,
     cv_index: usize,
     version: u16,
     suite: u16,
@@ -293,6 +297,17 @@ struct ClientState {
           None ↦ ⊤
         | Some h ↦ (h.server_finished ≡ rfc.finished_key h.server) × (h.client_finished ≡ rfc.finished_key h.client)
         ]
+    },
+    ghost hello: {
+        (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ specs.ShOk th version suite group
+    },
+    ghost extensions: {
+        (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitEncryptedExtensions) ⊎ (phase ≡ acc.AwaitClientHello)
+        ⊎ specs.EeOk th
+    },
+    ghost validated: {
+        (phase ≡ acc.AwaitCertificateVerify) ⊎ (phase ≡ acc.AwaitFinished)
+        → specs.ValOk cfg.anchor cfg.expected validated_at th log.entries peer
     },
     ghost verified: {
         phase ≡ acc.AwaitFinished
@@ -321,6 +336,9 @@ struct ServerState {
           None ↦ ⊤
         | Some h ↦ (h.server_finished ≡ rfc.finished_key h.server) × (h.client_finished ≡ rfc.finished_key h.client)
         ]
+    },
+    ghost hello: {
+        (phase ≡ acc.AwaitClientHello) ⊎ specs.ChOk th cfg.name sni session_id
     },
     ghost signed: {
         phase ≡ acc.AwaitClientFinished
@@ -384,17 +402,6 @@ impl Engine {
             Phase::AwaitClientHello => false,
             Phase::Connected => false,
             _ => true,
-        }
-    }
-
-    /// §4.6: whether the message that completes in this phase changes the read key.
-    fn changes_read_key(&self) -> bool {
-        match self.phase() {
-            Phase::AwaitServerHello => true,
-            Phase::AwaitFinished => true,
-            Phase::AwaitClientHello => true,
-            Phase::AwaitClientFinished => true,
-            _ => false,
         }
     }
 
@@ -591,11 +598,8 @@ impl Engine {
             match done {
                 None => {}
                 Some((typ, bytes)) => {
-                    if self.changes_read_key() && (i < f.len() || !self.reasm.at_record_end_is_empty()) {
-                        self.conn.fail(10, true, actions);
-                        return;
-                    }
-                    match self.message(typ, bytes.as_slice(), now, actions) {
+                    let at_end = i == f.len() && self.reasm.at_record_end_is_empty();
+                    match self.message(typ, bytes.as_slice(), at_end, now, actions) {
                         Handled::Go => {}
                         Handled::Fatal(a) => {
                             self.conn.fail(a, true, actions);
@@ -612,14 +616,13 @@ impl Engine {
 
     /// One whole handshake message (header included) of a permitted type.
     #[partial]
-    fn message(&mut self, typ: u8, msg: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> Handled {
+    fn message(&mut self, typ: u8, msg: &[u8], at_end: bool, now: u64, actions: &mut Vec<TlsAction>) -> Handled {
         if msg.len() < 4 {
             return Handled::Fatal(80);
         }
-        let body = &msg[4..];
         match &mut self.m {
-            Machine::C(c) => client_message(c, &mut self.conn, typ, msg, body, now, actions),
-            Machine::S(s) => server_message(s, &mut self.conn, typ, msg, body, actions),
+            Machine::C(c) => client_message(c, &mut self.conn, typ, msg, at_end, now, actions),
+            Machine::S(s) => server_message(s, &mut self.conn, typ, msg, at_end, actions),
         }
     }
 }
@@ -639,7 +642,9 @@ fn protection(key: &[u8; 32], iv: &[u8; 12]) -> Protection {
 /// The selected (version, group) of an accepted ServerHello: its supported_versions and
 /// key_share extensions (PLAN-D2 §5.1's provenance), or the alert if either is missing or
 /// malformed (unreachable once `client_accept_sh` has accepted it).
-fn sh_selection(sh: &tls_msg::ServerHello) -> Result<(u16, u16), u8> {
+fn sh_selection(sh: &tls_msg::ServerHello) -> Result<(u16, u16), u8>
+    ensures { result ≡ specs.sh_selection sh.now }
+{
     let exts = match &sh.extensions {
         None => return Err(70),
         Some(e) => e,
@@ -677,6 +682,15 @@ fn ee_alpn(ee: &[(u16, Vec<u8>)]) -> Result<Vec<u8>, u8> {
     }
 }
 
+/// The only place that changes the read epoch: a new read key is installed only after a
+/// message that ended its record with nothing held by the reassembler (§4.6, RFC 9846 §5.1:
+/// "Handshake messages MUST NOT span key changes").
+fn set_read(conn: &mut Conn, p: Protection, at_end: bool)
+    requires { at_end ≡ true }
+{
+    conn.read = Some(p);
+}
+
 /// Whether `p` is `Connected`.
 fn is_connected(p: Phase) -> bool
     ensures { (result ≡ true) ↔ (p ≡ acc.Connected) }
@@ -699,11 +713,29 @@ fn deliver(phase: Phase, complete: bool, d: Vec<u8>, actions: &mut Vec<TlsAction
 /// The only place that emits the client's `HandshakeComplete`: its precondition ties the facts
 /// to the client's state, whose invariant in `Connected` (`specs.DoneOk`) is I3 (1)(c), (1)(d)
 /// and (2): the facts' CertificateVerify index and the validated peer's leaf key are the ones
-/// that the state's invariant speaks of.
-fn complete_client(phase: Phase, cv_index: usize, peer_key: &[u8], f: HandshakeFacts, actions: &mut Vec<TlsAction>)
+/// that the state's invariant speaks of; and (1)(b): the peer is the `Ok` of this connection's
+/// `validate_server` call on the chain accepted from the received Certificate, under the
+/// configured anchor and name and the time sampled for that call (`specs.ValOk`).
+fn complete_client(
+    phase: Phase,
+    version: u16,
+    suite: u16,
+    group: u16,
+    cv_index: usize,
+    peer_key: &[u8],
+    anchor: &TrustAnchor,
+    expected: &[u8],
+    at: u64,
+    th: &Transcript,
+    log: &CryptoLog,
+    f: HandshakeFacts,
+    actions: &mut Vec<TlsAction>,
+)
     requires {
         (phase ≡ acc.Connected) × (f.cv_index ≡ cv_index) × (f.role ≡ sp.Client)
+        × (f.version ≡ version) × (f.suite ≡ suite) × (f.group ≡ group)
         × elim f.peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ peer_key.now ]
+        × specs.ValOk anchor.now expected.now at th.now log.now.entries f.peer
     }
     ensures { actions.new ≡ actions.old ++ [ sp.HandshakeComplete f ] }
 {
@@ -728,13 +760,21 @@ fn client_message(
     conn: &mut Conn,
     typ: u8,
     msg: &[u8],
-    body: &[u8],
+    at_end: bool,
     now: u64,
     actions: &mut Vec<TlsAction>,
 ) -> Handled {
+    if msg.len() < 4 {
+        return Handled::Fatal(80);
+    }
+    let body = &msg[4..];
     match c.phase {
         Phase::AwaitServerHello => {
             if typ != 2 {
+                return Handled::Fatal(10);
+            }
+            // §4.6, stage 2: a message after which the read key changes must end its record.
+            if !at_end {
                 return Handled::Fatal(10);
             }
             let sh = match tls_msg::parse_server_hello(body) {
@@ -751,7 +791,7 @@ fn client_message(
             };
             c.th.absorb(msg);
             let s = tls_hscrypto::handshake_secrets(&shared, &c.th);
-            conn.read = Some(protection(&s.server_key, &s.server_iv));
+            set_read(conn, protection(&s.server_key, &s.server_iv), at_end);
             conn.write = Some(protection(&s.client_key, &s.client_iv));
             let (version, group) = match sh_selection(&sh) {
                 Ok(vg) => vg,
@@ -803,6 +843,7 @@ fn client_message(
             };
             c.th.absorb(msg);
             c.peer = Some(peer);
+            c.validated_at = now;
             c.phase = Phase::AwaitCertificateVerify;
             return Handled::Go;
         }
@@ -835,6 +876,10 @@ fn client_message(
             if typ != 20 {
                 return Handled::Fatal(10);
             }
+            // §4.6, stage 2: a message after which the read key changes must end its record.
+            if !at_end {
+                return Handled::Fatal(10);
+            }
             let hs = match &c.hs {
                 None => return Handled::Fatal(80),
                 Some(h) => h,
@@ -853,7 +898,7 @@ fn client_message(
                 return Handled::Fatal(80);
             }
             conn.write = Some(protection(&app.client_key, &app.client_iv));
-            conn.read = Some(protection(&app.server_key, &app.server_iv));
+            set_read(conn, protection(&app.server_key, &app.server_iv), at_end);
             c.phase = Phase::Connected;
             conn.complete = true;
             let peer = c.peer.take();
@@ -869,7 +914,21 @@ fn client_message(
                 peer,
                 cv_index: c.cv_index,
             };
-            complete_client(c.phase, c.cv_index, c.peer_key.as_slice(), facts, actions);
+            complete_client(
+                c.phase,
+                c.version,
+                c.suite,
+                c.group,
+                c.cv_index,
+                c.peer_key.as_slice(),
+                &c.cfg.anchor,
+                c.cfg.expected.as_slice(),
+                c.validated_at,
+                &c.th,
+                &c.log,
+                facts,
+                actions,
+            );
             return Handled::Go;
         }
         Phase::Connected => {
@@ -892,12 +951,20 @@ fn server_message(
     conn: &mut Conn,
     typ: u8,
     msg: &[u8],
-    body: &[u8],
+    at_end: bool,
     actions: &mut Vec<TlsAction>,
 ) -> Handled {
+    if msg.len() < 4 {
+        return Handled::Fatal(80);
+    }
+    let body = &msg[4..];
     match s.phase {
         Phase::AwaitClientHello => {
             if typ != 1 {
+                return Handled::Fatal(10);
+            }
+            // §4.6, stage 2: a message after which the read key changes must end its record.
+            if !at_end {
                 return Handled::Fatal(10);
             }
             let ch = match tls_msg::parse_client_hello(body) {
@@ -944,7 +1011,7 @@ fn server_message(
                 return Handled::Fatal(80);
             }
             conn.write = Some(protection(&app.server_key, &app.server_iv));
-            conn.read = Some(protection(&hello.secrets.client_key, &hello.secrets.client_iv));
+            set_read(conn, protection(&hello.secrets.client_key, &hello.secrets.client_iv), at_end);
             s.secrets = Some(hello.secrets);
             s.app = Some(app);
             s.sni = sel.name;
@@ -955,6 +1022,10 @@ fn server_message(
         }
         Phase::AwaitClientFinished => {
             if typ != 20 {
+                return Handled::Fatal(10);
+            }
+            // §4.6, stage 2: a message after which the read key changes must end its record.
+            if !at_end {
                 return Handled::Fatal(10);
             }
             let secrets = match &s.secrets {
@@ -969,7 +1040,7 @@ fn server_message(
                 Ok(()) => {}
                 Err(a) => return Handled::Fatal(a),
             }
-            conn.read = Some(protection(&app.client_key, &app.client_iv));
+            set_read(conn, protection(&app.client_key, &app.client_iv), at_end);
             s.phase = Phase::Connected;
             conn.complete = true;
             let facts = HandshakeFacts {
@@ -1026,6 +1097,7 @@ impl Client {
                     hs: None,
                     peer: None,
                     peer_key: Vec::new(),
+                    validated_at: 0,
                     cv_index: 0,
                     version: 0,
                     suite: 0,
