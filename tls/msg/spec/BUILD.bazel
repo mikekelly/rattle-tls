@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin of the TLS 1.3 handshake messages of the phase-1 profile, in AnTT (specs/): the
+# handshake header, the extension envelope and the extension classifier, the parsers of
+# ClientHello, ServerHello, EncryptedExtensions, Certificate, CertificateVerify, Finished and
+# NewSessionTicket (outer framing), the decoders of the extension bodies that the profile
+# processes, and the serializers of what our engines send. Written from RFC 9846 §4, RFC 6066
+# §3, RFC 7301 §3.1, RFC 10024 §4 and docs/PLAN-D2.md §4.1 and §4.9. The contracts of
+# //tls/msg:tls_msg cite it. lemmas/ holds facts about the twin that cite no goal, and its
+# known-answer tests.
+rattle_library(
+    name = "tls_msg_spec",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

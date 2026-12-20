@@ -1,0 +1,570 @@
+-- Exactness: what a parser accepts, it gives back without loss. For every byte string that a
+-- parser of specs/Msg.antt accepts, encoding the parsed value again gives the same bytes: so a
+-- parse consumes exactly the message, and the bytes it keeps (randoms, bodies, certificates)
+-- are the received ones. With RoundTrip.antt's lemmas (the other direction, for what we send),
+-- the parsers accept exactly the encodings of their values.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, true, ℕ, ◌&&◌, ◌%◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, refl
+from native.List use
+    drop, drop-drop, drop-length, get_or, length-drop, length-take, lengths, take, take-append-drop
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.tls_msg_spec.specs.Msg use
+    be16, be24, bind, cert_entry, entries, entry, ext, ext_list, host_name, items_from, rd8, rd16, vec8, vec16, vec24,
+    ClientHello, client_hello, ch2, ch3, ch4, ch5, client_hello_of, parse_client_hello, ext_block, u16s, whole,
+    to_result, ServerHello, server_hello, sh1, sh2, sh3, parse_server_hello, parse_encrypted_extensions,
+    Certificate, certificate, cert1, cert_entries, certificate_of, parse_certificate, parse_certificate_verify,
+    supported_versions_ch, supported_version_sh, supported_groups, signature_schemes, key_share_ch, key_share_sh,
+    alpn, server_name, parse_extensions
+
+-- Every element is a byte.
+abbrev pub bytes : List ℕ → Bool
+bytes [] = true
+bytes (x ∷ xs) = ltb x 256 && bytes xs
+
+pub bytes-drop : (k : ℕ) (s : List ℕ) → bytes s ≡ true → bytes (drop k s) ≡ true
+bytes-drop zero s h = h
+bytes-drop (suc k) [] h = refl
+bytes-drop (suc k) (x ∷ xs) h = bytes-drop k xs (grind (h))
+
+pub rd16-inv : (s : List ℕ) (p : ℕ × ℕ) → bytes s ≡ true → rd16 s ≡ Some p →
+    (p.1 ≡ 2) × (be16 p.0 ++ drop 2 s ≡ s)
+rd16-inv [] p b e = absurd (grind (e))
+rd16-inv (x ∷ []) p b e = absurd (grind (e))
+rd16-inv (x ∷ (y ∷ r)) p b e = grind (e, b)
+
+pub rd8-inv : (s : List ℕ) (p : ℕ × ℕ) → rd8 s ≡ Some p → (p.1 ≡ 1) × ((p.0 ∷ []) ++ drop 1 s ≡ s)
+rd8-inv [] p e = absurd (grind (e))
+rd8-inv (x ∷ r) p e = grind (e)
+
+pub vec8-inv : (lo hi : ℕ) (s : List ℕ) (p : List ℕ × ℕ) → vec8 lo hi s ≡ Some p →
+    (p.1 ≡ 1 + length p.0) × ((length p.0 ∷ p.0) ++ drop p.1 s ≡ s)
+vec8-inv lo hi [] p e = absurd (grind (e))
+vec8-inv lo hi (x ∷ r) p e =
+    let X : x ≤ length r = grind (e) in
+    let P : p ≡ (take x r, 1 + x) = grind (e) in
+    let LT : length (take x r) ≡ x = grind (length-take x r, X) in
+    let D : drop (1 + x) (x ∷ r) ≡ drop x r = sym (drop-drop x 1 (x ∷ r)) in
+    let TD = take-append-drop x r in
+    grind (P, LT, D, TD)
+
+pub vec16-inv : (lo hi : ℕ) (s : List ℕ) (p : List ℕ × ℕ) → bytes s ≡ true → vec16 lo hi s ≡ Some p →
+    (p.1 ≡ 2 + length p.0) × (be16 (length p.0) ++ (p.0 ++ drop p.1 s) ≡ s)
+vec16-inv lo hi [] p b e = absurd (grind (e))
+vec16-inv lo hi (x ∷ []) p b e = absurd (grind (e))
+vec16-inv lo hi (x ∷ (y ∷ r)) p b e =
+    let n : ℕ = x * 256 + y in
+    let X : n ≤ length r = grind (e) in
+    let P : p ≡ (take n r, 2 + n) = grind (e) in
+    let LT : length (take n r) ≡ n = grind (length-take n r, X) in
+    let D : drop (2 + n) (x ∷ (y ∷ r)) ≡ drop n r = sym (drop-drop n 2 (x ∷ (y ∷ r))) in
+    let TD = take-append-drop n r in
+    let B : be16 n ≡ [ x, y ] = grind (b) in
+    grind (P, LT, D, TD, B)
+
+pub vec24-inv : (lo hi : ℕ) (s : List ℕ) (p : List ℕ × ℕ) → bytes s ≡ true → vec24 lo hi s ≡ Some p →
+    (p.1 ≡ 3 + length p.0) × (be24 (length p.0) ++ (p.0 ++ drop p.1 s) ≡ s)
+vec24-inv lo hi [] p b e = absurd (grind (e))
+vec24-inv lo hi (x ∷ []) p b e = absurd (grind (e))
+vec24-inv lo hi (x ∷ (y ∷ [])) p b e = absurd (grind (e))
+vec24-inv lo hi (x ∷ (y ∷ (z ∷ r))) p b e =
+    let n : ℕ = x * 65536 + y * 256 + z in
+    let X : n ≤ length r = grind (e) in
+    let P : p ≡ (take n r, 3 + n) = grind (e) in
+    let LT : length (take n r) ≡ n = grind (length-take n r, X) in
+    let D : drop (3 + n) (x ∷ (y ∷ (z ∷ r))) ≡ drop n r = sym (drop-drop n 3 (x ∷ (y ∷ (z ∷ r)))) in
+    let TD = take-append-drop n r in
+    let B : be24 n ≡ [ x, y, z ] = grind (b) in
+    grind (P, LT, D, TD, B)
+
+pub nil-of-length : (s : List ℕ) → length s ≡ 0 → s ≡ []
+nil-of-length [] h = refl
+nil-of-length (x ∷ xs) h = absurd (omega (h))
+
+-- ── Lists of items ────────────────────────────────────────────────────────────────────────
+
+mod _ {A : Type 0} where
+  -- An encoder that undoes a reader on what it accepts.
+  abbrev pub Inverts : (List ℕ → Option (A × ℕ)) → (A → List ℕ) → Type 0
+  Inverts r enc = (s : List ℕ) (p : A × ℕ) → bytes s ≡ true → r s ≡ Some p → enc p.0 ++ drop p.1 s ≡ s
+
+  -- The encodings of items, one after another.
+  abbrev pub concat_enc : (A → List ℕ) → List A → List ℕ
+  concat_enc _ [] = []
+  concat_enc enc (a ∷ xs) = enc a ++ concat_enc enc xs
+
+  pub items_from-inv-step : (r : List ℕ → Option (A × ℕ)) (enc : A → List ℕ) → Inverts r enc →
+      (acc : List A) (f : ℕ) (s : List ℕ) (out : List A) → bytes s ≡ true → items_from r acc (suc f) s ≡ Some out →
+      ((p : A × ℕ) → r s ≡ Some p → items_from r (acc ++ [ p.0 ]) f (drop p.1 s) ≡ Some out →
+         (rest : List A) × (out ≡ (acc ++ [ p.0 ]) ++ rest) × (concat_enc enc rest ≡ drop p.1 s)) →
+      (rest : List A) × (out ≡ acc ++ rest) × (concat_enc enc rest ≡ s)
+  items_from-inv-step r enc inv acc f s out b e next = top (length s) refl
+    where
+      top : (n : ℕ) → length s ≡ n → (rest : List A) × (out ≡ acc ++ rest) × (concat_enc enc rest ≡ s)
+      top zero h = ([], grind (e, h, append-nil acc), sym (nil-of-length s h))
+      top (suc n) h = go (r s) refl
+        where
+          go : (o : Option (A × ℕ)) → r s ≡ o → (rest : List A) × (out ≡ acc ++ rest) × (concat_enc enc rest ≡ s)
+          go None h2 = absurd (grind (e, h, h2))
+          go (Some p) h2 =
+              let e3 : items_from r (acc ++ [ p.0 ]) f (drop p.1 s) ≡ Some out = grind (e, h, h2) in
+              let R = next p h2 e3 in
+              (p.0 ∷ R.0, R.1 ∙ append_assoc acc [ p.0 ] R.0, ap (λ t. enc p.0 ++ t) R.2 ∙ inv s p b h2)
+
+  -- What a list reader accepts is the encodings of the items it gives, one after another.
+  pub items_from-inv : (r : List ℕ → Option (A × ℕ)) (enc : A → List ℕ) → Inverts r enc →
+      (acc : List A) (f : ℕ) (s : List ℕ) (out : List A) → bytes s ≡ true → items_from r acc f s ≡ Some out →
+      (rest : List A) × (out ≡ acc ++ rest) × (concat_enc enc rest ≡ s)
+  items_from-inv r enc inv acc zero s out b e = absurd (grind (e))
+  items_from-inv r enc inv acc (suc f) s out b e =
+      items_from-inv-step r enc inv acc f s out b e (λ p e2 e3.
+        items_from-inv r enc inv (acc ++ [ p.0 ]) f (drop p.1 s) out (bytes-drop p.1 s b) e3)
+
+pub bytes-take : (k : ℕ) (s : List ℕ) → bytes s ≡ true → bytes (take k s) ≡ true
+bytes-take zero s h = refl
+bytes-take (suc k) [] h = refl
+bytes-take (suc k) (x ∷ xs) h = grind (h, bytes-take k xs (grind (h)))
+
+-- ── Item readers and their inverses ───────────────────────────────────────────────────────
+
+abbrev pub ext_enc : (ℕ × List ℕ) → List ℕ
+ext_enc e = ext e.0 e.1
+
+pub u16-inverts : Inverts rd16 be16
+u16-inverts s p b e = let R = rd16-inv s p b e in grind (R)
+
+pub entry-inverts : (lo : ℕ) → Inverts (entry lo) ext_enc
+entry-inverts lo s p b e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → ext_enc p.0 ++ drop p.1 s ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some t) h = go2 (vec16 lo 65535 (drop t.1 s)) refl
+      where
+        go2 : (o : Option (List ℕ × ℕ)) → vec16 lo 65535 (drop t.1 s) ≡ o → ext_enc p.0 ++ drop p.1 s ≡ s
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some v) h2 =
+            let T = rd16-inv s t b h in
+            let V = vec16-inv lo 65535 (drop t.1 s) v (bytes-drop t.1 s b) h2 in
+            let P : p ≡ ((t.0, v.0), t.1 + v.1) = grind (e, h, h2) in
+            let D : drop (t.1 + v.1) s ≡ drop v.1 (drop t.1 s) = sym (drop-drop v.1 t.1 s) in
+            grind (P, D, T, V)
+
+pub name8-inverts : Inverts (vec8 1 255) (λ n. length n ∷ n)
+name8-inverts s p b e = (vec8-inv 1 255 s p e).1
+
+pub host_name-inverts : Inverts host_name (λ n. 0 ∷ (be16 (length n) ++ n))
+host_name-inverts s p b e = go (rd8 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd8 s ≡ o → (0 ∷ (be16 (length p.0) ++ p.0)) ++ drop p.1 s ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some t) h = go2 (vec16 1 65535 (drop t.1 s)) refl
+      where
+        go2 : (o : Option (List ℕ × ℕ)) → vec16 1 65535 (drop t.1 s) ≡ o → (0 ∷ (be16 (length p.0) ++ p.0)) ++ drop p.1 s ≡ s
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some v) h2 =
+            let T = rd8-inv s t h in
+            let Z : t.0 ≡ 0 = grind (e, h, h2) in
+            let V = vec16-inv 1 65535 (drop t.1 s) v (bytes-drop t.1 s b) h2 in
+            let P : p ≡ (v.0, t.1 + v.1) = grind (e, h, h2) in
+            let D : drop (t.1 + v.1) s ≡ drop v.1 (drop t.1 s) = sym (drop-drop v.1 t.1 s) in
+            grind (P, D, T, V, Z)
+
+-- An extension block, with its length: the encodings of the Extensions it gives.
+pub ext_list-inv : (lo : ℕ) (s : List ℕ) (p : List (ℕ × List ℕ) × ℕ) → bytes s ≡ true → ext_list lo s ≡ Some p →
+    be16 (length (concat_enc ext_enc p.0)) ++ (concat_enc ext_enc p.0 ++ drop p.1 s) ≡ s
+ext_list-inv lo s p b e = go (vec16 lo 65535 s) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec16 lo 65535 s ≡ o →
+        be16 (length (concat_enc ext_enc p.0)) ++ (concat_enc ext_enc p.0 ++ drop p.1 s) ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some v) h = go2 (entries 0 (length v.0 + 1) v.0) refl
+      where
+        go2 : (o : Option (List (ℕ × List ℕ))) → entries 0 (length v.0 + 1) v.0 ≡ o →
+            be16 (length (concat_enc ext_enc p.0)) ++ (concat_enc ext_enc p.0 ++ drop p.1 s) ≡ s
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some es) h2 =
+            let V = vec16-inv lo 65535 s v b h in
+            let BV : bytes v.0 ≡ true = grind (h, bytes-take (length v.0) (drop 2 s) (bytes-drop 2 s b)) in
+            let I = items_from-inv (entry 0) ext_enc (entry-inverts 0) [] (length v.0 + 1) v.0 es BV h2 in
+            let P : p ≡ (es, v.1) = grind (e, h, h2) in
+            let C : concat_enc ext_enc es ≡ v.0 = ap (concat_enc ext_enc) I.1 ∙ I.2 in
+            grind (P, C, V)
+
+-- ── Message encoders ──────────────────────────────────────────────────────────────────────
+
+abbrev pub enc8 : List ℕ → List ℕ
+enc8 b = length b ∷ b
+
+abbrev pub enc16 : List ℕ → List ℕ
+enc16 b = be16 (length b) ++ b
+
+abbrev pub enc24 : List ℕ → List ℕ
+enc24 b = be24 (length b) ++ b
+
+-- An extension block, its 2-byte length and its Extensions.
+abbrev pub ext_block_enc : List (ℕ × List ℕ) → List ℕ
+ext_block_enc es = enc16 (concat_enc ext_enc es)
+
+abbrev pub opt_exts : Option (List (ℕ × List ℕ)) → List ℕ
+opt_exts None = []
+opt_exts (Some es) = ext_block_enc es
+
+pub ext_block-inv : (lo : ℕ) (s : List ℕ) (es : List (ℕ × List ℕ)) → bytes s ≡ true → ext_block lo s ≡ Some es →
+    ext_block_enc es ≡ s
+ext_block-inv lo s es b e = go (ext_list lo s) refl
+  where
+    go : (o : Option (List (ℕ × List ℕ) × ℕ)) → ext_list lo s ≡ o → ext_block_enc es ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some p) h =
+        let I = ext_list-inv lo s p b h in
+        let K : p.1 ≡ length s = grind (e, h) in
+        let E : p.0 ≡ es = grind (e, h) in
+        let D : drop p.1 s ≡ [] = ap (λ k. drop k s) K ∙ drop-length s in
+        grind (I, E, D, append-nil (concat_enc ext_enc es))
+
+-- §4.2.2: a ClientHello, encoded field by field.
+abbrev pub encode_client_hello : ClientHello → List ℕ
+encode_client_hello m =
+    be16 m.legacy_version ++ (m.random ++ (enc8 m.session_id ++ (enc16 (concat_enc be16 m.cipher_suites) ++
+      (enc8 m.compression_methods ++ opt_exts m.extensions))))
+
+pub ch5-inv : (v : ℕ) (rnd sid cs cm r : List ℕ) (m : ClientHello) → bytes r ≡ true → ch5 v rnd sid cs cm r ≡ Some m →
+    (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+ch5-inv v rnd sid cs cm r m b e = top (length r) refl
+  where
+    top : (n : ℕ) → length r ≡ n →
+        (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+    top zero h = (None, grind (e, h), sym (nil-of-length r h))
+    top (suc n) h = go (ext_block 7 r) refl
+      where
+        go : (o : Option (List (ℕ × List ℕ))) → ext_block 7 r ≡ o →
+            (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+        go None h2 = absurd (grind (e, h, h2))
+        go (Some es) h2 = (Some es, grind (e, h, h2), ext_block-inv 7 r es b h2)
+
+pub ch4-inv : (v : ℕ) (rnd sid cs r : List ℕ) (m : ClientHello) → bytes r ≡ true → ch4 v rnd sid cs r ≡ Some m →
+    (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) × (enc8 cm ++ opt_exts x ≡ r)
+ch4-inv v rnd sid cs r m b e = go (vec8 1 255 r) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec8 1 255 r ≡ o →
+        (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) × (enc8 cm ++ opt_exts x ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some c) h =
+        let V = vec8-inv 1 255 r c h in
+        let e2 : ch5 v rnd sid cs c.0 (drop c.1 r) ≡ Some m = grind (e, h) in
+        let C = ch5-inv v rnd sid cs c.0 (drop c.1 r) m (bytes-drop c.1 r b) e2 in
+        (c.0, C.0, C.1, ap (λ t. (length c.0 ∷ c.0) ++ t) C.2 ∙ V.1)
+
+pub ch3-inv : (v : ℕ) (rnd sid r : List ℕ) (m : ClientHello) → bytes r ≡ true → ch3 v rnd sid r ≡ Some m →
+    (cs : List ℕ) × (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) ×
+      (enc16 (concat_enc be16 cs) ++ (enc8 cm ++ opt_exts x) ≡ r)
+ch3-inv v rnd sid r m b e = go (vec16 2 65534 r) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec16 2 65534 r ≡ o →
+        (cs : List ℕ) × (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) ×
+          (enc16 (concat_enc be16 cs) ++ (enc8 cm ++ opt_exts x) ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some c) h = go2 (u16s (length c.0 + 1) c.0) refl
+      where
+        go2 : (o : Option (List ℕ)) → u16s (length c.0 + 1) c.0 ≡ o →
+            (cs : List ℕ) × (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ client_hello v rnd sid cs cm x) ×
+              (enc16 (concat_enc be16 cs) ++ (enc8 cm ++ opt_exts x) ≡ r)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some cs) h2 =
+            let V = vec16-inv 2 65534 r c b h in
+            let BC : bytes c.0 ≡ true = grind (h, bytes-take (length c.0) (drop 2 r) (bytes-drop 2 r b)) in
+            let I = items_from-inv rd16 be16 u16-inverts [] (length c.0 + 1) c.0 cs BC h2 in
+            let CS : concat_enc be16 cs ≡ c.0 = ap (concat_enc be16) I.1 ∙ I.2 in
+            let e2 : ch4 v rnd sid cs (drop c.1 r) ≡ Some m = grind (e, h, h2) in
+            let C = ch4-inv v rnd sid cs (drop c.1 r) m (bytes-drop c.1 r b) e2 in
+            (cs, C.0, C.1, C.2, grind (CS, C.3, V))
+
+pub ch2-inv : (v : ℕ) (rnd r : List ℕ) (m : ClientHello) → bytes r ≡ true → ch2 v rnd r ≡ Some m →
+    (sid : List ℕ) × (cs : List ℕ) × (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) ×
+      (m ≡ client_hello v rnd sid cs cm x) × (enc8 sid ++ (enc16 (concat_enc be16 cs) ++ (enc8 cm ++ opt_exts x)) ≡ r)
+ch2-inv v rnd r m b e = go (vec8 0 32 r) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec8 0 32 r ≡ o →
+        (sid : List ℕ) × (cs : List ℕ) × (cm : List ℕ) × (x : Option (List (ℕ × List ℕ))) ×
+          (m ≡ client_hello v rnd sid cs cm x) × (enc8 sid ++ (enc16 (concat_enc be16 cs) ++ (enc8 cm ++ opt_exts x)) ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some c) h =
+        let V = vec8-inv 0 32 r c h in
+        let e2 : ch3 v rnd c.0 (drop c.1 r) ≡ Some m = grind (e, h) in
+        let C = ch3-inv v rnd c.0 (drop c.1 r) m (bytes-drop c.1 r b) e2 in
+        (c.0, C.0, C.1, C.2, C.3, ap (λ t. (length c.0 ∷ c.0) ++ t) C.4 ∙ V.1)
+
+-- Exactness of the ClientHello parser: what it accepts is exactly the encoding of what it gives.
+pub client_hello-exact : (s : List ℕ) (m : ClientHello) → bytes s ≡ true → parse_client_hello s ≡ Ok m →
+    encode_client_hello m ≡ s
+client_hello-exact s m b e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → encode_client_hello m ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some v) h =
+        let R = rd16-inv s v b h in
+        let L : 34 ≤ length s = grind (e, h) in
+        let e2 : ch2 v.0 (take 32 (drop 2 s)) (drop 34 s) ≡ Some m = grind (e, h, L) in
+        let C = ch2-inv v.0 (take 32 (drop 2 s)) (drop 34 s) m (bytes-drop 34 s b) e2 in
+        let D : drop 34 s ≡ drop 32 (drop 2 s) = sym (drop-drop 32 2 s) in
+        let TD = take-append-drop 32 (drop 2 s) in
+        grind (C.4, C.5, D, TD, R)
+
+-- §4.2.3: a ServerHello, encoded field by field.
+abbrev pub encode_server_hello : ServerHello → List ℕ
+encode_server_hello m =
+    be16 m.legacy_version ++ (m.random ++ (enc8 m.session_id_echo ++ (be16 m.cipher_suite ++
+      (m.compression_method ∷ opt_exts m.extensions))))
+
+pub sh3-inv : (v : ℕ) (rnd sid : List ℕ) (cs cm : ℕ) (r : List ℕ) (m : ServerHello) → bytes r ≡ true →
+    sh3 v rnd sid cs cm r ≡ Some m →
+    (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+sh3-inv v rnd sid cs cm r m b e = top (length r) refl
+  where
+    top : (n : ℕ) → length r ≡ n →
+        (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+    top zero h = (None, grind (e, h), sym (nil-of-length r h))
+    top (suc n) h = go (ext_block 6 r) refl
+      where
+        go : (o : Option (List (ℕ × List ℕ))) → ext_block 6 r ≡ o →
+            (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) × (opt_exts x ≡ r)
+        go None h2 = absurd (grind (e, h, h2))
+        go (Some es) h2 = (Some es, grind (e, h, h2), ext_block-inv 6 r es b h2)
+
+pub sh2-inv : (v : ℕ) (rnd sid r : List ℕ) (m : ServerHello) → bytes r ≡ true → sh2 v rnd sid r ≡ Some m →
+    (cs : ℕ) × (cm : ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) ×
+      (be16 cs ++ (cm ∷ opt_exts x) ≡ r)
+sh2-inv v rnd sid r m b e = go (rd16 r) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 r ≡ o →
+        (cs : ℕ) × (cm : ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) ×
+          (be16 cs ++ (cm ∷ opt_exts x) ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some c) h = go2 (rd8 (drop c.1 r)) refl
+      where
+        go2 : (o : Option (ℕ × ℕ)) → rd8 (drop c.1 r) ≡ o →
+            (cs : ℕ) × (cm : ℕ) × (x : Option (List (ℕ × List ℕ))) × (m ≡ server_hello v rnd sid cs cm x) ×
+              (be16 cs ++ (cm ∷ opt_exts x) ≡ r)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some k) h2 =
+            let R = rd16-inv r c b h in
+            let K = rd8-inv (drop c.1 r) k h2 in
+            let e2 : sh3 v rnd sid c.0 k.0 (drop k.1 (drop c.1 r)) ≡ Some m = grind (e, h, h2) in
+            let C = sh3-inv v rnd sid c.0 k.0 (drop k.1 (drop c.1 r)) m (bytes-drop k.1 (drop c.1 r) (bytes-drop c.1 r b)) e2 in
+            (c.0, k.0, C.0, C.1, grind (R, K, C.2))
+
+pub sh1-inv : (v : ℕ) (rnd r : List ℕ) (m : ServerHello) → bytes r ≡ true → sh1 v rnd r ≡ Some m →
+    (sid : List ℕ) × (cs : ℕ) × (cm : ℕ) × (x : Option (List (ℕ × List ℕ))) ×
+      (m ≡ server_hello v rnd sid cs cm x) × (enc8 sid ++ (be16 cs ++ (cm ∷ opt_exts x)) ≡ r)
+sh1-inv v rnd r m b e = go (vec8 0 32 r) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec8 0 32 r ≡ o →
+        (sid : List ℕ) × (cs : ℕ) × (cm : ℕ) × (x : Option (List (ℕ × List ℕ))) ×
+          (m ≡ server_hello v rnd sid cs cm x) × (enc8 sid ++ (be16 cs ++ (cm ∷ opt_exts x)) ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some c) h =
+        let V = vec8-inv 0 32 r c h in
+        let e2 : sh2 v rnd c.0 (drop c.1 r) ≡ Some m = grind (e, h) in
+        let C = sh2-inv v rnd c.0 (drop c.1 r) m (bytes-drop c.1 r b) e2 in
+        (c.0, C.0, C.1, C.2, C.3, ap (λ t. (length c.0 ∷ c.0) ++ t) C.4 ∙ V.1)
+
+-- Exactness of the ServerHello parser.
+pub server_hello-exact : (s : List ℕ) (m : ServerHello) → bytes s ≡ true → parse_server_hello s ≡ Ok m →
+    encode_server_hello m ≡ s
+server_hello-exact s m b e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → encode_server_hello m ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some v) h =
+        let R = rd16-inv s v b h in
+        let L : 34 ≤ length s = grind (e, h) in
+        let e2 : sh1 v.0 (take 32 (drop 2 s)) (drop 34 s) ≡ Some m = grind (e, h, L) in
+        let C = sh1-inv v.0 (take 32 (drop 2 s)) (drop 34 s) m (bytes-drop 34 s b) e2 in
+        let D : drop 34 s ≡ drop 32 (drop 2 s) = sym (drop-drop 32 2 s) in
+        let TD = take-append-drop 32 (drop 2 s) in
+        grind (C.4, C.5, D, TD, R)
+
+-- Exactness of the EncryptedExtensions parser.
+pub encrypted_extensions-exact : (s : List ℕ) (es : List (ℕ × List ℕ)) → bytes s ≡ true →
+    parse_encrypted_extensions s ≡ Ok es → ext_block_enc es ≡ s
+encrypted_extensions-exact s es b e = go (ext_block 0 s) refl
+  where
+    go : (o : Option (List (ℕ × List ℕ))) → ext_block 0 s ≡ o → ext_block_enc es ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some x) h = let E : x ≡ es = grind (e, h) in grind (E, ext_block-inv 0 s x b h)
+
+-- §4.5.1: a CertificateEntry and a Certificate, encoded.
+abbrev pub cert_entry_enc : (List ℕ × List (ℕ × List ℕ)) → List ℕ
+cert_entry_enc e = enc24 e.0 ++ ext_block_enc e.1
+
+abbrev pub encode_certificate : Certificate → List ℕ
+encode_certificate m = enc8 m.context ++ enc24 (concat_enc cert_entry_enc m.entries)
+
+pub cert_entry-inverts : Inverts cert_entry cert_entry_enc
+cert_entry-inverts s p b e = go (vec24 1 16777215 s) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec24 1 16777215 s ≡ o → cert_entry_enc p.0 ++ drop p.1 s ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some c) h = go2 (ext_list 0 (drop c.1 s)) refl
+      where
+        go2 : (o : Option (List (ℕ × List ℕ) × ℕ)) → ext_list 0 (drop c.1 s) ≡ o → cert_entry_enc p.0 ++ drop p.1 s ≡ s
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some x) h2 =
+            let V = vec24-inv 1 16777215 s c b h in
+            let X = ext_list-inv 0 (drop c.1 s) x (bytes-drop c.1 s b) h2 in
+            let P : p ≡ ((c.0, x.0), c.1 + x.1) = grind (e, h, h2) in
+            let D : drop (c.1 + x.1) s ≡ drop x.1 (drop c.1 s) = sym (drop-drop x.1 c.1 s) in
+            grind (P, D, V, X, append_assoc)
+
+pub cert1-inv : (ctx r : List ℕ) (m : Certificate) → bytes r ≡ true → cert1 ctx r ≡ Some m →
+    (es : List (List ℕ × List (ℕ × List ℕ))) × (m ≡ certificate ctx es) × (enc24 (concat_enc cert_entry_enc es) ≡ r)
+cert1-inv ctx r m b e = go (vec24 0 16777215 r) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec24 0 16777215 r ≡ o →
+        (es : List (List ℕ × List (ℕ × List ℕ))) × (m ≡ certificate ctx es) × (enc24 (concat_enc cert_entry_enc es) ≡ r)
+    go None h = absurd (grind (e, h))
+    go (Some l) h = go2 (cert_entries (length l.0 + 1) l.0) refl
+      where
+        go2 : (o : Option (List (List ℕ × List (ℕ × List ℕ)))) → cert_entries (length l.0 + 1) l.0 ≡ o →
+            (es : List (List ℕ × List (ℕ × List ℕ))) × (m ≡ certificate ctx es) × (enc24 (concat_enc cert_entry_enc es) ≡ r)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some es) h2 =
+            let V = vec24-inv 0 16777215 r l b h in
+            let K : l.1 ≡ length r = grind (e, h) in
+            let D : drop l.1 r ≡ [] = ap (λ k. drop k r) K ∙ drop-length r in
+            let BL : bytes l.0 ≡ true = grind (h, bytes-take (length l.0) (drop 3 r) (bytes-drop 3 r b)) in
+            let I = items_from-inv cert_entry cert_entry_enc cert_entry-inverts [] (length l.0 + 1) l.0 es BL h2 in
+            let C : concat_enc cert_entry_enc es ≡ l.0 = ap (concat_enc cert_entry_enc) I.1 ∙ I.2 in
+            (es, grind (e, h, h2, K), grind (C, V, D, append-nil l.0))
+
+-- Exactness of the Certificate parser: the context and every cert_data are the received bytes.
+pub certificate-exact : (s : List ℕ) (m : Certificate) → bytes s ≡ true → parse_certificate s ≡ Ok m →
+    encode_certificate m ≡ s
+certificate-exact s m b e = go (vec8 0 255 s) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec8 0 255 s ≡ o → encode_certificate m ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some c) h =
+        let V = vec8-inv 0 255 s c h in
+        let e2 : cert1 c.0 (drop c.1 s) ≡ Some m = grind (e, h) in
+        let C = cert1-inv c.0 (drop c.1 s) m (bytes-drop c.1 s b) e2 in
+        grind (C.1, C.2, V)
+
+-- Exactness of the CertificateVerify parser.
+pub certificate_verify-exact : (s : List ℕ) (a : ℕ) (sig : List ℕ) → bytes s ≡ true →
+    parse_certificate_verify s ≡ Ok (a, sig) → be16 a ++ enc16 sig ≡ s
+certificate_verify-exact s a sig b e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → be16 a ++ enc16 sig ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some x) h = go2 (vec16 0 65535 (drop x.1 s)) refl
+      where
+        go2 : (o : Option (List ℕ × ℕ)) → vec16 0 65535 (drop x.1 s) ≡ o → be16 a ++ enc16 sig ≡ s
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some v) h2 =
+            let R = rd16-inv s x b h in
+            let V = vec16-inv 0 65535 (drop x.1 s) v (bytes-drop x.1 s b) h2 in
+            let K : v.1 ≡ length (drop x.1 s) = grind (e, h, h2) in
+            let D : drop v.1 (drop x.1 s) ≡ [] = ap (λ k. drop k (drop x.1 s)) K ∙ drop-length (drop x.1 s) in
+            let A : a ≡ x.0 = grind (e, h, h2) in
+            let S : sig ≡ v.0 = grind (e, h, h2) in
+            grind (R, V, D, A, S, append-nil v.0)
+
+-- ── The extension bodies that the profile decodes ─────────────────────────────────────────
+
+mod _ {A : Type 0} where
+  -- A vector with a 2-byte length that is the whole input, read as a list of items.
+  pub vec16-items-inv : (lo hi : ℕ) (r : List ℕ → Option (A × ℕ)) (enc : A → List ℕ) → Inverts r enc →
+      (s : List ℕ) (xs : List A) → bytes s ≡ true →
+      bind (whole (vec16 lo hi s) s) (λ b. items_from r [] (length b + 1) b) ≡ Some xs →
+      enc16 (concat_enc enc xs) ≡ s
+  vec16-items-inv lo hi r enc inv s xs b e = go (vec16 lo hi s) refl
+    where
+      go : (o : Option (List ℕ × ℕ)) → vec16 lo hi s ≡ o → enc16 (concat_enc enc xs) ≡ s
+      go None h = absurd (grind (e, h))
+      go (Some v) h =
+          let V = vec16-inv lo hi s v b h in
+          let K : v.1 ≡ length s = grind (e, h) in
+          let D : drop v.1 s ≡ [] = ap (λ k. drop k s) K ∙ drop-length s in
+          let e2 : items_from r [] (length v.0 + 1) v.0 ≡ Some xs = grind (e, h, K) in
+          let BV : bytes v.0 ≡ true = grind (h, bytes-take (length v.0) (drop 2 s) (bytes-drop 2 s b)) in
+          let I = items_from-inv r enc inv [] (length v.0 + 1) v.0 xs BV e2 in
+          let C : concat_enc enc xs ≡ v.0 = ap (concat_enc enc) I.1 ∙ I.2 in
+          grind (C, V, D, append-nil v.0)
+
+  -- The same with a 1-byte length.
+  pub vec8-items-inv : (lo hi : ℕ) (r : List ℕ → Option (A × ℕ)) (enc : A → List ℕ) → Inverts r enc →
+      (s : List ℕ) (xs : List A) → bytes s ≡ true →
+      bind (whole (vec8 lo hi s) s) (λ b. items_from r [] (length b + 1) b) ≡ Some xs →
+      enc8 (concat_enc enc xs) ≡ s
+  vec8-items-inv lo hi r enc inv s xs b e = go (vec8 lo hi s) refl
+    where
+      go : (o : Option (List ℕ × ℕ)) → vec8 lo hi s ≡ o → enc8 (concat_enc enc xs) ≡ s
+      go None h = absurd (grind (e, h))
+      go (Some v) h =
+          let V = vec8-inv lo hi s v h in
+          let K : v.1 ≡ length s = grind (e, h) in
+          let D : drop v.1 s ≡ [] = ap (λ k. drop k s) K ∙ drop-length s in
+          let e2 : items_from r [] (length v.0 + 1) v.0 ≡ Some xs = grind (e, h, K) in
+          let BV : bytes v.0 ≡ true = grind (h, bytes-take (length v.0) (drop 1 s) (bytes-drop 1 s b)) in
+          let I = items_from-inv r enc inv [] (length v.0 + 1) v.0 xs BV e2 in
+          let C : concat_enc enc xs ≡ v.0 = ap (concat_enc enc) I.1 ∙ I.2 in
+          grind (C, V, D, append-nil v.0)
+
+pub supported_versions_ch-exact : (s xs : List ℕ) → bytes s ≡ true → supported_versions_ch s ≡ Ok xs →
+    enc8 (concat_enc be16 xs) ≡ s
+supported_versions_ch-exact s xs b e = vec8-items-inv 2 254 rd16 be16 u16-inverts s xs b (grind (e))
+
+pub supported_groups-exact : (s xs : List ℕ) → bytes s ≡ true → supported_groups s ≡ Ok xs →
+    enc16 (concat_enc be16 xs) ≡ s
+supported_groups-exact s xs b e = vec16-items-inv 2 65535 rd16 be16 u16-inverts s xs b (grind (e))
+
+pub signature_schemes-exact : (s xs : List ℕ) → bytes s ≡ true → signature_schemes s ≡ Ok xs →
+    enc16 (concat_enc be16 xs) ≡ s
+signature_schemes-exact s xs b e = vec16-items-inv 2 65534 rd16 be16 u16-inverts s xs b (grind (e))
+
+pub key_share_ch-exact : (s : List ℕ) (es : List (ℕ × List ℕ)) → bytes s ≡ true → key_share_ch s ≡ Ok es →
+    enc16 (concat_enc ext_enc es) ≡ s
+key_share_ch-exact s es b e = vec16-items-inv 0 65535 (entry 1) ext_enc (entry-inverts 1) s es b (grind (e))
+
+pub alpn-exact : (s : List ℕ) (ns : List (List ℕ)) → bytes s ≡ true → alpn s ≡ Ok ns →
+    enc16 (concat_enc enc8 ns) ≡ s
+alpn-exact s ns b e = vec16-items-inv 2 65535 (vec8 1 255) enc8 name8-inverts s ns b (grind (e))
+
+pub server_name-exact : (s : List ℕ) (ns : List (List ℕ)) → bytes s ≡ true → server_name s ≡ Ok ns →
+    enc16 (concat_enc (λ n. 0 ∷ enc16 n) ns) ≡ s
+server_name-exact s ns b e = vec16-items-inv 1 65535 host_name (λ n. 0 ∷ enc16 n) host_name-inverts s ns b (grind (e))
+
+pub key_share_sh-exact : (s : List ℕ) (k : ℕ × List ℕ) → bytes s ≡ true → key_share_sh s ≡ Ok k → ext_enc k ≡ s
+key_share_sh-exact s k b e = go (entry 1 s) refl
+  where
+    go : (o : Option ((ℕ × List ℕ) × ℕ)) → entry 1 s ≡ o → ext_enc k ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some p) h =
+        let I = entry-inverts 1 s p b h in
+        let K : p.1 ≡ length s = grind (e, h) in
+        let D : drop p.1 s ≡ [] = ap (λ j. drop j s) K ∙ drop-length s in
+        let E : p.0 ≡ k = grind (e, h) in
+        grind (I, D, E, append-nil (ext_enc k))
+
+pub supported_version_sh-exact : (s : List ℕ) (v : ℕ) → bytes s ≡ true → supported_version_sh s ≡ Ok v → be16 v ≡ s
+supported_version_sh-exact s v b e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → be16 v ≡ s
+    go None h = absurd (grind (e, h))
+    go (Some p) h =
+        let R = rd16-inv s p b h in
+        let K : p.1 ≡ length s = grind (e, h) in
+        let D : drop 2 s ≡ [] = ap (λ j. drop j s) (sym R.0 ∙ K) ∙ drop-length s in
+        let E : p.0 ≡ v = grind (e, h) in
+        grind (R, D, E, append-nil (be16 v))
+
+-- Exactness of the extension envelope's parser (an envelope's contents).
+pub parse_extensions-exact : (s : List ℕ) (es : List (ℕ × List ℕ)) → bytes s ≡ true → parse_extensions s ≡ Ok es →
+    concat_enc ext_enc es ≡ s
+parse_extensions-exact s es b e =
+    let I = items_from-inv (entry 0) ext_enc (entry-inverts 0) [] (length s + 1) s es b (grind (e)) in
+    ap (concat_enc ext_enc) I.1 ∙ I.2

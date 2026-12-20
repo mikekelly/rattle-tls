@@ -1,0 +1,285 @@
+-- Round trips: what the serializers of specs/Msg.antt write, the parsers read back as the
+-- message that was meant (PLAN-D2 §4.9). For every random, share and name of the profile's
+-- lengths, not only for the known answers of Kats.antt.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not,
+    true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, refl
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-length, elements, get_or, length-append, lengths, take,
+    take-append_of_le, take-length
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.tls_msg_spec.specs.Msg use
+    ALPN_HTTP11, ClientHello, be16, be24, ch2, ch3, ch4, ch5, ch_body, ch_extensions, client_hello, client_hello_of,
+    client_hello_out, entries, entries_from, entry, ext, ext_block, ext_list, len16, parse_client_hello, rd8,
+    rd16, share_entry, sni, u16s, vec8, vec16, vec24, whole, ServerHello, server_hello, sh1, sh2, sh3, sh_body,
+    sh_extensions, server_hello_out, parse_server_hello, Certificate, certificate, certificate_of, cert1,
+    cert_body, cert_entry, cert_entry_bytes, cert_entries, cert_entries_from, certificate_out, parse_certificate,
+    len24, cv_body, parse_certificate_verify, parse_finished, handshake_header, handshake_message,
+    parse_encrypted_extensions, ee_body
+
+-- The two bytes of a number below 2^16, read back.
+pub be16-value : (n : ℕ) → n < 65536 → (n / 256 % 256) * 256 + n % 256 ≡ n
+be16-value n h = omega
+
+pub rd16-put : (n : ℕ) (x : List ℕ) → n < 65536 → rd16 (be16 n ++ x) ≡ Some (n, 2)
+rd16-put n x h = grind (be16-value n h)
+
+-- opaque<lo..hi> with a 2-byte length, read back, with whatever follows it.
+pub vec16-put : (lo hi : ℕ) (b x : List ℕ) → lo ≤ length b → length b ≤ hi → length b < 65536 →
+    vec16 lo hi (be16 (length b) ++ (b ++ x)) ≡ Some (b, 2 + length b)
+vec16-put lo hi b x h1 h2 h3 =
+    let v = be16-value (length b) h3 in
+    let t : take (length b) (b ++ x) ≡ b = take-append_of_le (length b) b x (omega) ∙ take-length b in
+    grind (v, t, length-append b x)
+
+-- What follows it.
+pub drop-put16 : (b x : List ℕ) → drop (2 + length b) (be16 (length b) ++ (b ++ x)) ≡ x
+drop-put16 b x =
+    sym (drop-drop (length b) 2 (be16 (length b) ++ (b ++ x)))
+      ∙ drop-append_of_le (length b) b x (omega) ∙ ap (λ l. l ++ x) (drop-length b)
+
+-- An Extension (or KeyShareEntry) read back.
+pub entry-put : (lo t : ℕ) (b x : List ℕ) → t < 65536 → lo ≤ length b → length b < 65536 →
+    entry lo (ext t b ++ x) ≡ Some ((t, b), 2 + (2 + length b))
+entry-put lo t b x h1 h2 h3 =
+    let r : rd16 (ext t b ++ x) ≡ Some (t, 2) = rd16-put t (be16 (length b) ++ (b ++ x)) h1 in
+    let v : vec16 lo 65535 (drop 2 (ext t b ++ x)) ≡ Some (b, 2 + length b) = vec16-put lo 65535 b x h2 (omega) h3 in
+    grind (r, v)
+
+pub drop-ext : (t : ℕ) (b x : List ℕ) → drop (2 + (2 + length b)) (ext t b ++ x) ≡ x
+drop-ext t b x =
+    sym (drop-drop (2 + length b) 2 (ext t b ++ x)) ∙ drop-put16 b x
+
+-- The bytes of a list of Extensions (or KeyShareEntries), one after another.
+abbrev pub exts_bytes : List (ℕ × List ℕ) → List ℕ
+exts_bytes [] = []
+exts_bytes (e ∷ es) = ext e.0 e.1 ++ exts_bytes es
+
+-- Each type below 2^16, each body of lo to 2^16 − 1 bytes.
+abbrev pub exts_ok : ℕ → List (ℕ × List ℕ) → Bool
+exts_ok _ [] = true
+exts_ok lo (e ∷ es) = ltb e.0 65536 && leb lo (length e.1) && ltb (length e.1) 65536 && exts_ok lo es
+
+-- A list of them read back, after `acc`, with enough fuel.
+pub entries-put : (lo : ℕ) (acc es : List (ℕ × List ℕ)) (f : ℕ) → exts_ok lo es ≡ true → length es < f →
+    entries_from acc lo f (exts_bytes es) ≡ Some (acc ++ es)
+entries-put lo acc [] zero h l = absurd (omega)
+entries-put lo acc [] (suc f) h l = ap Some (sym (append-nil acc))
+entries-put lo acc (e ∷ es) zero h l = absurd (omega)
+entries-put lo acc (e ∷ es) (suc f) h l =
+    let ok : (e.0 < 65536) × (lo ≤ length e.1) × (length e.1 < 65536) × (exts_ok lo es ≡ true) = grind (h) in
+    let E = entry-put lo e.0 e.1 (exts_bytes es) ok.0 ok.1 ok.2 in
+    let D = drop-ext e.0 e.1 (exts_bytes es) in
+    let I = entries-put lo (acc ++ [ e ]) es f ok.3 (omega) in
+    grind (E, D, I, append_assoc acc [ e ] es)
+
+pub exts_bytes-long : (es : List (ℕ × List ℕ)) → length es ≤ length (exts_bytes es)
+exts_bytes-long [] = omega
+exts_bytes-long (e ∷ es) = grind (exts_bytes-long es, length-append (ext e.0 e.1) (exts_bytes es))
+
+-- An extension block, its 2-byte length then the Extensions, read back.
+pub ext_block-put : (lo : ℕ) (es : List (ℕ × List ℕ)) → exts_ok 0 es ≡ true →
+    lo ≤ length (exts_bytes es) → length (exts_bytes es) < 65536 →
+    ext_block lo (be16 (length (exts_bytes es)) ++ exts_bytes es) ≡ Some es
+ext_block-put lo es h1 h2 h3 =
+    let B : List ℕ = exts_bytes es in
+    let V : vec16 lo 65535 (be16 (length B) ++ B) ≡ Some (B, 2 + length B) =
+        ap (λ y. vec16 lo 65535 (be16 (length B) ++ y)) (sym (append-nil B)) ∙ vec16-put lo 65535 B [] h2 (omega) h3 in
+    let N : entries 0 (length B + 1) B ≡ Some es = entries-put 0 [] es (length B + 1) h1 (omega (exts_bytes-long es)) in
+    grind (V, N)
+
+-- opaque<lo..hi> with a 1-byte length, read back, with whatever follows it.
+pub vec8-put : (lo hi : ℕ) (b x : List ℕ) → lo ≤ length b → length b ≤ hi → length b < 256 →
+    vec8 lo hi (length b ∷ (b ++ x)) ≡ Some (b, 1 + length b)
+vec8-put lo hi b x h1 h2 h3 =
+    let t : take (length b) (b ++ x) ≡ b = take-append_of_le (length b) b x (omega) ∙ take-length b in
+    grind (t, length-append b x)
+
+-- ── Our ClientHello ───────────────────────────────────────────────────────────────────────
+
+-- Its extensions, as the parser gives them back.
+abbrev pub ch_ext_list : List ℕ → List ℕ → List (ℕ × List ℕ)
+ch_ext_list share name =
+    [ (0, sni name), (10, [ 0, 2, 17, 236 ]), (13, [ 0, 2, 9, 5 ]), (16, ALPN_HTTP11), (43, [ 2, 3, 4 ]),
+      (50, [ 0, 2, 9, 6 ]), (51, be16 (length (share_entry share)) ++ share_entry share) ]
+
+-- The ClientHello that our client means (PLAN-D2 §4.9).
+abbrev pub ch_model : List ℕ → List ℕ → List ℕ → ClientHello
+ch_model random share name = client_hello 771 random [] [ 4866 ] [ 0 ] (Some (ch_ext_list share name))
+
+pub ch_extensions-is : (share name : List ℕ) → ch_extensions share name ≡ exts_bytes (ch_ext_list share name)
+ch_extensions-is share name = grind (append-nil (ext 51 (be16 (length (share_entry share)) ++ share_entry share)))
+
+pub ch_exts-ok : (share name : List ℕ) → length share ≡ 1216 → length name ≤ 255 →
+    exts_ok 0 (ch_ext_list share name) ≡ true
+ch_exts-ok share name hs hn = grind (length-append (be16 (length name)) name, length-append (be16 (length share)) share)
+
+pub ch_extensions-length : (share name : List ℕ) → length share ≡ 1216 → length name ≤ 255 →
+    (7 ≤ length (ch_extensions share name)) × (length (ch_extensions share name) < 65536)
+ch_extensions-length share name hs hn =
+    let e = ch_extensions-is share name in
+    grind (e, length-append (be16 (length name)) name, length-append (be16 (length share)) share, lengths)
+
+-- After legacy_session_id: the rest of the body, read back.
+pub ch2-put : (r share name : List ℕ) → length share ≡ 1216 → length name ≤ 255 →
+    ch2 771 r (0 ∷ (0 ∷ (2 ∷ (19 ∷ (2 ∷ (1 ∷ (0 ∷ (be16 (length (ch_extensions share name)) ++ ch_extensions share name))))))))
+      ≡ Some (ch_model r share name)
+ch2-put r share name hs hn =
+    let E : List ℕ = ch_extensions share name in
+    let L = ch_extensions-length share name hs hn in
+    let X : ext_block 7 (be16 (length E) ++ E) ≡ Some (ch_ext_list share name) =
+        ap (λ y. ext_block 7 (be16 (length y) ++ y)) (ch_extensions-is share name)
+          ∙ ext_block-put 7 (ch_ext_list share name) (ch_exts-ok share name hs hn)
+              (grind (L.0, ch_extensions-is share name)) (grind (L.1, ch_extensions-is share name)) in
+    let V8a = vec8-put 0 32 [] (0 ∷ (2 ∷ (19 ∷ (2 ∷ (1 ∷ (0 ∷ (be16 (length E) ++ E))))))) (omega) (omega) (omega) in
+    let V16 = vec16-put 2 65534 [ 19, 2 ] (1 ∷ (0 ∷ (be16 (length E) ++ E))) (omega) (omega) (omega) in
+    let V8b = vec8-put 1 255 [ 0 ] (be16 (length E) ++ E) (omega) (omega) (omega) in
+    grind (X, V8a, V16, V8b, L)
+
+-- For every 32-byte random, 1,216-byte share and name of 1 to 255 bytes: our ClientHello's
+-- body is written, and parsing it gives back exactly the ClientHello that was meant.
+pub client_hello-round_trip : (r share name : List ℕ) → length r ≡ 32 → length share ≡ 1216 →
+    1 ≤ length name → length name ≤ 255 →
+    (client_hello_out r share name ≡ Some (ch_body r share name)) ×
+    (parse_client_hello (ch_body r share name) ≡ Ok (ch_model r share name))
+client_hello-round_trip r share name hr hs h1 h2 =
+    let E : List ℕ = ch_extensions share name in
+    let T : List ℕ = 0 ∷ (0 ∷ (2 ∷ (19 ∷ (2 ∷ (1 ∷ (0 ∷ (be16 (length E) ++ E))))))) in
+    let R : take 32 r ≡ r = ap (λ k. take k r) (sym hr) ∙ take-length r in
+    let R2 : drop 32 r ≡ [] = ap (λ k. drop k r) (sym hr) ∙ drop-length r in
+    let A : take 32 (r ++ T) ≡ r = take-append_of_le 32 r T (omega) ∙ R in
+    let D : drop 34 (ch_body r share name) ≡ T =
+        sym (drop-drop 32 2 (ch_body r share name)) ∙ drop-append_of_le 32 r T (omega) ∙ ap (λ l. l ++ T) R2 in
+    let C = ch2-put r share name hs h2 in
+    (grind, grind (A, D, C, length-append r T))
+
+pub drop-put8 : (b x : List ℕ) → drop (1 + length b) (length b ∷ (b ++ x)) ≡ x
+drop-put8 b x =
+    sym (drop-drop (length b) 1 (length b ∷ (b ++ x)))
+      ∙ drop-append_of_le (length b) b x (omega) ∙ ap (λ l. l ++ x) (drop-length b)
+
+-- ── Our ServerHello ───────────────────────────────────────────────────────────────────────
+
+abbrev pub sh_ext_list : List ℕ → List (ℕ × List ℕ)
+sh_ext_list share = [ (43, [ 3, 4 ]), (51, share_entry share) ]
+
+-- The ServerHello that our server means (PLAN-D2 §4.9).
+abbrev pub sh_model : List ℕ → List ℕ → List ℕ → ServerHello
+sh_model random sid share = server_hello 771 random sid 4866 0 (Some (sh_ext_list share))
+
+pub sh_extensions-is : (share : List ℕ) → sh_extensions share ≡ exts_bytes (sh_ext_list share)
+sh_extensions-is share = grind (append-nil (ext 51 (share_entry share)))
+
+pub sh2-put : (r sid share : List ℕ) → length share ≡ 1120 →
+    sh2 771 r sid (19 ∷ (2 ∷ (0 ∷ (be16 (length (sh_extensions share)) ++ sh_extensions share))))
+      ≡ Some (sh_model r sid share)
+sh2-put r sid share hs =
+    let E : List ℕ = sh_extensions share in
+    let I = sh_extensions-is share in
+    let X : ext_block 6 (be16 (length E) ++ E) ≡ Some (sh_ext_list share) =
+        ap (λ y. ext_block 6 (be16 (length y) ++ y)) I
+          ∙ ext_block-put 6 (sh_ext_list share) (grind (length-append (be16 (length share)) share))
+              (grind (I, length-append (be16 (length share)) share, lengths))
+              (grind (I, length-append (be16 (length share)) share, lengths)) in
+    grind (X, length-append (be16 (length E)) E)
+
+-- For every 32-byte random, session id of at most 32 bytes and 1,120-byte share: our
+-- ServerHello's body is written, and parsing it gives back exactly the ServerHello meant.
+pub server_hello-round_trip : (r sid share : List ℕ) → length r ≡ 32 → length sid ≤ 32 →
+    length share ≡ 1120 →
+    (server_hello_out r sid share ≡ Some (sh_body r sid share)) ×
+    (parse_server_hello (sh_body r sid share) ≡ Ok (sh_model r sid share))
+server_hello-round_trip r sid share hr hsid hs =
+    let E : List ℕ = sh_extensions share in
+    let U : List ℕ = 19 ∷ (2 ∷ (0 ∷ (be16 (length E) ++ E))) in
+    let T : List ℕ = length sid ∷ (sid ++ U) in
+    let R : take 32 r ≡ r = ap (λ k. take k r) (sym hr) ∙ take-length r in
+    let R2 : drop 32 r ≡ [] = ap (λ k. drop k r) (sym hr) ∙ drop-length r in
+    let A : take 32 (r ++ T) ≡ r = take-append_of_le 32 r T (omega) ∙ R in
+    let D : drop 34 (sh_body r sid share) ≡ T =
+        sym (drop-drop 32 2 (sh_body r sid share)) ∙ drop-append_of_le 32 r T (omega) ∙ ap (λ l. l ++ T) R2 in
+    let V = vec8-put 0 32 sid U (omega) hsid (omega) in
+    let DS = drop-put8 sid U in
+    let C = sh2-put r sid share hs in
+    (grind, grind (A, D, V, DS, C, length-append r T))
+
+-- ── Our EncryptedExtensions (a constant: the kernel computes it) ──────────────────────────
+
+pub encrypted_extensions-round_trip : parse_encrypted_extensions ee_body ≡ Ok [ (0, []), (16, ALPN_HTTP11) ]
+encrypted_extensions-round_trip = refl
+
+-- ── Our Certificate ───────────────────────────────────────────────────────────────────────
+
+pub be24-value : (n : ℕ) → n < 16777216 → (n / 65536 % 256) * 65536 + (n / 256 % 256) * 256 + n % 256 ≡ n
+be24-value n h = omega
+
+-- opaque<lo..hi> with a 3-byte length, read back, with whatever follows it.
+pub vec24-put : (lo hi : ℕ) (b x : List ℕ) → lo ≤ length b → length b ≤ hi → length b < 16777216 →
+    vec24 lo hi (be24 (length b) ++ (b ++ x)) ≡ Some (b, 3 + length b)
+vec24-put lo hi b x h1 h2 h3 =
+    let v = be24-value (length b) h3 in
+    let t : take (length b) (b ++ x) ≡ b = take-append_of_le (length b) b x (omega) ∙ take-length b in
+    grind (v, t, length-append b x)
+
+pub drop-put24 : (b x : List ℕ) → drop (3 + length b) (be24 (length b) ++ (b ++ x)) ≡ x
+drop-put24 b x =
+    sym (drop-drop (length b) 3 (be24 (length b) ++ (b ++ x)))
+      ∙ drop-append_of_le (length b) b x (omega) ∙ ap (λ l. l ++ x) (drop-length b)
+
+-- A CertificateEntry without extensions, read back.
+pub cert_entry-put : (c x : List ℕ) → 1 ≤ length c → length c < 16777216 →
+    (cert_entry (cert_entry_bytes c ++ x) ≡ Some ((c, []), 3 + length c + 2)) ×
+    (drop (3 + length c + 2) (cert_entry_bytes c ++ x) ≡ x)
+cert_entry-put c x h1 h2 =
+    let a : cert_entry_bytes c ++ x ≡ be24 (length c) ++ (c ++ (0 ∷ (0 ∷ x))) =
+        ap (λ l. be24 (length c) ++ l) (append_assoc c [ 0, 0 ] x) in
+    let V = vec24-put 1 16777215 c (0 ∷ (0 ∷ x)) h1 (omega) h2 in
+    let D = drop-put24 c (0 ∷ (0 ∷ x)) in
+    let D2 : drop (3 + length c + 2) (be24 (length c) ++ (c ++ (0 ∷ (0 ∷ x)))) ≡ x =
+        sym (drop-drop 2 (3 + length c) (be24 (length c) ++ (c ++ (0 ∷ (0 ∷ x))))) ∙ ap (drop 2) D in
+    (grind (a, V, D), ap (drop (3 + length c + 2)) a ∙ D2)
+
+-- For every leaf and intermediate of 1 to 65,535 bytes: our Certificate's body is written, and
+-- parsing it gives back the context and the two entries without extensions.
+pub certificate-round_trip : (leaf int : List ℕ) → 1 ≤ length leaf → length leaf ≤ 65535 →
+    1 ≤ length int → length int ≤ 65535 →
+    (certificate_out leaf int ≡ Some (cert_body leaf int)) ×
+    (parse_certificate (cert_body leaf int) ≡ Ok (certificate [] [ (leaf, []), (int, []) ]))
+certificate-round_trip leaf int h1 h2 h3 h4 =
+    let L : List ℕ = cert_entry_bytes leaf ++ cert_entry_bytes int in
+    let LL : length L ≡ 3 + length leaf + 2 + (3 + length int + 2) =
+        grind (length-append (cert_entry_bytes leaf) (cert_entry_bytes int),
+          length-append (be24 (length leaf)) (leaf ++ [ 0, 0 ]), length-append leaf [ 0, 0 ],
+          length-append (be24 (length int)) (int ++ [ 0, 0 ]), length-append int [ 0, 0 ]) in
+    let E1 = cert_entry-put leaf (cert_entry_bytes int) h1 (omega) in
+    let E2a : cert_entry_bytes int ≡ cert_entry_bytes int ++ [] = sym (append-nil (cert_entry_bytes int)) in
+    let E2 = cert_entry-put int [] h3 (omega) in
+    let E2' : cert_entry (cert_entry_bytes int) ≡ Some ((int, []), 3 + length int + 2) = ap cert_entry E2a ∙ E2.0 in
+    let D2' : drop (3 + length int + 2) (cert_entry_bytes int) ≡ [] = ap (drop (3 + length int + 2)) E2a ∙ E2.1 in
+    let CE : cert_entries (length L + 1) L ≡ Some [ (leaf, []), (int, []) ] = grind (LL, E1, E2', D2') in
+    let LA : L ≡ L ++ [] = sym (append-nil L) in
+    let V : vec24 0 16777215 (be24 (length L) ++ L) ≡ Some (L, 3 + length L) =
+        ap (λ y. vec24 0 16777215 (be24 (length L) ++ y)) LA ∙ vec24-put 0 16777215 L [] (omega) (omega LL) (omega LL) in
+    let V8 = vec8-put 0 255 [] (be24 (length L) ++ L) (omega) (omega) (omega) in
+    (grind, grind (V, V8, CE, length-append (be24 (length L)) L))
+
+-- ── CertificateVerify, Finished, the handshake header ─────────────────────────────────────
+
+pub certificate_verify-round_trip : (sig : List ℕ) → length sig < 65536 →
+    parse_certificate_verify (cv_body sig) ≡ Ok (2309, sig)
+certificate_verify-round_trip sig h =
+    let V : vec16 0 65535 (be16 (length sig) ++ sig) ≡ Some (sig, 2 + length sig) =
+        ap (λ y. vec16 0 65535 (be16 (length sig) ++ y)) (sym (append-nil sig)) ∙ vec16-put 0 65535 sig [] (omega) (omega) h in
+    grind (V, length-append (be16 (length sig)) sig)
+
+pub finished-round_trip : (v : List ℕ) → length v ≡ 48 → parse_finished v ≡ Ok v
+finished-round_trip v h = grind
+
+pub handshake_message-round_trip : (t : ℕ) (body : List ℕ) → length body < 16777216 →
+    (handshake_message t body ≡ Some (t ∷ (be24 (length body) ++ body))) ×
+    (handshake_header (t ∷ (be24 (length body) ++ body)) ≡ Some (t, length body)) ×
+    (drop 4 (t ∷ (be24 (length body) ++ body)) ≡ body)
+handshake_message-round_trip t body h = (grind, grind (be24-value (length body) h, length-append (be24 (length body)) body), refl)

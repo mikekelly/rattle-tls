@@ -1,0 +1,547 @@
+//! The cryptography of the TLS 1.3 handshake for the phase-1 profile (docs/PLAN-D2.md §4.5,
+//! §5.2–§5.4): the layer between the engines (`tls_engine`) and the providers.
+//!
+//! - `Transcript`: the handshake messages absorbed so far, in order, with their 4-byte headers
+//!   (RFC 9846 §4.4.1); `digest` is Transcript-Hash, SHA-384 of their concatenation.
+//! - `handshake_secrets`, `app_secrets`: the key schedule (RFC 9846 §7.1–§7.3, §4.5.3) over
+//!   D1's `tls13keys`, from the 64-byte hybrid secret and the transcript at its checkpoints;
+//!   each value is the twin's Derive-Secret (or Expand-Label) over the actual messages.
+//! - `finished_message`, `verify_finished_message`: a Finished made, or a received one checked
+//!   (`decode_error` 50 for a body that is not 48 bytes, `decrypt_error` 51 for a wrong one),
+//!   each over the transcript before it and then absorbed.
+//! - `client_share`, `client_finish`, `server_respond`: X25519MLKEM768 (RFC 10024 §4), the
+//!   hybrid library's calls, with its outcome's alert.
+//! - `validate_peer`: B's `validate_server` on exactly the received [leaf, intermediate], with
+//!   the connection's own log.
+//! - `verify_server_cv`: the shared crate's `verify_tls_cv` with the connection's own log, the
+//!   validated leaf's key and the transcript through Certificate; `decrypt_error` (51) with a
+//!   new `ok = false` entry, `internal_error` (80) with the log unchanged (full); on success
+//!   the index of the new `ok = true` entry, and the CertificateVerify absorbed.
+//! - `server_hello`, `server_auth`: the server flight (H1's serializers), ServerHello with the
+//!   hybrid exchange and the handshake secrets, then EncryptedExtensions, Certificate,
+//!   CertificateVerify (the shared crate's `sign_tls_cv` with the connection's own log, over the
+//!   transcript through Certificate) and Finished, all computed and signed before `server_auth`
+//!   returns any of it; `internal_error` (80) on any signing error, with the transcript
+//!   unchanged.
+//!
+//! Each provider wrapper's contract restates the provider's own: its exact log equation, its
+//! outcome, and the inputs it was given. The CertificateVerify content is built only by the
+//! shared crate (`tls_cv_message`, inside `verify_tls_cv` and `sign_tls_cv`), never here.
+//!
+//! The transcript is rattle-sha2's streaming `Sha384` (c8a2f37), whose `Absorbed` contract is
+//! the type's invariant, together with the messages it has absorbed: Rattle has no ghost data
+//! in a struct (a ghost field is a claim about the real fields), so the absorbed list that the
+//! contracts and the engine's invariants name is kept as a real value. Every `update` succeeds:
+//! it refuses only past 2^64 - 1 bytes in all, and the messages already absorbed and the new one
+//! are each in memory, below 2^63 bytes (the main handshake has at most seven messages of at
+//! most 32,776 bytes each, docs/PLAN-D2.md §5.4).
+//!
+//! Source-level shape: no branch or index depends on a secret, except the hybrid library's and
+//! the providers' own (see their crates), and D1's `verify_finished` (an OR of XORs, then one
+//! branch on the result). The branches here are on public lengths, on the hybrid outcome (whose
+//! alert is sent), on the providers' verdicts and on the log's length. Constant time is not
+//! claimed, and nothing is wiped.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Model;
+use rattle_http_shared::keys::{Public65, Rnd32, Sig65, TlsLeafKey};
+use rattle_http_shared::sig::{self, CryptoLog};
+use pki_validate::{TrustAnchor, ValidatedPeer, ValidationError};
+
+ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
+ghost { use Rattle.sha2.specs as shs };
+ghost { use Rattle.fips180.specs.Sha2 as fips };
+ghost { use Rattle.x25519mlkem768.specs as hy };
+ghost { use Rattle.rattle_http_shared.specs.Sig as lg };
+ghost { use Rattle.rattle_http_shared.specs.Msg as ms };
+ghost { use Rattle.rattle_http_shared.types as st };
+ghost { use Rattle.pki_validate.specs as pki };
+ghost { use Rattle.tls_msg_spec.specs.Msg as m };
+ghost { use Rattle.tls_hscrypto_spec.specs.Crypto as hc };
+
+// ── The transcript (PLAN-D2 §5.4) ─────────────────────────────────────────────────────────
+
+/// The handshake messages absorbed so far, concatenated in order, each with its 4-byte header
+/// (RFC 9846 §4.4.1: ClientHello … the message before the checkpoint), and rattle-sha2's
+/// streaming SHA-384 that has absorbed exactly them (its `Absorbed` contract, as this type's
+/// invariant). Contracts see the list.
+#[derive(Drop)]
+pub struct Transcript {
+    messages: Vec<u8>,
+    hash: sha2::Sha384,
+    ghost absorbed: { shs.Absorbed fips.SHA2_384 hash.state messages },
+}
+
+impl Model for Transcript {
+    ghost Value = { List ℕ };
+    ghost Transcript = { λ messages hash. messages };
+}
+
+impl Transcript {
+    /// The empty transcript.
+    pub fn new() -> Transcript
+        ensures { result ≡ [] }
+    {
+        Transcript { messages: Vec::new(), hash: sha2::Sha384::new() }
+    }
+
+    /// Absorbs one handshake message, header included. It always succeeds: the hash's
+    /// `update` refuses only past 2^64 - 1 bytes in all, and the messages and the message are
+    /// each below 2^63 bytes (they are in memory).
+    pub fn absorb(&mut self, message: &[u8])
+        ensures { self.new ≡ self.old ++ message.now }
+    {
+        if self.hash.update(message) {
+            self.messages.extend_from_slice(message);
+        }
+    }
+
+    /// Transcript-Hash of the messages absorbed (RFC 9846 §4.4.1): SHA-384 of their
+    /// concatenation, from the running hash.
+    pub fn digest(&self) -> [u8; 48]
+        ensures { result ≡ rfc.transcript_hash self.now }
+    {
+        let mut out = [0u8; 48];
+        self.hash.digest(&mut out);
+        out
+    }
+
+    /// A copy, for work that must leave the transcript unchanged if it fails.
+    fn copy(&self) -> Transcript
+        ensures { result ≡ self.now }
+    {
+        let mut c = Transcript::new();
+        c.absorb(self.messages.as_slice());
+        c
+    }
+
+    /// How many bytes have been absorbed.
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.messages.len()
+    }
+}
+
+// ── The key schedule (RFC 9846 §7.1–§7.3, §4.5.3) ────────────────────────────────────────
+
+/// The handshake-epoch secrets: the Handshake Secret, both handshake traffic secrets, their
+/// write keys and IVs, and both finished keys.
+#[derive(Drop)]
+pub struct HandshakeSecrets {
+    pub handshake: [u8; 48],
+    pub client: [u8; 48],
+    pub server: [u8; 48],
+    pub client_key: [u8; 32],
+    pub client_iv: [u8; 12],
+    pub server_key: [u8; 32],
+    pub server_iv: [u8; 12],
+    pub client_finished: [u8; 48],
+    pub server_finished: [u8; 48],
+}
+
+/// The handshake secrets from the hybrid's 64-byte shared secret and the transcript through
+/// ServerHello (`t` = ClientHello ‖ ServerHello): each traffic secret is the twin's
+/// Derive-Secret over exactly those messages.
+pub fn handshake_secrets(shared: &[u8; 64], t: &Transcript) -> HandshakeSecrets
+    ensures { specs.HsSecrets shared.now t.now result }
+{
+    let th = t.digest();
+    let mut handshake = [0u8; 48];
+    tls13keys::handshake_secret(shared, &mut handshake);
+    let mut client = [0u8; 48];
+    tls13keys::client_handshake_traffic_secret(&handshake, &th, &mut client);
+    let mut server = [0u8; 48];
+    tls13keys::server_handshake_traffic_secret(&handshake, &th, &mut server);
+    let mut client_key = [0u8; 32];
+    tls13keys::traffic_key(&client, &mut client_key);
+    let mut client_iv = [0u8; 12];
+    tls13keys::traffic_iv(&client, &mut client_iv);
+    let mut server_key = [0u8; 32];
+    tls13keys::traffic_key(&server, &mut server_key);
+    let mut server_iv = [0u8; 12];
+    tls13keys::traffic_iv(&server, &mut server_iv);
+    let mut client_finished = [0u8; 48];
+    tls13keys::finished_key(&client, &mut client_finished);
+    let mut server_finished = [0u8; 48];
+    tls13keys::finished_key(&server, &mut server_finished);
+    HandshakeSecrets {
+        handshake,
+        client,
+        server,
+        client_key,
+        client_iv,
+        server_key,
+        server_iv,
+        client_finished,
+        server_finished,
+    }
+}
+
+/// The application-epoch secrets: the Main Secret, both application traffic secrets and their
+/// write keys and IVs.
+#[derive(Drop)]
+pub struct AppSecrets {
+    pub main: [u8; 48],
+    pub client: [u8; 48],
+    pub server: [u8; 48],
+    pub client_key: [u8; 32],
+    pub client_iv: [u8; 12],
+    pub server_key: [u8; 32],
+    pub server_iv: [u8; 12],
+}
+
+/// The application secrets from the handshake secrets and the transcript through the server
+/// Finished (`t` = ClientHello … server Finished).
+pub fn app_secrets(hs: &HandshakeSecrets, t: &Transcript) -> AppSecrets
+    ensures { specs.ApSecrets hs.now.handshake t.now result }
+{
+    let th = t.digest();
+    let mut main = [0u8; 48];
+    tls13keys::main_secret(&hs.handshake, &mut main);
+    let mut client = [0u8; 48];
+    tls13keys::client_application_traffic_secret(&main, &th, &mut client);
+    let mut server = [0u8; 48];
+    tls13keys::server_application_traffic_secret(&main, &th, &mut server);
+    let mut client_key = [0u8; 32];
+    tls13keys::traffic_key(&client, &mut client_key);
+    let mut client_iv = [0u8; 12];
+    tls13keys::traffic_iv(&client, &mut client_iv);
+    let mut server_key = [0u8; 32];
+    tls13keys::traffic_key(&server, &mut server_key);
+    let mut server_iv = [0u8; 12];
+    tls13keys::traffic_iv(&server, &mut server_iv);
+    AppSecrets { main, client, server, client_key, client_iv, server_key, server_iv }
+}
+
+// ── Finished (RFC 9846 §4.5.3; PLAN-D2 §4.5) ─────────────────────────────────────────────
+
+/// A received Finished message (`message`, with its 4-byte header) checked against
+/// verify_data = HMAC(`fk`, Transcript-Hash(`t`)), the transcript before it: Ok, and the
+/// message absorbed, exactly when its body is that value; otherwise `decode_error` (50) for a
+/// body that is not 48 bytes and `decrypt_error` (51) for a wrong one, with `t` unchanged. The
+/// message's type and length field are the reassembler's and parser's to have checked.
+pub fn verify_finished_message(fk: &[u8; 48], t: &mut Transcript, message: &[u8]) -> Result<(), u8>
+    ensures accepted { (result ≡ Ok tt) ↔ (drop 4 message.now ≡ rfc.verify_data_h fk.now (rfc.transcript_hash t.old)) }
+    ensures absorbed { result ≡ Ok tt → t.new ≡ t.old ++ message.now }
+    ensures kept { (a : ℕ) → result ≡ Err a → t.new ≡ t.old }
+    ensures decode { length message.now ≢ 52 → result ≡ Err 50 }
+    ensures decrypt { length message.now ≡ 52 → drop 4 message.now ≢ rfc.verify_data_h fk.now (rfc.transcript_hash t.old) → result ≡ Err 51 }
+{
+    let th = t.digest();
+    // verify_data itself, for its length (48) when the body's is not: `verify_finished`
+    // recomputes it and compares.
+    let mut expected = [0u8; 48];
+    tls13keys::verify_data(fk, &th, &mut expected);
+    if message.len() != 52 {
+        return Err(50);
+    }
+    if !tls13keys::verify_finished(fk, &th, &message[4..]) {
+        return Err(51);
+    }
+    t.absorb(message);
+    Ok(())
+}
+
+/// Our Finished message, over the transcript before it (`fk` the sender's finished key): the
+/// header (type 20, length 48) and verify_data = HMAC(`fk`, Transcript-Hash(`t`)); absorbed.
+pub fn finished_message(fk: &[u8; 48], t: &mut Transcript) -> Vec<u8>
+    ensures made { result ≡ [ 20, 0, 0, 48 ] ++ rfc.verify_data_h fk.now (rfc.transcript_hash t.old) }
+    ensures absorbed { t.new ≡ t.old ++ result }
+{
+    let th = t.digest();
+    let mut vd = [0u8; 48];
+    tls13keys::verify_data(fk, &th, &mut vd);
+    let header: [u8; 4] = [20, 0, 0, 48];
+    let out = concat(&header, &vd);
+    t.absorb(out.as_slice());
+    out
+}
+
+/// `a` followed by `b`.
+fn concat(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
+    out
+}
+
+// ── X25519MLKEM768 (RFC 10024 §4) ─────────────────────────────────────────────────────────
+
+/// The client's key_exchange value and what it keeps for `client_finish`.
+#[derive(Drop)]
+pub struct ClientKex {
+    pub share: [u8; 1216],
+    pub private: [u8; 2432],
+}
+
+/// The client's share, from its entropy: ML-KEM-768's seed d ‖ z and the X25519 secret.
+#[partial]
+pub fn client_share(mlkem_seed: &[u8; 64], x25519_secret: &[u8; 32]) -> ClientKex
+    ensures {
+        (ek : List ℕ) × (dk : List ℕ) × (length ek ≡ 1184) × (length dk ≡ 2400)
+        × ((result.share, result.private) ≡ hy.client_share ek dk x25519_secret.now)
+    }
+{
+    let mut share = [0u8; 1216];
+    let mut private = [0u8; 2432];
+    x25519mlkem768::client_share(mlkem_seed, x25519_secret, &mut share, &mut private);
+    ClientKex { share, private }
+}
+
+/// The client's shared secret from what it kept and the server's share: Ok on `Success`, else
+/// the outcome's alert (`illegal_parameter` 47 or `internal_error` 80).
+#[partial]
+pub fn client_finish(private: &[u8; 2432], server_share: &[u8; 1120]) -> Result<[u8; 64], u8>
+    ensures {
+        (accepted : Bool) × (k : List ℕ) × (length k ≡ 32)
+        × (result ≡ specs.finish_result (hy.client_finish accepted k private.now server_share.now))
+    }
+{
+    let mut shared = [0u8; 64];
+    let outcome = x25519mlkem768::client_finish(private, server_share, &mut shared);
+    match x25519mlkem768::alert(outcome) {
+        None => Ok(shared),
+        Some(a) => Err(a),
+    }
+}
+
+/// The server's share and the shared secret, from the client's share and the server's
+/// entropy: Ok on `Success`, else the outcome's alert (`illegal_parameter` 47).
+#[partial]
+pub fn server_respond(client_share: &[u8; 1216], mlkem_m: &[u8; 32], x25519_secret: &[u8; 32]) -> Result<([u8; 1120], [u8; 64]), u8>
+    ensures {
+        (accepted : Bool) × (ct : List ℕ) × (k : List ℕ) × (length ct ≡ 1088) × (length k ≡ 32)
+        × (result ≡ specs.respond_result (hy.server_respond accepted ct k client_share.now x25519_secret.now))
+    }
+{
+    let mut share = [0u8; 1120];
+    let mut shared = [0u8; 64];
+    let outcome = x25519mlkem768::server_respond(client_share, mlkem_m, x25519_secret, &mut share, &mut shared);
+    match x25519mlkem768::alert(outcome) {
+        None => Ok((share, shared)),
+        Some(a) => Err(a),
+    }
+}
+
+// ── The peer's chain (I2) and CertificateVerify (I1) ─────────────────────────────────────
+
+/// B's `validate_server` on exactly the received [leaf, intermediate], the configured anchor
+/// and expected name, the sampled time and the connection's own log. Its contract is I2's
+/// (W0-D2-1 framing) for a chain of two: the refusal kinds before any signature with the log
+/// unchanged, then exactly `Framed`.
+#[partial]
+pub fn validate_peer(log: &mut CryptoLog, anchor: &TrustAnchor, chain: &[Vec<u8>; 2], expected: &[u8], now: u64)
+    -> Result<ValidatedPeer, ValidationError>
+    ensures id { log.new.id ≡ log.old.id }
+    ensures structural {
+        (k : ℕ) → pki.check anchor.now chain.now expected.now now ≡ Some k
+        → (result ≡ Err (pki.kind k)) × (log.new.entries ≡ log.old.entries)
+    }
+    ensures signed {
+        pki.check anchor.now chain.now expected.now now ≡ None
+        → pki.Framed anchor.now chain.now expected.now log.old.entries log.new.entries result st.LOG_LIMIT
+    }
+{
+    pki_validate::validate_server(log, anchor, chain, expected, now)
+}
+
+/// The server's CertificateVerify, checked with the connection's own log: the shared crate's
+/// `verify_tls_cv` under the validated leaf's key, over Transcript-Hash(`t`), the transcript
+/// through Certificate, with the received signature. Below `LOG_LIMIT` the log gains exactly the
+/// call's entry, and the result is Ok of its index when it is `ok = true`, `decrypt_error`
+/// (51) when `ok = false`; at the limit the log is unchanged and the result is
+/// `internal_error` (80). On Ok the CertificateVerify `message` is absorbed; otherwise `t` is
+/// unchanged. That `sig` is `message`'s signature is the parser's.
+#[partial]
+pub fn verify_server_cv(log: &mut CryptoLog, peer: &ValidatedPeer, t: &mut Transcript, message: &[u8], signature: &Sig65)
+    -> Result<usize, u8>
+    ensures id { log.new.id ≡ log.old.id }
+    ensures room {
+        length log.old.entries < st.LOG_LIMIT
+        → (ok : Bool)
+          × (log.new.entries ≡ log.old.entries
+               ++ [ lg.entry st.Verify st.TlsServerCv peer.now.2 (ms.tls_cv (rfc.transcript_hash t.old)) signature.now ok ])
+          × (ok ≡ true → result ≡ Ok (length log.old.entries))
+          × (ok ≡ false → result ≡ Err 51)
+    }
+    ensures full { st.LOG_LIMIT ≤ length log.old.entries → (log.new.entries ≡ log.old.entries) × (result ≡ Err 80) }
+    ensures absorbed { (i : ℕ) → result ≡ Ok i → t.new ≡ t.old ++ message.now }
+    ensures kept { (a : ℕ) → result ≡ Err a → t.new ≡ t.old }
+{
+    let before = log.len();
+    let th = t.digest();
+    let pk: &Public65 = peer.leaf_public();
+    let ok = sig::verify_tls_cv(log, pk, &th, signature);
+    if ok {
+        t.absorb(message);
+        return Ok(before);
+    }
+    if log.len() > before {
+        Err(51)
+    } else {
+        Err(80)
+    }
+}
+
+// ── The server flight (PLAN-D2 §4.5, §4.9, §5.4) ────────────────────────────────────────
+
+/// The server's answer to an accepted ClientHello: the ServerHello message (header included),
+/// the hybrid share in it, the shared secret, and the handshake secrets.
+#[derive(Drop)]
+pub struct ServerHelloOut {
+    pub message: Vec<u8>,
+    pub share: [u8; 1120],
+    pub shared: [u8; 64],
+    pub secrets: HandshakeSecrets,
+}
+
+/// The ServerHello and the handshake secrets, with `t` the transcript through ClientHello:
+/// the hybrid's `server_respond` on the client's share and the server's entropy; then H1's
+/// ServerHello (`random`, the echoed `session_id`, the server's share), absorbed; then the
+/// handshake secrets over ClientHello ‖ ServerHello. A hybrid failure is its alert
+/// (`illegal_parameter`, 47); a serializer's refusal (a session id over 32 bytes) is
+/// `internal_error` (80). On any failure `t` is unchanged.
+#[partial]
+pub fn server_hello(t: &mut Transcript, random: &[u8; 32], session_id: &[u8], client_share: &[u8; 1216],
+                    mlkem_m: &[u8; 32], x25519_secret: &[u8; 32]) -> Result<ServerHelloOut, u8>
+    ensures exchange {
+        (accepted : Bool) × (ct : List ℕ) × (k : List ℕ) × (length ct ≡ 1088) × (length k ≡ 32)
+        × elim result [
+            Ok o ↦ specs.respond_result (hy.server_respond accepted ct k client_share.now x25519_secret.now) ≡ Ok (o.share, o.shared)
+          | Err a ↦ (specs.respond_result (hy.server_respond accepted ct k client_share.now x25519_secret.now) ≡ Err a)
+              ⊎ ((a ≡ 80) × (p : List ℕ × List ℕ) × (specs.respond_result (hy.server_respond accepted ct k client_share.now x25519_secret.now) ≡ Ok p))
+        ]
+    }
+    ensures hello {
+        elim result [
+            Ok o ↦ (body : List ℕ) × (m.server_hello_out random.now session_id.now o.share ≡ Some body) × (m.handshake_message 2 body ≡ Some o.message)
+          | Err a ↦ ⊤
+        ]
+    }
+    ensures absorbed { elim result [ Ok o ↦ t.new ≡ t.old ++ o.message | Err a ↦ t.new ≡ t.old ] }
+    ensures secrets { elim result [ Ok o ↦ specs.HsSecrets o.shared t.new o.secrets | Err a ↦ ⊤ ] }
+{
+    let (share, shared) = match server_respond(client_share, mlkem_m, x25519_secret) {
+        Ok(p) => p,
+        Err(a) => return Err(a),
+    };
+    let body = match tls_msg::server_hello(random, session_id, &share) {
+        Some(b) => b,
+        None => return Err(80),
+    };
+    let message = match tls_msg::handshake_message(2, body.as_slice()) {
+        Some(msg) => msg,
+        None => return Err(80),
+    };
+    t.absorb(message.as_slice());
+    let secrets = handshake_secrets(&shared, t);
+    Ok(ServerHelloOut { message, share, shared, secrets })
+}
+
+/// The rest of the server flight, each message with its header: EncryptedExtensions,
+/// Certificate, CertificateVerify, Finished; and the index of the CertificateVerify's entry
+/// in the connection's log.
+#[derive(Drop)]
+pub struct ServerAuth {
+    pub encrypted_extensions: Vec<u8>,
+    pub certificate: Vec<u8>,
+    pub certificate_verify: Vec<u8>,
+    pub finished: Vec<u8>,
+    pub cv_index: usize,
+}
+
+/// EncryptedExtensions, Certificate ([`leaf`, `intermediate`]), CertificateVerify and
+/// Finished, with `t` the transcript through ServerHello and `hs` its handshake secrets: all of
+/// it computed, and the CertificateVerify signed, before anything is returned (PLAN-D2 §4.5).
+/// The signature is the shared crate's `sign_tls_cv` with the connection's own log, the
+/// configured key and Transcript-Hash through Certificate; the Finished is over the transcript
+/// through CertificateVerify, under the server's finished key. On Ok all four are absorbed. Any
+/// failure (a serializer's refusal, or `sign_tls_cv`'s `Err`, LogFull included) is
+/// `internal_error` (80), with `t` unchanged and the log as `sign_tls_cv` left it.
+#[partial]
+pub fn server_auth(log: &mut CryptoLog, t: &mut Transcript, hs: &HandshakeSecrets, key: &TlsLeafKey,
+                   leaf: &[u8], intermediate: &[u8], cv_rnd: Rnd32) -> Result<ServerAuth, u8>
+    ensures id { log.new.id ≡ log.old.id }
+    ensures messages {
+        elim result [
+            Ok o ↦ (m.handshake_message 8 m.ee_body ≡ Some o.encrypted_extensions)
+              × (body : List ℕ) × (m.certificate_out leaf.now intermediate.now ≡ Some body)
+              × (m.handshake_message 11 body ≡ Some o.certificate)
+          | Err a ↦ ⊤
+        ]
+    }
+    ensures signed {
+        elim result [
+            Ok o ↦ (length log.old.entries < st.LOG_LIMIT) × (o.cv_index ≡ length log.old.entries)
+              × (s : List ℕ)
+              × (log.new.entries ≡ log.old.entries
+                   ++ [ lg.entry st.Sign st.TlsServerCv key.now
+                          (ms.tls_cv (rfc.transcript_hash (t.old ++ o.encrypted_extensions ++ o.certificate))) s true ])
+              × (m.handshake_message 15 (m.cv_body s) ≡ Some o.certificate_verify)
+          | Err a ↦ ⊤
+        ]
+    }
+    ensures finished {
+        elim result [
+            Ok o ↦ o.finished
+                ≡ hc.finished_message hs.now.server_finished (t.old ++ o.encrypted_extensions ++ o.certificate ++ o.certificate_verify)
+          | Err a ↦ ⊤
+        ]
+    }
+    ensures absorbed {
+        elim result [
+            Ok o ↦ t.new ≡ t.old ++ o.encrypted_extensions ++ o.certificate ++ o.certificate_verify ++ o.finished
+          | Err a ↦ t.new ≡ t.old
+        ]
+    }
+    ensures failed {
+        elim result [
+            Ok o ↦ ⊤
+          | Err a ↦ (a ≡ 80)
+              × ((log.new.entries ≡ log.old.entries)
+                 ⊎ ((ee : List ℕ) × (body : List ℕ) × (c : List ℕ)
+                    × (m.handshake_message 8 m.ee_body ≡ Some ee) × (m.certificate_out leaf.now intermediate.now ≡ Some body)
+                    × (m.handshake_message 11 body ≡ Some c)
+                    × (log.new.entries ≡ log.old.entries
+                         ++ [ lg.entry st.Sign st.TlsServerCv key.now (ms.tls_cv (rfc.transcript_hash (t.old ++ ee ++ c))) [] false ])))
+        ]
+    }
+{
+    let ee_body = tls_msg::encrypted_extensions();
+    let encrypted_extensions = match tls_msg::handshake_message(8, ee_body.as_slice()) {
+        Some(msg) => msg,
+        None => return Err(80),
+    };
+    let cert_body = match tls_msg::certificate(leaf, intermediate) {
+        Some(b) => b,
+        None => return Err(80),
+    };
+    let certificate = match tls_msg::handshake_message(11, cert_body.as_slice()) {
+        Some(msg) => msg,
+        None => return Err(80),
+    };
+    let mut w = t.copy();
+    w.absorb(encrypted_extensions.as_slice());
+    w.absorb(certificate.as_slice());
+    let th = w.digest();
+    let cv_index = log.len();
+    let signature = match sig::sign_tls_cv(log, key, &th, cv_rnd) {
+        Ok(s) => s,
+        Err(_) => return Err(80),
+    };
+    let sig_bytes = signature.to_bytes();
+    let cv_body = tls_msg::certificate_verify(&sig_bytes);
+    let certificate_verify = match tls_msg::handshake_message(15, cv_body.as_slice()) {
+        Some(msg) => msg,
+        None => return Err(80),
+    };
+    w.absorb(certificate_verify.as_slice());
+    let finished = finished_message(&hs.server_finished, &mut w);
+    *t = w;
+    Ok(ServerAuth { encrypted_extensions, certificate, certificate_verify, finished, cv_index })
+}

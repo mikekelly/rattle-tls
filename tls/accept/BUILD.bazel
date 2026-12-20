@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# D2's acceptance matrix (docs/PLAN-D2.md §4.2–§4.7): the server's decision on a ClientHello,
+# the client's on ServerHello, EncryptedExtensions, Certificate and CertificateVerify, the
+# alerts of validate_server's failures and of the hybrid outcomes, and §4.6's phase table, as
+# pure total functions over //tls/msg's parsed messages, each proved equal to the twin in
+# //tls/accept/spec.
+rattle_library(
+    name = "tls_accept",
+    deps = [
+        "//tls/accept/spec:tls_accept_spec",
+        "//tls/msg:tls_msg",
+        "//tls/msg/spec:tls_msg_spec",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//validate:pki_validate",
+        "@rattle_x25519mlkem768//x25519mlkem768",
+    ],
+    visibility = ["//visibility:public"],
+)

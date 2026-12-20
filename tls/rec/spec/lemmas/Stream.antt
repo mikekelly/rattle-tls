@@ -1,0 +1,293 @@
+-- Facts about the reassembly twin (specs/Reassembly.antt) that cite no goal: the steps of
+-- `permits` and of `push_go`, the outcome of a step that completes a message, the bytes that a
+-- step takes, the storage bound, and the reassembly lemma (the messages emitted followed by
+-- the held bytes are the held bytes before followed by the fragment).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, true,
+    ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from native.List use
+    drop, drop-eq-get_or-cons, drop_of_length-le, elements, get_or, lengths, take, take-append, take-length,
+    take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.tls_rec_spec.specs.Reassembly use
+    HEADER, INTERNAL_ERROR, MAX_BODY, MAX_HELD, Message, Outcome, Pushed, body_length, bytes_of,
+    completed, concat, continue, held, msg_type, permits, prepend_on, push, push_all, push_go, restore, step,
+    then_all
+
+-- `permits` from position i on, one element at a time.
+pub permits-drop : (p : List ℕ) (i t : ℕ) → i < length p →
+    permits (drop i p) t ≡ (eqb (get_or p i 0) t || permits (drop (suc i) p) t)
+permits-drop p i t h = ap (λ l. permits l t) (drop-eq-get_or-cons p i 0 h)
+
+pub permits-end : (p : List ℕ) (i t : ℕ) → length p ≤ i → permits (drop i p) t ≡ false
+permits-end p i t h = ap (λ l. permits l t) (drop_of_length-le p h)
+
+-- The storage bound: a held buffer has at most 32,775 bytes.
+pub held-max : (buf : List ℕ) → held buf ≡ true → length buf ≤ MAX_HELD
+held-max buf h = grind
+
+-- A held buffer is no longer than the message that its header announces.
+pub held-bound : (buf frag : List ℕ) → held buf ≡ true →
+    length buf ≤ HEADER + body_length (buf ++ frag)
+held-bound buf frag h = grind (elements, lengths)
+
+-- A step that completes a message.
+pub step-done : (p buf frag : List ℕ) → held buf ≡ true →
+    HEADER ≤ length buf + length frag →
+    permits p (msg_type (buf ++ frag)) ≡ true →
+    body_length (buf ++ frag) ≤ MAX_BODY →
+    (HEADER + body_length (buf ++ frag)) - length buf ≤ length frag →
+    step p buf frag
+      ≡ ([], Ok ((HEADER + body_length (buf ++ frag)) - length buf,
+            Some (msg_type (buf ++ frag), buf ++ take ((HEADER + body_length (buf ++ frag)) - length buf) frag)))
+step-done p buf frag hh h4 hp hcap hk =
+    let le : length buf ≤ HEADER + body_length (buf ++ frag) = held-bound buf frag hh in
+    let gone : drop (HEADER + body_length (buf ++ frag)) buf ≡ [] = drop_of_length-le buf le in
+    let whole : take (HEADER + body_length (buf ++ frag)) buf ≡ buf = take_of_length-le buf le in
+    let cut : take (HEADER + body_length (buf ++ frag)) (buf ++ frag)
+        ≡ take (HEADER + body_length (buf ++ frag)) buf
+            ++ take ((HEADER + body_length (buf ++ frag)) - length buf) frag
+      = take-append (HEADER + body_length (buf ++ frag)) buf frag in
+    grind (lengths, gone, whole, cut)
+
+-- What a step takes is part of the fragment.
+pub step-takes : (p buf frag b : List ℕ) (k : ℕ) (o : Option Message) →
+    step p buf frag ≡ (b, Ok (k, o)) → k ≤ length frag
+step-takes p buf frag b k o e = grind (lengths)
+
+-- The steps of `push_go`.
+pub push_go-done : (fuel : ℕ) (p b : List ℕ) (acc : List Message) → push_go fuel p b [] acc ≡ (b, Ok acc)
+push_go-done fuel p b acc = refl
+
+pub push_go-out : (p b rest : List ℕ) (acc : List Message) → 0 < length rest →
+    push_go zero p b rest acc ≡ (b, Err INTERNAL_ERROR)
+push_go-out p b [] acc h = absurd omega
+push_go-out p b (x ∷ xs) acc h = refl
+
+pub push_go-ok : (fuel : ℕ) (p b rest b2 : List ℕ) (acc : List Message) (k : ℕ) (o : Option Message) →
+    0 < length rest → step p b rest ≡ (b2, Ok (k, o)) →
+    push_go (suc fuel) p b rest acc ≡ push_go fuel p b2 (drop k rest) (acc ++ completed o)
+push_go-ok fuel p b [] b2 acc k o h e = absurd omega
+push_go-ok fuel p b (x ∷ xs) b2 acc k o h e =
+    ap (λ r. continue r (λ b3 k3 ms. push_go fuel p b3 (drop k3 (x ∷ xs)) (acc ++ ms))) e
+
+pub push_go-err : (fuel : ℕ) (p b rest b2 : List ℕ) (acc : List Message) (a : ℕ) →
+    0 < length rest → step p b rest ≡ (b2, Err a) → push_go (suc fuel) p b rest acc ≡ (b2, Err a)
+push_go-err fuel p b [] b2 acc a h e = absurd omega
+push_go-err fuel p b (x ∷ xs) b2 acc a h e =
+    ap (λ r. continue r (λ b3 k3 ms. push_go fuel p b3 (drop k3 (x ∷ xs)) (acc ++ ms))) e
+
+-- ── The reassembly lemma ────────────────────────────────────────────────────────────────────
+
+pub bytes_of-append : (xs ys : List Message) → bytes_of (xs ++ ys) ≡ bytes_of xs ++ bytes_of ys
+bytes_of-append [] ys = refl
+bytes_of-append (m ∷ xs) ys = ap (λ r. m.1 ++ r) (bytes_of-append xs ys) ∙ sym (append_assoc m.1 (bytes_of xs) (bytes_of ys))
+
+-- The first n bytes of the held bytes followed by the fragment, then what is left of the held
+-- bytes, are the held bytes followed by the fragment's first n − |held| bytes.
+pub take-drop-mix : (n : ℕ) (buf frag : List ℕ) →
+    take n (buf ++ frag) ++ drop n buf ≡ buf ++ take (n - length buf) frag
+take-drop-mix n buf frag =
+    let cases : (n ≤ length buf) ⊎ (length buf ≤ n) = omega in
+    elim cases [
+      inl le ↦
+        let zero-left : n - length buf ≡ 0 = omega in
+        let none : take (n - length buf) frag ≡ [] = ap (λ m. take m frag) zero-left in
+        grind (take-append n buf frag, take-append-drop n buf, none, append-nil, append_assoc)
+    | inr ge ↦
+        grind (take-append n buf frag, take_of_length-le buf ge, drop_of_length-le buf ge, append-nil, append_assoc)
+    ]
+
+-- One step: the message that it completes, if any, followed by the new held bytes, are the
+-- held bytes followed by what it took.
+pub step-bytes : (p buf frag b : List ℕ) (k : ℕ) (o : Option Message) →
+    step p buf frag ≡ (b, Ok (k, o)) → bytes_of (completed o) ++ b ≡ buf ++ take k frag
+step-bytes p buf frag b k o e =
+    grind (lengths, take-length frag, take-drop-mix (HEADER + body_length (buf ++ frag)) buf frag, append-nil, append_assoc)
+
+-- `push_go`: the messages emitted followed by the held bytes are the messages it started with,
+-- the held bytes before and the fragment.
+pub push_go-bytes : (fuel : ℕ) (p buf frag : List ℕ) (acc : List Message) (b : List ℕ) (ms : List Message) →
+    push_go fuel p buf frag acc ≡ (b, Ok ms) → bytes_of ms ++ b ≡ bytes_of acc ++ (buf ++ frag)
+push_go-bytes fuel p buf [] acc b ms e = grind (append-nil)
+push_go-bytes zero p buf (x ∷ xs) acc b ms e = absurd (cc e)
+push_go-bytes (suc fuel) p buf (x ∷ xs) acc b ms e =
+    go (step p buf (x ∷ xs)).0 (step p buf (x ∷ xs)).1 refl (push_go-bytes fuel p)
+  where
+    go : (b1 : List ℕ) (r : Result (ℕ × Option Message) ℕ) → step p buf (x ∷ xs) ≡ (b1, r) →
+        ((buf2 frag2 : List ℕ) (acc2 : List Message) (b2 : List ℕ) (ms2 : List Message) →
+          push_go fuel p buf2 frag2 acc2 ≡ (b2, Ok ms2) → bytes_of ms2 ++ b2 ≡ bytes_of acc2 ++ (buf2 ++ frag2)) →
+        bytes_of ms ++ b ≡ bytes_of acc ++ (buf ++ (x ∷ xs))
+    go b1 (Err a) se ih = absurd (cc (e, push_go-err fuel p buf (x ∷ xs) b1 acc a (omega) se))
+    go b1 (Ok r2) se ih =
+      let next : push_go (suc fuel) p buf (x ∷ xs) acc
+          ≡ push_go fuel p b1 (drop r2.0 (x ∷ xs)) (acc ++ completed r2.1)
+        = push_go-ok fuel p buf (x ∷ xs) b1 acc r2.0 r2.1 (omega) se in
+      let rest : bytes_of ms ++ b ≡ bytes_of (acc ++ completed r2.1) ++ (b1 ++ drop r2.0 (x ∷ xs))
+        = ih b1 (drop r2.0 (x ∷ xs)) (acc ++ completed r2.1) b ms (sym next ∙ e) in
+      let took : bytes_of (completed r2.1) ++ b1 ≡ buf ++ take r2.0 (x ∷ xs)
+        = step-bytes p buf (x ∷ xs) b1 r2.0 r2.1 se in
+      grind (rest, took, bytes_of-append acc (completed r2.1), take-append-drop r2.0 (x ∷ xs), append_assoc)
+
+-- `push`.
+pub push-bytes : (p buf frag b : List ℕ) (ms : List Message) →
+    push p buf frag ≡ (b, Ok ms) → bytes_of ms ++ b ≡ buf ++ frag
+push-bytes p buf frag b ms e =
+    go (push_go (length frag) p buf frag []).0 (push_go (length frag) p buf frag []).1 refl
+  where
+    go : (b1 : List ℕ) (r : Result (List Message) ℕ) → push_go (length frag) p buf frag [] ≡ (b1, r) →
+        bytes_of ms ++ b ≡ buf ++ frag
+    go b1 (Err a) pe = absurd (cc (e, ap (λ q. restore buf q) pe))
+    go b1 (Ok ms1) pe =
+      let same : (b1, Ok ms1) ≡ (b, Ok ms) = sym (ap (λ q. restore buf q) pe) ∙ e in
+      let sb : b1 ≡ b = cc same in
+      let sm : ms1 ≡ ms = cc same in
+      grind (push_go-bytes (length frag) p buf frag [] b1 ms1 pe, sb, sm)
+
+pub prepend-ok : (ms1 : List Message) (b2 : List ℕ) (r : Result (List Message) ℕ) (ms : List Message) →
+    (prepend_on ms1 b2 r).1 ≡ Ok ms → (ms2 : List Message) × (r ≡ Ok ms2) × (ms ≡ ms1 ++ ms2)
+prepend-ok ms1 b2 (Err a) ms e = absurd (cc e)
+prepend-ok ms1 b2 (Ok ms2) ms e = (ms2, refl, cc e)
+
+pub prepend-state : (ms1 : List Message) (b2 : List ℕ) (r : Result (List Message) ℕ) → (prepend_on ms1 b2 r).0 ≡ b2
+prepend-state ms1 b2 (Err a) = refl
+prepend-state ms1 b2 (Ok ms2) = refl
+
+-- The reassembly lemma: after any fragments in order under one permitted set, the messages
+-- emitted followed by the bytes held are the bytes held before followed by the concatenation
+-- of the fragments; from a new reassembler, the concatenation of the fragments.
+pub push_all-bytes : (p : List ℕ) (frags : List (List ℕ)) (buf : List ℕ) (ms : List Message) →
+    (push_all p buf frags).1 ≡ Ok ms → bytes_of ms ++ (push_all p buf frags).0 ≡ buf ++ concat frags
+push_all-bytes p [] buf ms e =
+    let none : ms ≡ [] = cc e in
+    grind (none, append-nil)
+push_all-bytes p (f ∷ fs) buf ms e =
+    go (push p buf f).0 (push p buf f).1 refl (push_all-bytes p fs)
+  where
+    go : (b1 : List ℕ) (r : Result (List Message) ℕ) → push p buf f ≡ (b1, r) →
+        ((buf2 : List ℕ) (ms2 : List Message) → (push_all p buf2 fs).1 ≡ Ok ms2 →
+          bytes_of ms2 ++ (push_all p buf2 fs).0 ≡ buf2 ++ concat fs) →
+        bytes_of ms ++ (push_all p buf (f ∷ fs)).0 ≡ buf ++ concat (f ∷ fs)
+    go b1 (Err a) pe ih =
+      absurd (cc (e, ap (λ q. (then_all q.0 q.1 (λ bb. push_all p bb fs)).1) pe))
+    go b1 (Ok ms1) pe ih =
+      let res : (push_all p buf (f ∷ fs)).1 ≡ (prepend_on ms1 (push_all p b1 fs).0 (push_all p b1 fs).1).1
+        = ap (λ q. (then_all q.0 q.1 (λ bb. push_all p bb fs)).1) pe in
+      let st : (push_all p buf (f ∷ fs)).0 ≡ (push_all p b1 fs).0
+        = ap (λ q. (then_all q.0 q.1 (λ bb. push_all p bb fs)).0) pe
+            ∙ prepend-state ms1 (push_all p b1 fs).0 (push_all p b1 fs).1 in
+      let po = prepend-ok ms1 (push_all p b1 fs).0 (push_all p b1 fs).1 ms (sym res ∙ e) in
+      let later : bytes_of po.0 ++ (push_all p b1 fs).0 ≡ b1 ++ concat fs = ih b1 po.0 po.1 in
+      let first : bytes_of ms1 ++ b1 ≡ buf ++ f = push-bytes p buf f b1 ms1 pe in
+      grind (st, po.2, later, first, bytes_of-append ms1 po.0, append_assoc)
+
+-- From a new reassembler.
+pub reassembly : (p : List ℕ) (frags : List (List ℕ)) (ms : List Message) →
+    (push_all p [] frags).1 ≡ Ok ms → bytes_of ms ++ (push_all p [] frags).0 ≡ concat frags
+reassembly p frags ms e = push_all-bytes p frags [] ms e
+
+-- ── The storage bound and the refusals ─────────────────────────────────────────────────────
+
+-- A step keeps what is held within `held` (so at most 32,775 bytes, `held-max`).
+pub step-held : (p buf frag : List ℕ) → held buf ≡ true → held (step p buf frag).0 ≡ true
+step-held p buf frag hh =
+    let le : length buf ≤ HEADER + body_length (buf ++ frag) = held-bound buf frag hh in
+    let gone : drop (HEADER + body_length (buf ++ frag)) buf ≡ [] = drop_of_length-le buf le in
+    grind (gone, lengths)
+
+-- A step refuses only with unexpected_message or decode_error.
+pub step-refuses : (p buf frag : List ℕ) (a : ℕ) → (step p buf frag).1 ≡ Err a →
+    (a ≡ 10) ⊎ (a ≡ 50)
+step-refuses p buf frag a e = grind
+
+-- A step on a non-empty fragment from a held state takes at least one byte.
+pub step-progress : (p buf frag : List ℕ) (k : ℕ) (o : Option Message) → held buf ≡ true →
+    0 < length frag → (step p buf frag).1 ≡ Ok (k, o) → 0 < k
+step-progress p buf frag k o hh h e =
+    let le : length buf ≤ HEADER + body_length (buf ++ frag) = held-bound buf frag hh in
+    let strict : (length buf < HEADER) ⊎ (length buf < HEADER + body_length buf) = grind (hh) in
+    let same : HEADER ≤ length buf → body_length (buf ++ frag) ≡ body_length buf = λ h4. grind (elements, h4) in
+    grind (lengths, le, strict, same)
+
+-- `push_go` keeps what is held within `held`.
+pub push_go-held : (fuel : ℕ) (p buf frag : List ℕ) (acc : List Message) → held buf ≡ true →
+    held (push_go fuel p buf frag acc).0 ≡ true
+push_go-held fuel p buf [] acc hh = hh
+push_go-held zero p buf (x ∷ xs) acc hh = hh
+push_go-held (suc fuel) p buf (x ∷ xs) acc hh =
+    go (step p buf (x ∷ xs)).0 (step p buf (x ∷ xs)).1 refl (push_go-held fuel p)
+  where
+    go : (b1 : List ℕ) (r : Result (ℕ × Option Message) ℕ) → step p buf (x ∷ xs) ≡ (b1, r) →
+        ((buf2 frag2 : List ℕ) (acc2 : List Message) → held buf2 ≡ true →
+          held (push_go fuel p buf2 frag2 acc2).0 ≡ true) →
+        held (push_go (suc fuel) p buf (x ∷ xs) acc).0 ≡ true
+    go b1 (Err a) se ih =
+      let b1-held : held b1 ≡ true = ap (λ q. held q.0) (sym se) ∙ step-held p buf (x ∷ xs) hh in
+      ap (λ q. held q.0) (push_go-err fuel p buf (x ∷ xs) b1 acc a (omega) se) ∙ b1-held
+    go b1 (Ok r2) se ih =
+      let b1-held : held b1 ≡ true = ap (λ q. held q.0) (sym se) ∙ step-held p buf (x ∷ xs) hh in
+      ap (λ q. held q.0) (push_go-ok fuel p buf (x ∷ xs) b1 acc r2.0 r2.1 (omega) se)
+        ∙ ih b1 (drop r2.0 (x ∷ xs)) (acc ++ completed r2.1) b1-held
+
+-- From a held state, with fuel of the fragment's length, `push_go` refuses only with
+-- unexpected_message or decode_error: the fuel is never used up (no internal_error).
+pub push_go-refuses : (fuel : ℕ) (p buf frag : List ℕ) (acc : List Message) (a : ℕ) →
+    held buf ≡ true → length frag ≤ fuel → (push_go fuel p buf frag acc).1 ≡ Err a → (a ≡ 10) ⊎ (a ≡ 50)
+push_go-refuses fuel p buf [] acc a hh hf e = absurd (cc e)
+push_go-refuses zero p buf (x ∷ xs) acc a hh hf e = absurd omega
+push_go-refuses (suc fuel) p buf (x ∷ xs) acc a hh hf e =
+    go (step p buf (x ∷ xs)).0 (step p buf (x ∷ xs)).1 refl (push_go-refuses fuel p)
+  where
+    go : (b1 : List ℕ) (r : Result (ℕ × Option Message) ℕ) → step p buf (x ∷ xs) ≡ (b1, r) →
+        ((buf2 frag2 : List ℕ) (acc2 : List Message) (a2 : ℕ) → held buf2 ≡ true → length frag2 ≤ fuel →
+          (push_go fuel p buf2 frag2 acc2).1 ≡ Err a2 → (a2 ≡ 10) ⊎ (a2 ≡ 50)) →
+        (a ≡ 10) ⊎ (a ≡ 50)
+    go b1 (Err a1) se ih =
+      let same : Err a1 ≡ Err a = sym (ap (λ q. q.1) (push_go-err fuel p buf (x ∷ xs) b1 acc a1 (omega) se)) ∙ e in
+      let eq : a1 ≡ a = cc same in
+      let st : (step p buf (x ∷ xs)).1 ≡ Err a = ap (λ q. q.1) se ∙ ap (λ v. Err v) eq in
+      step-refuses p buf (x ∷ xs) a st
+    go b1 (Ok r2) se ih =
+      let b1-held : held b1 ≡ true = ap (λ q. held q.0) (sym se) ∙ step-held p buf (x ∷ xs) hh in
+      let k-pos : 0 < r2.0 = step-progress p buf (x ∷ xs) r2.0 r2.1 hh (omega) (ap (λ q. q.1) se) in
+      let left : length (drop r2.0 (x ∷ xs)) ≤ fuel = omega (lengths, k-pos, hf) in
+      ih b1 (drop r2.0 (x ∷ xs)) (acc ++ completed r2.1) a b1-held left
+        (sym (ap (λ q. q.1) (push_go-ok fuel p buf (x ∷ xs) b1 acc r2.0 r2.1 (omega) se)) ∙ e)
+
+-- `push` from a held state keeps it held, and refuses only with 10 or 50.
+pub push-held : (p buf frag : List ℕ) → held buf ≡ true → held (push p buf frag).0 ≡ true
+push-held p buf frag hh =
+    go (push_go (length frag) p buf frag []).0 (push_go (length frag) p buf frag []).1 refl
+  where
+    go : (b1 : List ℕ) (r : Result (List Message) ℕ) → push_go (length frag) p buf frag [] ≡ (b1, r) →
+        held (push p buf frag).0 ≡ true
+    go b1 (Err a) pe = ap (λ q. held (restore buf q).0) pe ∙ hh
+    go b1 (Ok ms) pe =
+      ap (λ q. held (restore buf q).0) pe ∙ ap (λ q. held q.0) (sym pe) ∙ push_go-held (length frag) p buf frag [] hh
+
+pub push-refuses : (p buf frag : List ℕ) (a : ℕ) → held buf ≡ true → (push p buf frag).1 ≡ Err a →
+    (a ≡ 10) ⊎ (a ≡ 50)
+push-refuses p buf frag a hh e =
+    go (push_go (length frag) p buf frag []).0 (push_go (length frag) p buf frag []).1 refl
+  where
+    go : (b1 : List ℕ) (r : Result (List Message) ℕ) → push_go (length frag) p buf frag [] ≡ (b1, r) →
+        (a ≡ 10) ⊎ (a ≡ 50)
+    go b1 (Err a1) pe =
+      let same : Err a1 ≡ Err a = sym (ap (λ q. (restore buf q).1) pe) ∙ e in
+      push_go-refuses (length frag) p buf frag [] a hh (omega) (ap (λ q. q.1) pe ∙ same)
+    go b1 (Ok ms) pe = absurd (cc (e, ap (λ q. (restore buf q).1) pe))
+
+-- ── What a completed message is ─────────────────────────────────────────────────────────────
+
+-- A message that a step completes: its type is permitted, its bytes are its 4-byte header and
+-- the body that the header declares, within the cap, and its type is the header's.
+pub step-message : (p buf frag : List ℕ) (k : ℕ) (m : Message) → held buf ≡ true →
+    (step p buf frag).1 ≡ Ok (k, Some m) →
+    (permits p m.0 ≡ true) × (msg_type m.1 ≡ m.0) × (body_length m.1 ≤ MAX_BODY)
+      × (length m.1 ≡ HEADER + body_length m.1)
+step-message p buf frag k m hh e =
+    let le : length buf ≤ HEADER + body_length (buf ++ frag) = held-bound buf frag hh in
+    (grind (lengths, elements), grind (lengths, elements), grind (lengths, elements), grind (lengths, elements))

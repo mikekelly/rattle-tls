@@ -59,6 +59,21 @@ git_override(
     remote = "https://github.com/mikekelly/rattle-sha3.git",
 )
 
+# D2: the programme's shared crate (I0/I1: DnsName, role keys, CryptoLog, sign/verify_tls_cv) and
+# B's PKI (I2: validate_server), unpublished siblings by local_path_override, at the revisions
+# recorded in SOURCES.md for each build (rattle-http e8a359b's shared/, rattle-pki d582498).
+bazel_dep(name = "rattle_http_shared")
+local_path_override(
+    module_name = "rattle_http_shared",
+    path = "../rattle-http/shared",
+)
+
+bazel_dep(name = "rattle_pki")
+local_path_override(
+    module_name = "rattle_pki",
+    path = "../rattle-pki",
+)
+
 bazel_dep(name = "rules_rust", version = "0.74.0")
 
 # rules_rust reads only the root module's toolchain settings, so this repeats Rattle's

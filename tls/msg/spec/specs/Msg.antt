@@ -1,0 +1,567 @@
+-- RFC 9846 §4 (TLS 1.3 Handshake Protocol): the messages of the phase-1 profile, as a twin.
+--
+-- Written from RFC 9846 (third_party/ietf/rfc9846.txt) §4 (Handshake), §4.2.2 (ClientHello),
+-- §4.2.3 (ServerHello and the downgrade markers), §4.2.4 (the HelloRetryRequest random), §4.3
+-- (Extension, the extension table, one extension of a type per block), §4.3.1
+-- (supported_versions), §4.3.3 (signature_algorithms, signature_algorithms_cert), §4.3.7
+-- (supported_groups), §4.3.8 (key_share), §4.4.1 (EncryptedExtensions), §4.5.1 (Certificate),
+-- §4.5.2 (CertificateVerify), §4.5.3 (Finished) and §4.7.1 (NewSessionTicket); RFC 6066 §3
+-- (server_name); RFC 7301 §3.1 (ALPN); RFC 10024 §4 (X25519MLKEM768, codepoint 0x11EC, client
+-- share 1,216 bytes, server share 1,120 bytes); and docs/PLAN-D2.md §4.1 (the classifier: its
+-- precedence and recognised set, with types 1 and 18 from the IANA registry) and §4.9 (what our
+-- engines send). Section numbers are RFC 9846's unless another document is named.
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first. Multi-byte numbers are in
+-- network byte order (§3.3 of RFC 9846's presentation language). A vector `T v<lo..hi>` is a
+-- length of as many bytes as hi needs, then that many bytes of contents (§3.4); a length out
+-- of [lo, hi], a length beyond the end, or trailing bytes after the structure make the input
+-- malformed: "a message which cannot be parsed according to the syntax (e.g., have a length
+-- extending beyond the message boundary or contain an out-of-range length) MUST terminate the
+-- connection with a "decode_error" alert" (§6.2).
+--
+-- A reader takes the bytes from the start of what is left, and gives the value and the
+-- number of bytes it took. A list of items is read with fuel, one more than the bytes it
+-- spans (every item takes at least one byte). It imports only AnTT's own libraries and
+-- Rattle's prelude.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not,
+    true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌
+from native.List use drop, get_or, take
+
+-- ── Plumbing ─────────────────────────────────────────────────────────────────────────────
+
+mod _ {A B : Type 0} where
+  -- The next step of a read, if the last one gave something.
+  abbrev pub bind : Option A → (A → Option B) → Option B
+  bind None _ = None
+  bind (Some a) f = f a
+
+mod _ {A : Type 0} where
+  -- A structure that must take all of `s` (no trailing bytes).
+  abbrev pub whole : Option (A × ℕ) → List ℕ → Option A
+  whole None _ = None
+  whole (Some x) s = cond (eqb x.1 (length s)) (Some x.0) None
+
+  -- §6.2: input that cannot be parsed is a decode_error (50).
+  abbrev pub to_result : Option A → Result A ℕ
+  to_result None = Err 50
+  to_result (Some a) = Ok a
+
+-- Whether two byte strings are the same.
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+-- Whether x is in the list.
+abbrev pub mem : ℕ → List ℕ → Bool
+mem _ [] = false
+mem x (y ∷ ys) = eqb x y || mem x ys
+
+-- ── Readers (§3.3, §3.4) ──────────────────────────────────────────────────────────────────
+
+-- uint8.
+abbrev pub rd8 : List ℕ → Option (ℕ × ℕ)
+rd8 s = cond (ltb (length s) 1) None (Some (get_or s 0 0, 1))
+
+-- uint16.
+abbrev pub rd16 : List ℕ → Option (ℕ × ℕ)
+rd16 s = cond (ltb (length s) 2) None (Some (get_or s 0 0 * 256 + get_or s 1 0, 2))
+
+-- The length of a vector with a 1-, 2- or 3-byte length field.
+abbrev pub len8 : List ℕ → ℕ
+len8 s = get_or s 0 0
+
+abbrev pub len16 : List ℕ → ℕ
+len16 s = get_or s 0 0 * 256 + get_or s 1 0
+
+abbrev pub len24 : List ℕ → ℕ
+len24 s = get_or s 0 0 * 65536 + get_or s 1 0 * 256 + get_or s 2 0
+
+-- opaque v<lo..hi> with hi < 2^8, 2^16, 2^24: the contents and the bytes taken.
+abbrev pub vec8 : ℕ → ℕ → List ℕ → Option (List ℕ × ℕ)
+vec8 lo hi s =
+    cond (ltb (length s) 1) None
+      (cond (leb lo (len8 s) && leb (len8 s) hi && leb (len8 s) (length s - 1))
+        (Some (take (len8 s) (drop 1 s), 1 + len8 s)) None)
+
+abbrev pub vec16 : ℕ → ℕ → List ℕ → Option (List ℕ × ℕ)
+vec16 lo hi s =
+    cond (ltb (length s) 2) None
+      (cond (leb lo (len16 s) && leb (len16 s) hi && leb (len16 s) (length s - 2))
+        (Some (take (len16 s) (drop 2 s), 2 + len16 s)) None)
+
+abbrev pub vec24 : ℕ → ℕ → List ℕ → Option (List ℕ × ℕ)
+vec24 lo hi s =
+    cond (ltb (length s) 3) None
+      (cond (leb lo (len24 s) && leb (len24 s) hi && leb (len24 s) (length s - 3))
+        (Some (take (len24 s) (drop 3 s), 3 + len24 s)) None)
+
+-- ── Lists of items ────────────────────────────────────────────────────────────────────────
+
+mod _ {A : Type 0} where
+  -- Items read one after another by `r`, which gives each item and the bytes it took, after
+  -- those in `acc`, to the end of `s`. The fuel bounds the recursion; one more than the bytes
+  -- of `s` is enough when every item takes at least one byte (lemmas/Fuel.antt: more fuel
+  -- changes nothing).
+  abbrev pub items_from : (List ℕ → Option (A × ℕ)) → List A → ℕ → List ℕ → Option (List A)
+  items_from _ _ zero _ = None
+  items_from r acc (suc f) s =
+      cond (eqb (length s) 0) (Some acc) (bind (r s) (λ x. items_from r (acc ++ [ x.0 ]) f (drop x.1 s)))
+
+-- uint16 items (ProtocolVersion, NamedGroup, SignatureScheme, CipherSuite as a number), read
+-- left to right after those in `acc`.
+abbrev pub u16s_from : List ℕ → ℕ → List ℕ → Option (List ℕ)
+u16s_from acc f s = items_from rd16 acc f s
+
+abbrev pub u16s : ℕ → List ℕ → Option (List ℕ)
+u16s f s = u16s_from [] f s
+
+-- One `struct { uint16; opaque<lo..2^16-1>; }`: an Extension (§4.3, lo = 0) or a
+-- KeyShareEntry (§4.3.8, lo = 1).
+abbrev pub entry : ℕ → List ℕ → Option ((ℕ × List ℕ) × ℕ)
+entry lo s = bind (rd16 s) (λ t. bind (vec16 lo 65535 (drop t.1 s)) (λ b. Some ((t.0, b.0), t.1 + b.1)))
+
+abbrev pub entries_from : List (ℕ × List ℕ) → ℕ → ℕ → List ℕ → Option (List (ℕ × List ℕ))
+entries_from acc lo f s = items_from (entry lo) acc f s
+
+abbrev pub entries : ℕ → ℕ → List ℕ → Option (List (ℕ × List ℕ))
+entries lo f s = entries_from [] lo f s
+
+-- RFC 7301 §3.1: ProtocolName<1..2^8-1>, one after another.
+abbrev pub names8_from : List (List ℕ) → ℕ → List ℕ → Option (List (List ℕ))
+names8_from acc f s = items_from (vec8 1 255) acc f s
+
+abbrev pub names8 : ℕ → List ℕ → Option (List (List ℕ))
+names8 f s = names8_from [] f s
+
+-- RFC 6066 §3: a ServerName. Its `select (name_type)` has only `host_name` (0), so any other
+-- name_type cannot be decoded (PLAN-D2 §4.2 row 19); HostName<1..2^16-1>.
+abbrev pub host_name : List ℕ → Option (List ℕ × ℕ)
+host_name s =
+    bind (rd8 s) (λ t. cond (eqb t.0 0) (bind (vec16 1 65535 (drop t.1 s)) (λ h. Some (h.0, t.1 + h.1))) None)
+
+abbrev pub host_names_from : List (List ℕ) → ℕ → List ℕ → Option (List (List ℕ))
+host_names_from acc f s = items_from host_name acc f s
+
+abbrev pub host_names : ℕ → List ℕ → Option (List (List ℕ))
+host_names f s = host_names_from [] f s
+
+-- ── The extension envelope (§4.3) ─────────────────────────────────────────────────────────
+
+-- `Extension extensions<lo..2^16-1>`: the list of (extension_type, extension_data), in wire
+-- order, and the bytes taken. Types and lengths only: no body is decoded here.
+abbrev pub ext_list : ℕ → List ℕ → Option (List (ℕ × List ℕ) × ℕ)
+ext_list lo s =
+    bind (vec16 lo 65535 s) (λ b. bind (entries 0 (length b.0 + 1) b.0) (λ es. Some (es, b.1)))
+
+-- An extension block that is the whole of `s`.
+abbrev pub ext_block : ℕ → List ℕ → Option (List (ℕ × List ℕ))
+ext_block lo s = whole (ext_list lo s) s
+
+-- The extension list of an extension block's contents (without the 2-byte length).
+abbrev pub parse_extensions : List ℕ → Result (List (ℕ × List ℕ)) ℕ
+parse_extensions s = to_result (entries 0 (length s + 1) s)
+
+-- ── §4: the handshake header ──────────────────────────────────────────────────────────────
+
+-- msg_type and uint24 length, if there are 4 bytes.
+abbrev pub handshake_header : List ℕ → Option (ℕ × ℕ)
+handshake_header s =
+    cond (ltb (length s) 4) None (Some (get_or s 0 0, get_or s 1 0 * 65536 + get_or s 2 0 * 256 + get_or s 3 0))
+
+-- ── §4.2.2: ClientHello ───────────────────────────────────────────────────────────────────
+
+pub record ClientHello : Type 0 where
+  pub legacy_version : ℕ
+  pub random : List ℕ
+  pub session_id : List ℕ
+  pub cipher_suites : List ℕ
+  pub compression_methods : List ℕ
+  -- None when the message ends after legacy_compression_methods (a ClientHello of an earlier
+  -- version, §4.1.2 and Appendix E: "The presence of extensions can be detected by
+  -- determining whether there are bytes following the compression_methods field").
+  pub extensions : Option (List (ℕ × List ℕ))
+
+abbrev pub client_hello :
+    ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Option (List (ℕ × List ℕ)) → ClientHello
+client_hello v r sid cs cm ex = record {
+  legacy_version = v; random = r; session_id = sid; cipher_suites = cs; compression_methods = cm;
+  extensions = ex }
+
+-- The stages, each given what is left: `Extension extensions<7..2^16-1>` (RFC 9846's bound).
+abbrev pub ch5 : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Option ClientHello
+ch5 v rnd sid cs cm r =
+    cond (eqb (length r) 0) (Some (client_hello v rnd sid cs cm None))
+      (bind (ext_block 7 r) (λ es. Some (client_hello v rnd sid cs cm (Some es))))
+
+-- opaque legacy_compression_methods<1..2^8-1>.
+abbrev pub ch4 : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Option ClientHello
+ch4 v rnd sid cs r = bind (vec8 1 255 r) (λ cm. ch5 v rnd sid cs cm.0 (drop cm.1 r))
+
+-- CipherSuite cipher_suites<2..2^16-2> (each CipherSuite is 2 bytes, read as a uint16).
+abbrev pub ch3 : ℕ → List ℕ → List ℕ → List ℕ → Option ClientHello
+ch3 v rnd sid r =
+    bind (vec16 2 65534 r) (λ c. bind (u16s (length c.0 + 1) c.0) (λ cs. ch4 v rnd sid cs (drop c.1 r)))
+
+-- opaque legacy_session_id<0..32>.
+abbrev pub ch2 : ℕ → List ℕ → List ℕ → Option ClientHello
+ch2 v rnd r = bind (vec8 0 32 r) (λ sid. ch3 v rnd sid.0 (drop sid.1 r))
+
+-- ProtocolVersion legacy_version; Random random (opaque[32]).
+abbrev pub client_hello_of : List ℕ → Option ClientHello
+client_hello_of s =
+    bind (rd16 s) (λ v. cond (ltb (length s) 34) None (ch2 v.0 (take 32 (drop 2 s)) (drop 34 s)))
+
+abbrev pub parse_client_hello : List ℕ → Result ClientHello ℕ
+parse_client_hello s = to_result (client_hello_of s)
+
+-- ── §4.2.3: ServerHello ───────────────────────────────────────────────────────────────────
+
+pub record ServerHello : Type 0 where
+  pub legacy_version : ℕ
+  pub random : List ℕ
+  pub session_id_echo : List ℕ
+  pub cipher_suite : ℕ
+  pub compression_method : ℕ
+  -- None for the legacy form without an extensions vector (PLAN-D2 §4.0 stage 3).
+  pub extensions : Option (List (ℕ × List ℕ))
+
+abbrev pub server_hello :
+    ℕ → List ℕ → List ℕ → ℕ → ℕ → Option (List (ℕ × List ℕ)) → ServerHello
+server_hello v r sid cs cm ex = record {
+  legacy_version = v; random = r; session_id_echo = sid; cipher_suite = cs; compression_method = cm;
+  extensions = ex }
+
+-- `Extension extensions<6..2^16-1>`, or nothing.
+abbrev pub sh3 : ℕ → List ℕ → List ℕ → ℕ → ℕ → List ℕ → Option ServerHello
+sh3 v rnd sid cs cm r =
+    cond (eqb (length r) 0) (Some (server_hello v rnd sid cs cm None))
+      (bind (ext_block 6 r) (λ es. Some (server_hello v rnd sid cs cm (Some es))))
+
+-- CipherSuite cipher_suite; uint8 legacy_compression_method.
+abbrev pub sh2 : ℕ → List ℕ → List ℕ → List ℕ → Option ServerHello
+sh2 v rnd sid r =
+    bind (rd16 r) (λ cs. bind (rd8 (drop cs.1 r)) (λ cm. sh3 v rnd sid cs.0 cm.0 (drop cm.1 (drop cs.1 r))))
+
+-- opaque legacy_session_id_echo<0..32>.
+abbrev pub sh1 : ℕ → List ℕ → List ℕ → Option ServerHello
+sh1 v rnd r = bind (vec8 0 32 r) (λ sid. sh2 v rnd sid.0 (drop sid.1 r))
+
+abbrev pub server_hello_of : List ℕ → Option ServerHello
+server_hello_of s =
+    bind (rd16 s) (λ v. cond (ltb (length s) 34) None (sh1 v.0 (take 32 (drop 2 s)) (drop 34 s)))
+
+abbrev pub parse_server_hello : List ℕ → Result ServerHello ℕ
+parse_server_hello s = to_result (server_hello_of s)
+
+-- §4.2.3: the HelloRetryRequest random, SHA-256("HelloRetryRequest").
+abbrev pub HRR_RANDOM : List ℕ
+HRR_RANDOM = [ 207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145,
+               194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156 ]
+
+abbrev pub is_hrr : List ℕ → Bool
+is_hrr r = same r HRR_RANDOM
+
+-- §4.2.3: the last 8 bytes of a TLS 1.2 server's random ("DOWNGRD" 01) and of a TLS 1.1 or
+-- below server's ("DOWNGRD" 00).
+abbrev pub DOWNGRADE_12 : List ℕ
+DOWNGRADE_12 = [ 68, 79, 87, 78, 71, 82, 68, 1 ]
+
+abbrev pub DOWNGRADE_11 : List ℕ
+DOWNGRADE_11 = [ 68, 79, 87, 78, 71, 82, 68, 0 ]
+
+abbrev pub downgrade_marker : List ℕ → Bool
+downgrade_marker r = eqb (length r) 32 && (same (drop 24 r) DOWNGRADE_12 || same (drop 24 r) DOWNGRADE_11)
+
+-- ── §4.4.1: EncryptedExtensions ───────────────────────────────────────────────────────────
+
+-- `Extension extensions<0..2^16-1>`.
+abbrev pub parse_encrypted_extensions : List ℕ → Result (List (ℕ × List ℕ)) ℕ
+parse_encrypted_extensions s = to_result (ext_block 0 s)
+
+-- ── §4.5.1: Certificate ───────────────────────────────────────────────────────────────────
+
+pub record Certificate : Type 0 where
+  pub context : List ℕ
+  -- (cert_data, extensions) of each CertificateEntry, in order.
+  pub entries : List (List ℕ × List (ℕ × List ℕ))
+
+abbrev pub certificate : List ℕ → List (List ℕ × List (ℕ × List ℕ)) → Certificate
+certificate c es = record { context = c; entries = es }
+
+-- A CertificateEntry of type X509 (the profile's certificate type): opaque
+-- cert_data<1..2^24-1>; Extension extensions<0..2^16-1>.
+abbrev pub cert_entry : List ℕ → Option ((List ℕ × List (ℕ × List ℕ)) × ℕ)
+cert_entry s =
+    bind (vec24 1 16777215 s) (λ c. bind (ext_list 0 (drop c.1 s)) (λ e. Some ((c.0, e.0), c.1 + e.1)))
+
+abbrev pub cert_entries_from :
+    List (List ℕ × List (ℕ × List ℕ)) → ℕ → List ℕ → Option (List (List ℕ × List (ℕ × List ℕ)))
+cert_entries_from acc f s = items_from cert_entry acc f s
+
+abbrev pub cert_entries : ℕ → List ℕ → Option (List (List ℕ × List (ℕ × List ℕ)))
+cert_entries f s = cert_entries_from [] f s
+
+-- CertificateEntry certificate_list<0..2^24-1>, the rest of the message.
+abbrev pub cert1 : List ℕ → List ℕ → Option Certificate
+cert1 ctx r =
+    bind (whole (vec24 0 16777215 r) r) (λ l. bind (cert_entries (length l + 1) l) (λ es. Some (certificate ctx es)))
+
+-- opaque certificate_request_context<0..2^8-1>.
+abbrev pub certificate_of : List ℕ → Option Certificate
+certificate_of s = bind (vec8 0 255 s) (λ c. cert1 c.0 (drop c.1 s))
+
+abbrev pub parse_certificate : List ℕ → Result Certificate ℕ
+parse_certificate s = to_result (certificate_of s)
+
+-- ── §4.5.2: CertificateVerify ─────────────────────────────────────────────────────────────
+
+-- SignatureScheme algorithm; opaque signature<0..2^16-1>.
+abbrev pub certificate_verify_of : List ℕ → Option (ℕ × List ℕ)
+certificate_verify_of s =
+    bind (rd16 s) (λ a. bind (whole (vec16 0 65535 (drop a.1 s)) (drop a.1 s)) (λ sig. Some (a.0, sig)))
+
+abbrev pub parse_certificate_verify : List ℕ → Result (ℕ × List ℕ) ℕ
+parse_certificate_verify s = to_result (certificate_verify_of s)
+
+-- ── §4.5.3: Finished ──────────────────────────────────────────────────────────────────────
+
+-- opaque verify_data[Hash.length], 48 bytes for SHA-384.
+abbrev pub parse_finished : List ℕ → Result (List ℕ) ℕ
+parse_finished s = cond (eqb (length s) 48) (Ok s) (Err 50)
+
+-- ── §4.7.1: NewSessionTicket, outer framing only (PLAN-D2 §4.7) ───────────────────────────
+
+-- uint32 ticket_lifetime; uint32 ticket_age_add; opaque ticket_nonce<0..255>;
+-- opaque ticket<1..2^16-1>; Extension extensions<0..2^16-1> (the envelope, not classified).
+abbrev pub nst2 : List ℕ → Option ⊤
+nst2 r = bind (vec16 1 65535 r) (λ t. bind (ext_block 0 (drop t.1 r)) (λ _. Some tt))
+
+abbrev pub nst1 : List ℕ → Option ⊤
+nst1 r = bind (vec8 0 255 r) (λ n. nst2 (drop n.1 r))
+
+abbrev pub new_session_ticket_of : List ℕ → Option ⊤
+new_session_ticket_of s = cond (ltb (length s) 8) None (nst1 (drop 8 s))
+
+abbrev pub parse_new_session_ticket : List ℕ → Result ⊤ ℕ
+parse_new_session_ticket s = to_result (new_session_ticket_of s)
+
+-- ── Extension bodies that the profile decodes (PLAN-D2 §4.1) ──────────────────────────────
+
+-- §4.3.1, in a ClientHello: ProtocolVersion versions<2..254>.
+abbrev pub supported_versions_ch : List ℕ → Result (List ℕ) ℕ
+supported_versions_ch s = to_result (bind (whole (vec8 2 254 s) s) (λ b. u16s (length b + 1) b))
+
+-- §4.3.1, in a ServerHello: ProtocolVersion selected_version.
+abbrev pub supported_version_sh : List ℕ → Result ℕ ℕ
+supported_version_sh s = to_result (whole (rd16 s) s)
+
+-- §4.3.7: NamedGroup named_group_list<2..2^16-1>.
+abbrev pub supported_groups : List ℕ → Result (List ℕ) ℕ
+supported_groups s = to_result (bind (whole (vec16 2 65535 s) s) (λ b. u16s (length b + 1) b))
+
+-- §4.3.3: SignatureScheme supported_signature_algorithms<2..2^16-2>, the body of both
+-- signature_algorithms and signature_algorithms_cert.
+abbrev pub signature_schemes : List ℕ → Result (List ℕ) ℕ
+signature_schemes s = to_result (bind (whole (vec16 2 65534 s) s) (λ b. u16s (length b + 1) b))
+
+-- §4.3.8, in a ClientHello: KeyShareEntry client_shares<0..2^16-1>, each key_exchange<1..>.
+abbrev pub key_share_ch : List ℕ → Result (List (ℕ × List ℕ)) ℕ
+key_share_ch s = to_result (bind (whole (vec16 0 65535 s) s) (λ b. entries 1 (length b + 1) b))
+
+-- §4.3.8, in a ServerHello: KeyShareEntry server_share.
+abbrev pub key_share_sh : List ℕ → Result (ℕ × List ℕ) ℕ
+key_share_sh s = to_result (whole (entry 1 s) s)
+
+-- RFC 7301 §3.1: ProtocolName protocol_name_list<2..2^16-1>.
+abbrev pub alpn : List ℕ → Result (List (List ℕ)) ℕ
+alpn s = to_result (bind (whole (vec16 2 65535 s) s) (λ b. names8 (length b + 1) b))
+
+-- RFC 6066 §3: ServerName server_name_list<1..2^16-1>, as the list of its host names.
+abbrev pub server_name : List ℕ → Result (List (List ℕ)) ℕ
+server_name s = to_result (bind (whole (vec16 1 65535 s) s) (λ b. host_names (length b + 1) b))
+
+-- ── The extension classifier (PLAN-D2 §4.1) ───────────────────────────────────────────────
+
+-- The blocks it classifies.
+pub data Kind : Type 0 where
+  KClientHello : Kind
+  KServerHello : Kind
+  KEncryptedExtensions : Kind
+  KCertificateEntry : Kind
+  KNewSessionTicket : Kind
+
+-- §4.3's table, with max_fragment_length (1) and signed_certificate_timestamp (18).
+abbrev pub RECOGNISED : List ℕ
+RECOGNISED = [ 0, 1, 5, 10, 13, 14, 15, 16, 18, 19, 20, 21, 27, 28, 34, 39, 41, 42, 43, 44, 45,
+               47, 48, 49, 50, 51, 52, 55, 56, 57, 58, 64768, 65037 ]
+
+-- The types each message may carry (§4.3's table; 1 in CH and EE, 18 in CH, CR and CT).
+abbrev pub PERMITTED_CH : List ℕ
+PERMITTED_CH = [ 0, 1, 5, 10, 13, 14, 15, 16, 18, 19, 20, 21, 27, 28, 34, 39, 41, 42, 43, 44,
+                 45, 47, 49, 50, 51, 52, 55, 56, 57, 58, 64768, 65037 ]
+
+abbrev pub PERMITTED_SH : List ℕ
+PERMITTED_SH = [ 41, 43, 51 ]
+
+abbrev pub PERMITTED_EE : List ℕ
+PERMITTED_EE = [ 0, 1, 10, 14, 15, 16, 19, 20, 28, 39, 42, 55, 56, 57, 58, 65037 ]
+
+abbrev pub PERMITTED_CT : List ℕ
+PERMITTED_CT = [ 5, 18, 34, 52 ]
+
+abbrev pub PERMITTED_NST : List ℕ
+PERMITTED_NST = [ 42 ]
+
+abbrev pub permitted_list : Kind → List ℕ
+permitted_list KClientHello = PERMITTED_CH
+permitted_list KServerHello = PERMITTED_SH
+permitted_list KEncryptedExtensions = PERMITTED_EE
+permitted_list KCertificateEntry = PERMITTED_CT
+permitted_list KNewSessionTicket = PERMITTED_NST
+
+-- Responses: the blocks of §4.3's "extension responses" that we receive.
+abbrev pub is_response : Kind → Bool
+is_response KClientHello = false
+is_response KServerHello = true
+is_response KEncryptedExtensions = true
+is_response KCertificateEntry = true
+is_response KNewSessionTicket = false
+
+-- Whether a type appears in the block.
+abbrev pub has_type : ℕ → List (ℕ × List ℕ) → Bool
+has_type _ [] = false
+has_type t (e ∷ es) = eqb t e.0 || has_type t es
+
+-- The body of the first extension of a type, if any.
+abbrev pub find_ext : ℕ → List (ℕ × List ℕ) → Option (List ℕ)
+find_ext _ [] = None
+find_ext t (e ∷ es) = cond (eqb t e.0) (Some e.1) (find_ext t es)
+
+-- Whether the last extension of the block has this type (§4.2.11: pre_shared_key "MUST be the
+-- last extension in the ClientHello").
+abbrev pub last_is : ℕ → List (ℕ × List ℕ) → Bool
+last_is _ [] = false
+last_is t (e ∷ []) = eqb t e.0
+last_is t (_ ∷ (e ∷ es)) = last_is t (e ∷ es)
+
+-- Step a: some type appears twice.
+abbrev pub duplicated : List (ℕ × List ℕ) → Bool
+duplicated [] = false
+duplicated (e ∷ es) = has_type e.0 es || duplicated es
+
+-- Step b: some extension is recognised but not permitted in this message.
+abbrev pub misplaced : List ℕ → List (ℕ × List ℕ) → Bool
+misplaced _ [] = false
+misplaced p (e ∷ es) = (mem e.0 RECOGNISED && not (mem e.0 p)) || misplaced p es
+
+-- Step c: some extension was not offered.
+abbrev pub unsolicited : List ℕ → List (ℕ × List ℕ) → Bool
+unsolicited _ [] = false
+unsolicited off (e ∷ es) = not (mem e.0 off) || unsolicited off es
+
+-- The classifier: illegal_parameter (47), unsupported_extension (110), or accepted.
+abbrev pub classify : Kind → List (ℕ × List ℕ) → List ℕ → Result ⊤ ℕ
+classify k es off =
+    cond (duplicated es) (Err 47)
+      (cond (misplaced (permitted_list k) es) (Err 47)
+        (cond (is_response k && unsolicited off es) (Err 110) (Ok tt)))
+
+-- ── Serializers (PLAN-D2 §4.9) ────────────────────────────────────────────────────────────
+
+abbrev pub be16 : ℕ → List ℕ
+be16 n = [ n / 256 % 256, n % 256 ]
+
+abbrev pub be24 : ℕ → List ℕ
+be24 n = [ n / 65536 % 256, n / 256 % 256, n % 256 ]
+
+-- An Extension (§4.3).
+abbrev pub ext : ℕ → List ℕ → List ℕ
+ext t b = be16 t ++ (be16 (length b) ++ b)
+
+-- RFC 7301 §3.1: ProtocolNameList ["http/1.1"].
+abbrev pub ALPN_HTTP11 : List ℕ
+ALPN_HTTP11 = [ 0, 9, 8, 104, 116, 116, 112, 47, 49, 46, 49 ]
+
+-- RFC 6066 §3: a ServerNameList of one host_name.
+abbrev pub sni : List ℕ → List ℕ
+sni name = be16 (3 + length name) ++ (0 ∷ (be16 (length name) ++ name))
+
+-- §4.3.8 and RFC 10024 §4: one X25519MLKEM768 (0x11EC) KeyShareEntry.
+abbrev pub share_entry : List ℕ → List ℕ
+share_entry share = 17 ∷ (236 ∷ (be16 (length share) ++ share))
+
+-- Our ClientHello's extensions, in this fixed order (PLAN-D2 §4.9, PROFILE.md's client column):
+-- server_name, supported_groups [0x11EC], signature_algorithms [0x0905],
+-- application_layer_protocol_negotiation ["http/1.1"], supported_versions [0x0304],
+-- signature_algorithms_cert [0x0906], key_share [one share].
+abbrev pub ch_extensions : List ℕ → List ℕ → List ℕ
+ch_extensions share name =
+    ext 0 (sni name) ++ (ext 10 [ 0, 2, 17, 236 ] ++ (ext 13 [ 0, 2, 9, 5 ] ++ (ext 16 ALPN_HTTP11 ++
+      (ext 43 [ 2, 3, 4 ] ++ (ext 50 [ 0, 2, 9, 6 ] ++ ext 51 (be16 (length (share_entry share)) ++ share_entry share))))))
+
+-- Our ClientHello's body: legacy_version 0x0303, the random, an empty session id,
+-- cipher_suites [0x1302], compression [0], the extensions.
+abbrev pub ch_body : List ℕ → List ℕ → List ℕ → List ℕ
+ch_body random share name =
+    [ 3, 3 ] ++ (random ++ (0 ∷ (0 ∷ (2 ∷ (19 ∷ (2 ∷ (1 ∷ (0 ∷
+      (be16 (length (ch_extensions share name)) ++ ch_extensions share name)))))))))
+
+-- None for a name that a HostName<1..2^16-1> of this profile cannot carry (empty, or longer
+-- than 255 bytes, which no DNS name is).
+abbrev pub client_hello_out : List ℕ → List ℕ → List ℕ → Option (List ℕ)
+client_hello_out random share name =
+    cond (leb 1 (length name) && leb (length name) 255) (Some (ch_body random share name)) None
+
+-- Our ServerHello's extensions: supported_versions 0x0304, then key_share.
+abbrev pub sh_extensions : List ℕ → List ℕ
+sh_extensions share = ext 43 [ 3, 4 ] ++ ext 51 (share_entry share)
+
+-- Our ServerHello's body: legacy_version 0x0303, the random, the echoed session id, the
+-- cipher suite 0x1302, compression 0, the extensions.
+abbrev pub sh_body : List ℕ → List ℕ → List ℕ → List ℕ
+sh_body random sid share =
+    [ 3, 3 ] ++ (random ++ (length sid ∷ (sid ++ (19 ∷ (2 ∷ (0 ∷
+      (be16 (length (sh_extensions share)) ++ sh_extensions share)))))))
+
+-- None for a session id longer than 32 bytes.
+abbrev pub server_hello_out : List ℕ → List ℕ → List ℕ → Option (List ℕ)
+server_hello_out random sid share = cond (leb (length sid) 32) (Some (sh_body random sid share)) None
+
+-- Our EncryptedExtensions: an empty server_name (RFC 6066 §3), then ALPN ["http/1.1"].
+abbrev pub ee_extensions : List ℕ
+ee_extensions = ext 0 [] ++ ext 16 ALPN_HTTP11
+
+abbrev pub ee_body : List ℕ
+ee_body = be16 (length ee_extensions) ++ ee_extensions
+
+-- A CertificateEntry with no extensions.
+abbrev pub cert_entry_bytes : List ℕ → List ℕ
+cert_entry_bytes c = be24 (length c) ++ (c ++ [ 0, 0 ])
+
+-- Our Certificate: an empty context and [leaf, intermediate].
+abbrev pub cert_body : List ℕ → List ℕ → List ℕ
+cert_body leaf int =
+    0 ∷ (be24 (length (cert_entry_bytes leaf ++ cert_entry_bytes int)) ++ (cert_entry_bytes leaf ++ cert_entry_bytes int))
+
+-- None unless each certificate is 1 to 65,535 bytes.
+abbrev pub certificate_out : List ℕ → List ℕ → Option (List ℕ)
+certificate_out leaf int =
+    cond (leb 1 (length leaf) && leb (length leaf) 65535 && leb 1 (length int) && leb (length int) 65535)
+      (Some (cert_body leaf int)) None
+
+-- Our CertificateVerify: mldsa65 (0x0905) and the signature.
+abbrev pub cv_body : List ℕ → List ℕ
+cv_body sig = 9 ∷ (5 ∷ (be16 (length sig) ++ sig))
+
+-- §4: a handshake message, its header and body; None for a body of 2^24 bytes or more.
+abbrev pub handshake_message : ℕ → List ℕ → Option (List ℕ)
+handshake_message t body = cond (ltb (length body) 16777216) (Some (t ∷ (be24 (length body) ++ body))) None
+
+-- §6: an alert, its level and description.
+abbrev pub alert : ℕ → ℕ → List ℕ
+alert level desc = [ level, desc ]

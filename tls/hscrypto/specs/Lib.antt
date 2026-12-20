@@ -1,0 +1,42 @@
+-- The vocabulary of tls_hscrypto's contracts: what the schedule's results hold, and what a
+-- hybrid outcome makes of a wrapper's result. The twin of the handshake glue itself is
+-- tls_hscrypto_spec's; the schedule's is rfc9846keys'.
+
+from RattleGenerated.Prelude use Err, List, None, Ok, Option, Result, Some, ℕ, ◌≡◌
+from Rattle.x25519mlkem768.types use Outcome
+use Rattle.x25519mlkem768.specs as hy
+use Rattle.rfc9846keys.specs.KeySchedule as rfc
+from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
+
+-- RFC 10024 §4.3, through the hybrid library's `alert`: the client's shared secret on
+-- `Success`, otherwise the outcome's alert.
+abbrev pub finish_result : Outcome × List ℕ → Result (List ℕ) ℕ
+finish_result r = elim (hy.alert r.0) [ None ↦ Ok r.1 | Some a ↦ Err a ]
+
+-- RFC 10024 §4.2 and §4.3: the server's share and the shared secret on `Success`, otherwise
+-- the outcome's alert.
+abbrev pub respond_result : Outcome × List ℕ × List ℕ → Result (List ℕ × List ℕ) ℕ
+respond_result r = elim (hy.alert r.0) [ None ↦ Ok (r.1, r.2) | Some a ↦ Err a ]
+
+-- RFC 9846 §7.1–§7.3 and §4.5.3: the handshake secrets of the shared secret `shared` and the
+-- messages ClientHello ‖ ServerHello: the Handshake Secret; each handshake traffic secret,
+-- Derive-Secret over exactly those messages; their write keys and IVs; their finished keys.
+abbrev pub HsSecrets : List ℕ → List ℕ → HandshakeSecrets → Type 0
+HsSecrets shared messages s =
+    (s.handshake ≡ rfc.handshake_secret shared)
+    × (s.client ≡ rfc.client_handshake_traffic_secret (rfc.handshake_secret shared) messages)
+    × (s.server ≡ rfc.server_handshake_traffic_secret (rfc.handshake_secret shared) messages)
+    × (s.client_key ≡ rfc.traffic_key s.client) × (s.client_iv ≡ rfc.traffic_iv s.client)
+    × (s.server_key ≡ rfc.traffic_key s.server) × (s.server_iv ≡ rfc.traffic_iv s.server)
+    × (s.client_finished ≡ rfc.finished_key s.client) × (s.server_finished ≡ rfc.finished_key s.server)
+
+-- The application secrets of the Handshake Secret `hs` and the messages ClientHello … server
+-- Finished: the Main Secret; each application traffic secret, Derive-Secret over exactly
+-- those messages; their write keys and IVs.
+abbrev pub ApSecrets : List ℕ → List ℕ → AppSecrets → Type 0
+ApSecrets hs messages a =
+    (a.main ≡ rfc.main_secret hs)
+    × (a.client ≡ rfc.client_application_traffic_secret (rfc.main_secret hs) messages)
+    × (a.server ≡ rfc.server_application_traffic_secret (rfc.main_secret hs) messages)
+    × (a.client_key ≡ rfc.traffic_key a.client) × (a.client_iv ≡ rfc.traffic_iv a.client)
+    × (a.server_key ≡ rfc.traffic_key a.server) × (a.server_iv ≡ rfc.traffic_iv a.server)

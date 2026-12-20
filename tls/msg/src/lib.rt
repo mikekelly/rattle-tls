@@ -1,0 +1,1244 @@
+//! The TLS 1.3 handshake messages of the phase-1 profile (RFC 9846 §4; docs/PLAN-D2.md §4.0
+//! stages 2–3 and 5, §4.1, §4.9): total parsers with exact consumption, the extension
+//! envelope and classifier, the decoders of the extension bodies that the profile processes,
+//! and the serializers of what our engines send.
+//!
+//! - `handshake_header`: a message's type and body length.
+//! - `parse_client_hello`, `parse_server_hello`, `parse_encrypted_extensions`,
+//!   `parse_certificate`, `parse_certificate_verify`, `parse_finished`,
+//!   `parse_new_session_ticket`: a message body, or `Err(50)` (`decode_error`) when it cannot be
+//!   parsed according to the syntax (a length out of range or beyond the end, trailing bytes).
+//! - `parse_extensions` (an envelope's contents), `classify` (§4.1: 47 or 110).
+//! - `supported_versions_ch`, `supported_version_sh`, `supported_groups`, `signature_schemes`,
+//!   `key_share_ch`, `key_share_sh`, `alpn`, `server_name`: extension bodies, or `Err(50)`.
+//! - `find_extension`, `has_extension`, `is_last_extension`, `is_hrr`, `downgrade_marker`.
+//! - `client_hello`, `server_hello`, `encrypted_extensions`, `certificate`,
+//!   `certificate_verify`, `finished`, `handshake_message`, `alert`: what we send.
+//!
+//! Each is proved to compute the twin `tls/msg/spec` (`Rattle.tls_msg_spec.specs.Msg`) exactly:
+//! the contracts are equalities with it. Parsed byte strings are copies of the received ones.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Model;
+
+ghost { use Rattle.tls_msg_spec.specs.Msg as m };
+
+/// §6 alert descriptions that this crate returns.
+pub const ILLEGAL_PARAMETER: u8 = 47;
+pub const DECODE_ERROR: u8 = 50;
+pub const UNSUPPORTED_EXTENSION: u8 = 110;
+
+/// Handshake types (§4).
+pub const CLIENT_HELLO: u8 = 1;
+pub const SERVER_HELLO: u8 = 2;
+pub const NEW_SESSION_TICKET: u8 = 4;
+pub const ENCRYPTED_EXTENSIONS: u8 = 8;
+pub const CERTIFICATE: u8 = 11;
+pub const CERTIFICATE_REQUEST: u8 = 13;
+pub const CERTIFICATE_VERIFY: u8 = 15;
+pub const FINISHED: u8 = 20;
+pub const KEY_UPDATE: u8 = 24;
+
+/// Extension types (§4.3) that the profile decodes or sends.
+pub const EXT_SERVER_NAME: u16 = 0;
+pub const EXT_SUPPORTED_GROUPS: u16 = 10;
+pub const EXT_SIGNATURE_ALGORITHMS: u16 = 13;
+pub const EXT_ALPN: u16 = 16;
+pub const EXT_PRE_SHARED_KEY: u16 = 41;
+pub const EXT_EARLY_DATA: u16 = 42;
+pub const EXT_SUPPORTED_VERSIONS: u16 = 43;
+pub const EXT_PSK_KEY_EXCHANGE_MODES: u16 = 45;
+pub const EXT_SIGNATURE_ALGORITHMS_CERT: u16 = 50;
+pub const EXT_KEY_SHARE: u16 = 51;
+
+/// The blocks that `classify` judges (PLAN-D2 §4.1).
+#[derive(Clone, Copy)]
+pub enum Kind {
+    ClientHello,
+    ServerHello,
+    EncryptedExtensions,
+    CertificateEntry,
+    NewSessionTicket,
+}
+
+impl Model for Kind {
+    ghost Value = { m.Kind };
+    ghost ClientHello = { m.KClientHello };
+    ghost ServerHello = { m.KServerHello };
+    ghost EncryptedExtensions = { m.KEncryptedExtensions };
+    ghost CertificateEntry = { m.KCertificateEntry };
+    ghost NewSessionTicket = { m.KNewSessionTicket };
+}
+
+/// A ClientHello (§4.2.2). Contracts see it as the twin's `m.ClientHello`. `random` has 32
+/// bytes; `extensions` is `None` when the message ends after the compression methods, else
+/// the envelope's (type, body) list in wire order, bodies undecoded.
+#[derive(Drop)]
+pub struct ClientHello {
+    pub legacy_version: u16,
+    pub random: Vec<u8>,
+    pub session_id: Vec<u8>,
+    pub cipher_suites: Vec<u16>,
+    pub compression_methods: Vec<u8>,
+    pub extensions: Option<Vec<(u16, Vec<u8>)>>,
+}
+
+impl Model for ClientHello {
+    ghost Value = { m.ClientHello };
+    ghost ClientHello = {
+        λ legacy_version random session_id cipher_suites compression_methods extensions.
+            m.client_hello legacy_version random session_id cipher_suites compression_methods extensions
+    };
+}
+
+/// A ServerHello or HelloRetryRequest (§4.2.3, §4.2.4). Contracts see it as the twin's
+/// `m.ServerHello`. `extensions` is `None` for the legacy form without an extensions vector.
+#[derive(Drop)]
+pub struct ServerHello {
+    pub legacy_version: u16,
+    pub random: Vec<u8>,
+    pub session_id_echo: Vec<u8>,
+    pub cipher_suite: u16,
+    pub compression_method: u8,
+    pub extensions: Option<Vec<(u16, Vec<u8>)>>,
+}
+
+impl Model for ServerHello {
+    ghost Value = { m.ServerHello };
+    ghost ServerHello = {
+        λ legacy_version random session_id_echo cipher_suite compression_method extensions.
+            m.server_hello legacy_version random session_id_echo cipher_suite compression_method extensions
+    };
+}
+
+/// A Certificate (§4.5.1): the request context and, for each CertificateEntry, its cert_data
+/// and its extension list. Contracts see it as the twin's `m.Certificate`.
+#[derive(Drop)]
+pub struct Certificate {
+    pub context: Vec<u8>,
+    pub entries: Vec<(Vec<u8>, Vec<(u16, Vec<u8>)>)>,
+}
+
+impl Model for Certificate {
+    ghost Value = { m.Certificate };
+    ghost Certificate = { λ context entries. m.certificate context entries };
+}
+
+// ── Plumbing ──────────────────────────────────────────────────────────────────────────────
+
+/// A copy of `s`.
+fn copy(s: &[u8]) -> Vec<u8>
+    ensures { result ≡ s.now }
+{
+    let mut v = Vec::new();
+    v.extend_from_slice(s);
+    v
+}
+
+/// `m.same a b`.
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ m.same a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `m.mem x xs`.
+fn mem16(x: u16, xs: &[u16]) -> bool
+    ensures { result ≡ m.mem x xs.now }
+{
+    for &y in xs {
+        if x == y {
+            return true;
+        }
+    }
+    false
+}
+
+// ── Readers ───────────────────────────────────────────────────────────────────────────────
+
+fn rd8(s: &[u8]) -> Option<(u8, usize)>
+    ensures { result ≡ m.rd8 s.now }
+    ensures fits { (p : ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    if s.len() < 1 {
+        return None;
+    }
+    Some((s[0], 1))
+}
+
+fn rd16(s: &[u8]) -> Option<(u16, usize)>
+    ensures { result ≡ m.rd16 s.now }
+    ensures fits { (p : ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    if s.len() < 2 {
+        return None;
+    }
+    Some(((s[0] as u16) * 256 + (s[1] as u16), 2))
+}
+
+fn vec8(lo: usize, hi: usize, s: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ m.vec8 lo hi s.now }
+    ensures fits { (p : List ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    if s.len() < 1 {
+        return None;
+    }
+    let n = s[0] as usize;
+    if lo <= n && n <= hi && n <= s.len() - 1 {
+        Some((copy(&s[1..1 + n]), 1 + n))
+    } else {
+        None
+    }
+}
+
+fn vec16(lo: usize, hi: usize, s: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ m.vec16 lo hi s.now }
+    ensures fits { (p : List ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    if s.len() < 2 {
+        return None;
+    }
+    let n = (s[0] as usize) * 256 + (s[1] as usize);
+    if lo <= n && n <= hi && n <= s.len() - 2 {
+        Some((copy(&s[2..2 + n]), 2 + n))
+    } else {
+        None
+    }
+}
+
+fn vec24(lo: usize, hi: usize, s: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ m.vec24 lo hi s.now }
+    ensures fits { (p : List ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    if s.len() < 3 {
+        return None;
+    }
+    let n = (s[0] as usize) * 65536 + (s[1] as usize) * 256 + (s[2] as usize);
+    if lo <= n && n <= hi && n <= s.len() - 3 {
+        Some((copy(&s[3..3 + n]), 3 + n))
+    } else {
+        None
+    }
+}
+
+// ── Lists of items ────────────────────────────────────────────────────────────────────────
+
+fn u16s_from(acc: Vec<u16>, f: usize, s: &[u8]) -> Option<Vec<u16>>
+    ensures { result ≡ m.u16s_from acc f s.now }
+{
+    let mut out = acc;
+    let mut fuel = f;
+    let mut rest = s;
+    'items: loop {
+        if fuel == 0 {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(out);
+        }
+        match rd16(rest) {
+            None => return None,
+            Some((x, k)) => {
+                out.push(x);
+                fuel -= 1;
+                rest = &rest[k..];
+            }
+        }
+    }
+}
+
+fn entry(lo: usize, s: &[u8]) -> Option<((u16, Vec<u8>), usize)>
+    ensures { result ≡ m.entry lo s.now }
+    ensures fits { (p : (ℕ × List ℕ) × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    match rd16(s) {
+        None => None,
+        Some((t, k)) => match vec16(lo, 65535, &s[k..]) {
+            None => None,
+            Some((b, j)) => Some(((t, b), k + j)),
+        },
+    }
+}
+
+fn entries_from(acc: Vec<(u16, Vec<u8>)>, lo: usize, f: usize, s: &[u8]) -> Option<Vec<(u16, Vec<u8>)>>
+    ensures { result ≡ m.entries_from acc lo f s.now }
+{
+    let mut out = acc;
+    let mut fuel = f;
+    let mut rest = s;
+    'items: loop {
+        if fuel == 0 {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(out);
+        }
+        match entry(lo, rest) {
+            None => return None,
+            Some((e, k)) => {
+                out.push(e);
+                fuel -= 1;
+                rest = &rest[k..];
+            }
+        }
+    }
+}
+
+fn names8_from(acc: Vec<Vec<u8>>, f: usize, s: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ m.names8_from acc f s.now }
+{
+    let mut out = acc;
+    let mut fuel = f;
+    let mut rest = s;
+    'items: loop {
+        if fuel == 0 {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(out);
+        }
+        match vec8(1, 255, rest) {
+            None => return None,
+            Some((n, k)) => {
+                out.push(n);
+                fuel -= 1;
+                rest = &rest[k..];
+            }
+        }
+    }
+}
+
+fn host_name(s: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ m.host_name s.now }
+    ensures fits { (p : List ℕ × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    match rd8(s) {
+        None => None,
+        Some((t, k)) => {
+            if t == 0 {
+                match vec16(1, 65535, &s[k..]) {
+                    None => None,
+                    Some((h, j)) => Some((h, k + j)),
+                }
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn host_names_from(acc: Vec<Vec<u8>>, f: usize, s: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ m.host_names_from acc f s.now }
+{
+    let mut out = acc;
+    let mut fuel = f;
+    let mut rest = s;
+    'items: loop {
+        if fuel == 0 {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(out);
+        }
+        match host_name(rest) {
+            None => return None,
+            Some((n, k)) => {
+                out.push(n);
+                fuel -= 1;
+                rest = &rest[k..];
+            }
+        }
+    }
+}
+
+// ── The extension envelope ────────────────────────────────────────────────────────────────
+
+fn ext_list(lo: usize, s: &[u8]) -> Option<(Vec<(u16, Vec<u8>)>, usize)>
+    ensures { result ≡ m.ext_list lo s.now }
+    ensures fits { (p : List (ℕ × List ℕ) × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    match vec16(lo, 65535, s) {
+        None => None,
+        Some((b, k)) => match entries_from(Vec::new(), 0, b.len() + 1, &b) {
+            None => None,
+            Some(es) => Some((es, k)),
+        },
+    }
+}
+
+fn ext_block(lo: usize, s: &[u8]) -> Option<Vec<(u16, Vec<u8>)>>
+    ensures { result ≡ m.ext_block lo s.now }
+{
+    match ext_list(lo, s) {
+        None => None,
+        Some((es, k)) => {
+            if k == s.len() {
+                Some(es)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// The (type, body) list of an extension envelope's contents (§4.3), in wire order, without
+/// its 2-byte length; `Err(50)` if the contents are not a sequence of well-framed Extensions.
+pub fn parse_extensions(block: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, u8>
+    ensures { result ≡ m.parse_extensions block.now }
+{
+    match entries_from(Vec::new(), 0, block.len() + 1, block) {
+        None => Err(50),
+        Some(es) => Ok(es),
+    }
+}
+
+// ── §4: the handshake header ──────────────────────────────────────────────────────────────
+
+/// The type and body length of the handshake message whose header starts `b`, if `b` has the
+/// four header bytes. Nothing after them is read.
+pub fn handshake_header(b: &[u8]) -> Option<(u8, usize)>
+    ensures { result ≡ m.handshake_header b.now }
+{
+    if b.len() < 4 {
+        return None;
+    }
+    Some((b[0], (b[1] as usize) * 65536 + (b[2] as usize) * 256 + (b[3] as usize)))
+}
+
+// ── §4.2.2: ClientHello ───────────────────────────────────────────────────────────────────
+
+fn ch5(v: u16, rnd: Vec<u8>, sid: Vec<u8>, cs: Vec<u16>, cm: Vec<u8>, r: &[u8]) -> Option<ClientHello>
+    ensures { result ≡ m.ch5 v rnd sid cs cm r.now }
+{
+    if r.len() == 0 {
+        return Some(ClientHello {
+            legacy_version: v, random: rnd, session_id: sid, cipher_suites: cs,
+            compression_methods: cm, extensions: None,
+        });
+    }
+    match ext_block(7, r) {
+        None => None,
+        Some(es) => Some(ClientHello {
+            legacy_version: v, random: rnd, session_id: sid, cipher_suites: cs,
+            compression_methods: cm, extensions: Some(es),
+        }),
+    }
+}
+
+fn ch4(v: u16, rnd: Vec<u8>, sid: Vec<u8>, cs: Vec<u16>, r: &[u8]) -> Option<ClientHello>
+    ensures { result ≡ m.ch4 v rnd sid cs r.now }
+{
+    match vec8(1, 255, r) {
+        None => None,
+        Some((cm, k)) => ch5(v, rnd, sid, cs, cm, &r[k..]),
+    }
+}
+
+fn ch3(v: u16, rnd: Vec<u8>, sid: Vec<u8>, r: &[u8]) -> Option<ClientHello>
+    ensures { result ≡ m.ch3 v rnd sid r.now }
+{
+    match vec16(2, 65534, r) {
+        None => None,
+        Some((c, k)) => match u16s_from(Vec::new(), c.len() + 1, &c) {
+            None => None,
+            Some(cs) => ch4(v, rnd, sid, cs, &r[k..]),
+        },
+    }
+}
+
+fn ch2(v: u16, rnd: Vec<u8>, r: &[u8]) -> Option<ClientHello>
+    ensures { result ≡ m.ch2 v rnd r.now }
+{
+    match vec8(0, 32, r) {
+        None => None,
+        Some((sid, k)) => ch3(v, rnd, sid, &r[k..]),
+    }
+}
+
+fn client_hello_of(s: &[u8]) -> Option<ClientHello>
+    ensures { result ≡ m.client_hello_of s.now }
+{
+    match rd16(s) {
+        None => None,
+        Some((v, _k)) => {
+            if s.len() < 34 {
+                return None;
+            }
+            ch2(v, copy(&s[2..34]), &s[34..])
+        }
+    }
+}
+
+/// A ClientHello body (§4.2.2), exactly: `Err(50)` unless the whole body is one.
+pub fn parse_client_hello(body: &[u8]) -> Result<ClientHello, u8>
+    ensures { result ≡ m.parse_client_hello body.now }
+{
+    match client_hello_of(body) {
+        None => Err(50),
+        Some(ch) => Ok(ch),
+    }
+}
+
+// ── §4.2.3: ServerHello ───────────────────────────────────────────────────────────────────
+
+fn sh3(v: u16, rnd: Vec<u8>, sid: Vec<u8>, cs: u16, cm: u8, r: &[u8]) -> Option<ServerHello>
+    ensures { result ≡ m.sh3 v rnd sid cs cm r.now }
+{
+    if r.len() == 0 {
+        return Some(ServerHello {
+            legacy_version: v, random: rnd, session_id_echo: sid, cipher_suite: cs,
+            compression_method: cm, extensions: None,
+        });
+    }
+    match ext_block(6, r) {
+        None => None,
+        Some(es) => Some(ServerHello {
+            legacy_version: v, random: rnd, session_id_echo: sid, cipher_suite: cs,
+            compression_method: cm, extensions: Some(es),
+        }),
+    }
+}
+
+fn sh2(v: u16, rnd: Vec<u8>, sid: Vec<u8>, r: &[u8]) -> Option<ServerHello>
+    ensures { result ≡ m.sh2 v rnd sid r.now }
+{
+    match rd16(r) {
+        None => None,
+        Some((cs, k)) => {
+            let r2 = &r[k..];
+            match rd8(r2) {
+                None => None,
+                Some((cm, j)) => sh3(v, rnd, sid, cs, cm, &r2[j..]),
+            }
+        }
+    }
+}
+
+fn sh1(v: u16, rnd: Vec<u8>, r: &[u8]) -> Option<ServerHello>
+    ensures { result ≡ m.sh1 v rnd r.now }
+{
+    match vec8(0, 32, r) {
+        None => None,
+        Some((sid, k)) => sh2(v, rnd, sid, &r[k..]),
+    }
+}
+
+fn server_hello_of(s: &[u8]) -> Option<ServerHello>
+    ensures { result ≡ m.server_hello_of s.now }
+{
+    match rd16(s) {
+        None => None,
+        Some((v, _k)) => {
+            if s.len() < 34 {
+                return None;
+            }
+            sh1(v, copy(&s[2..34]), &s[34..])
+        }
+    }
+}
+
+/// A ServerHello body (§4.2.3), exactly, with or without an extensions vector: `Err(50)`
+/// unless the whole body is one.
+pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello, u8>
+    ensures { result ≡ m.parse_server_hello body.now }
+{
+    match server_hello_of(body) {
+        None => Err(50),
+        Some(sh) => Ok(sh),
+    }
+}
+
+/// Whether `random` is the HelloRetryRequest value (§4.2.3).
+pub fn is_hrr(random: &[u8]) -> bool
+    ensures { result ≡ m.is_hrr random.now }
+{
+    let hrr: [u8; 32] = [
+        207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145,
+        194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156,
+    ];
+    same(random, &hrr)
+}
+
+/// Whether a 32-byte `random` ends with a §4.2.3 downgrade marker (TLS 1.2 or TLS 1.1).
+pub fn downgrade_marker(random: &[u8]) -> bool
+    ensures { result ≡ m.downgrade_marker random.now }
+{
+    if random.len() != 32 {
+        return false;
+    }
+    let d12: [u8; 8] = [68, 79, 87, 78, 71, 82, 68, 1];
+    let d11: [u8; 8] = [68, 79, 87, 78, 71, 82, 68, 0];
+    same(&random[24..], &d12) || same(&random[24..], &d11)
+}
+
+// ── §4.4.1, §4.5.1, §4.5.2, §4.5.3, §4.7.1 ────────────────────────────────────────────────
+
+/// An EncryptedExtensions body (§4.4.1): its extension list, or `Err(50)`.
+pub fn parse_encrypted_extensions(body: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, u8>
+    ensures { result ≡ m.parse_encrypted_extensions body.now }
+{
+    match ext_block(0, body) {
+        None => Err(50),
+        Some(es) => Ok(es),
+    }
+}
+
+fn cert_entry(s: &[u8]) -> Option<((Vec<u8>, Vec<(u16, Vec<u8>)>), usize)>
+    ensures { result ≡ m.cert_entry s.now }
+    ensures fits { (p : (List ℕ × List (ℕ × List ℕ)) × ℕ) → result ≡ Some p → p.1 ≤ length s.now }
+{
+    match vec24(1, 16777215, s) {
+        None => None,
+        Some((c, k)) => match ext_list(0, &s[k..]) {
+            None => None,
+            Some((es, j)) => Some(((c, es), k + j)),
+        },
+    }
+}
+
+fn cert_entries_from(acc: Vec<(Vec<u8>, Vec<(u16, Vec<u8>)>)>, f: usize, s: &[u8])
+    -> Option<Vec<(Vec<u8>, Vec<(u16, Vec<u8>)>)>>
+    ensures { result ≡ m.cert_entries_from acc f s.now }
+{
+    let mut out = acc;
+    let mut fuel = f;
+    let mut rest = s;
+    'items: loop {
+        if fuel == 0 {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(out);
+        }
+        match cert_entry(rest) {
+            None => return None,
+            Some((e, k)) => {
+                out.push(e);
+                fuel -= 1;
+                rest = &rest[k..];
+            }
+        }
+    }
+}
+
+fn whole24(r: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.whole (m.vec24 0 16777215 r.now) r.now }
+{
+    match vec24(0, 16777215, r) {
+        None => None,
+        Some((l, k)) => {
+            if k == r.len() {
+                Some(l)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn cert1(ctx: Vec<u8>, r: &[u8]) -> Option<Certificate>
+    ensures { result ≡ m.cert1 ctx r.now }
+{
+    match whole24(r) {
+        None => None,
+        Some(l) => match cert_entries_from(Vec::new(), l.len() + 1, &l) {
+            None => None,
+            Some(es) => Some(Certificate { context: ctx, entries: es }),
+        },
+    }
+}
+
+fn certificate_of(s: &[u8]) -> Option<Certificate>
+    ensures { result ≡ m.certificate_of s.now }
+{
+    match vec8(0, 255, s) {
+        None => None,
+        Some((c, k)) => cert1(c, &s[k..]),
+    }
+}
+
+/// A Certificate body (§4.5.1), exactly, or `Err(50)`.
+pub fn parse_certificate(body: &[u8]) -> Result<Certificate, u8>
+    ensures { result ≡ m.parse_certificate body.now }
+{
+    match certificate_of(body) {
+        None => Err(50),
+        Some(c) => Ok(c),
+    }
+}
+
+fn whole16(lo: usize, hi: usize, r: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.whole (m.vec16 lo hi r.now) r.now }
+{
+    match vec16(lo, hi, r) {
+        None => None,
+        Some((l, k)) => {
+            if k == r.len() {
+                Some(l)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn certificate_verify_of(s: &[u8]) -> Option<(u16, Vec<u8>)>
+    ensures { result ≡ m.certificate_verify_of s.now }
+{
+    match rd16(s) {
+        None => None,
+        Some((a, k)) => match whole16(0, 65535, &s[k..]) {
+            None => None,
+            Some(sig) => Some((a, sig)),
+        },
+    }
+}
+
+/// A CertificateVerify body (§4.5.2): the scheme and the signature, or `Err(50)`.
+pub fn parse_certificate_verify(body: &[u8]) -> Result<(u16, Vec<u8>), u8>
+    ensures { result ≡ m.parse_certificate_verify body.now }
+{
+    match certificate_verify_of(body) {
+        None => Err(50),
+        Some(cv) => Ok(cv),
+    }
+}
+
+/// A Finished body (§4.5.3): its verify_data, which is 48 bytes for SHA-384, or `Err(50)`.
+pub fn parse_finished(body: &[u8]) -> Result<Vec<u8>, u8>
+    ensures { result ≡ m.parse_finished body.now }
+{
+    if body.len() == 48 {
+        Ok(copy(body))
+    } else {
+        Err(50)
+    }
+}
+
+fn nst2(r: &[u8]) -> Option<()>
+    ensures { result ≡ m.nst2 r.now }
+{
+    match vec16(1, 65535, r) {
+        None => None,
+        Some((_t, k)) => match ext_block(0, &r[k..]) {
+            None => None,
+            Some(_es) => Some(()),
+        },
+    }
+}
+
+fn nst1(r: &[u8]) -> Option<()>
+    ensures { result ≡ m.nst1 r.now }
+{
+    match vec8(0, 255, r) {
+        None => None,
+        Some((_n, k)) => nst2(&r[k..]),
+    }
+}
+
+/// A NewSessionTicket body's outer framing (§4.7.1; PLAN-D2 §4.7): `Ok(())` if it parses,
+/// its extensions neither classified nor decoded, else `Err(50)`.
+pub fn parse_new_session_ticket(body: &[u8]) -> Result<(), u8>
+    ensures { result ≡ m.parse_new_session_ticket body.now }
+{
+    if body.len() < 8 {
+        return Err(50);
+    }
+    match nst1(&body[8..]) {
+        None => Err(50),
+        Some(()) => Ok(()),
+    }
+}
+
+// ── Extension bodies ──────────────────────────────────────────────────────────────────────
+
+fn whole8(lo: usize, hi: usize, r: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.whole (m.vec8 lo hi r.now) r.now }
+{
+    match vec8(lo, hi, r) {
+        None => None,
+        Some((l, k)) => {
+            if k == r.len() {
+                Some(l)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn u16_list(b: Option<Vec<u8>>) -> Result<Vec<u16>, u8>
+    ensures { result ≡ m.to_result (m.bind b (λ l. m.u16s (length l + 1) l)) }
+{
+    match b {
+        None => Err(50),
+        Some(l) => match u16s_from(Vec::new(), l.len() + 1, &l) {
+            None => Err(50),
+            Some(xs) => Ok(xs),
+        },
+    }
+}
+
+/// §4.3.1: a ClientHello's supported_versions body, or `Err(50)`.
+pub fn supported_versions_ch(body: &[u8]) -> Result<Vec<u16>, u8>
+    ensures { result ≡ m.supported_versions_ch body.now }
+{
+    u16_list(whole8(2, 254, body))
+}
+
+/// §4.3.1: a ServerHello's supported_versions body, or `Err(50)`.
+pub fn supported_version_sh(body: &[u8]) -> Result<u16, u8>
+    ensures { result ≡ m.supported_version_sh body.now }
+{
+    match rd16(body) {
+        None => Err(50),
+        Some((v, k)) => {
+            if k == body.len() {
+                Ok(v)
+            } else {
+                Err(50)
+            }
+        }
+    }
+}
+
+/// §4.3.7: a supported_groups body, or `Err(50)`.
+pub fn supported_groups(body: &[u8]) -> Result<Vec<u16>, u8>
+    ensures { result ≡ m.supported_groups body.now }
+{
+    u16_list(whole16(2, 65535, body))
+}
+
+/// §4.3.3: a signature_algorithms or signature_algorithms_cert body, or `Err(50)`.
+pub fn signature_schemes(body: &[u8]) -> Result<Vec<u16>, u8>
+    ensures { result ≡ m.signature_schemes body.now }
+{
+    u16_list(whole16(2, 65534, body))
+}
+
+/// §4.3.8: a ClientHello's key_share body, its (group, key_exchange) list, or `Err(50)` (an
+/// empty key_exchange included).
+pub fn key_share_ch(body: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, u8>
+    ensures { result ≡ m.key_share_ch body.now }
+{
+    match whole16(0, 65535, body) {
+        None => Err(50),
+        Some(l) => match entries_from(Vec::new(), 1, l.len() + 1, &l) {
+            None => Err(50),
+            Some(es) => Ok(es),
+        },
+    }
+}
+
+/// §4.3.8: a ServerHello's key_share body, its one (group, key_exchange), or `Err(50)`.
+pub fn key_share_sh(body: &[u8]) -> Result<(u16, Vec<u8>), u8>
+    ensures { result ≡ m.key_share_sh body.now }
+{
+    match entry(1, body) {
+        None => Err(50),
+        Some((e, k)) => {
+            if k == body.len() {
+                Ok(e)
+            } else {
+                Err(50)
+            }
+        }
+    }
+}
+
+/// RFC 7301 §3.1: an ALPN body, its protocol names, or `Err(50)`.
+pub fn alpn(body: &[u8]) -> Result<Vec<Vec<u8>>, u8>
+    ensures { result ≡ m.alpn body.now }
+{
+    match whole16(2, 65535, body) {
+        None => Err(50),
+        Some(l) => match names8_from(Vec::new(), l.len() + 1, &l) {
+            None => Err(50),
+            Some(ns) => Ok(ns),
+        },
+    }
+}
+
+/// RFC 6066 §3: a server_name body, its host names, or `Err(50)` (an entry of a name type
+/// other than host_name included).
+pub fn server_name(body: &[u8]) -> Result<Vec<Vec<u8>>, u8>
+    ensures { result ≡ m.server_name body.now }
+{
+    match whole16(1, 65535, body) {
+        None => Err(50),
+        Some(l) => match host_names_from(Vec::new(), l.len() + 1, &l) {
+            None => Err(50),
+            Some(ns) => Ok(ns),
+        },
+    }
+}
+
+// ── Looking into an extension list ────────────────────────────────────────────────────────
+
+/// The body of the first extension of type `t`, if any.
+pub fn find_extension(exts: &[(u16, Vec<u8>)], t: u16) -> Option<Vec<u8>>
+    ensures { result ≡ m.find_ext t exts.now }
+{
+    for e in exts {
+        if t == e.0 {
+            return Some(copy(&e.1));
+        }
+    }
+    None
+}
+
+/// Whether an extension of type `t` is in the list.
+pub fn has_extension(exts: &[(u16, Vec<u8>)], t: u16) -> bool
+    ensures { result ≡ m.has_type t exts.now }
+{
+    for e in exts {
+        if t == e.0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the last extension of the list has type `t`.
+pub fn is_last_extension(exts: &[(u16, Vec<u8>)], t: u16) -> bool
+    ensures { result ≡ m.last_is t exts.now }
+{
+    let mut rest = exts;
+    'skip: while rest.len() > 1 {
+        rest = &rest[1..];
+    }
+    rest.len() == 1 && t == rest[0].0
+}
+
+// ── The classifier (PLAN-D2 §4.1) ─────────────────────────────────────────────────────────
+
+fn duplicated(es: &[(u16, Vec<u8>)]) -> bool
+    ensures { result ≡ m.duplicated es.now }
+{
+    let mut rest = es;
+    'dup: while rest.len() > 0 {
+        if has_extension(&rest[1..], rest[0].0) {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+fn recognised(t: u16) -> bool
+    ensures { result ≡ m.mem t m.RECOGNISED }
+{
+    let r: [u16; 33] = [
+        0, 1, 5, 10, 13, 14, 15, 16, 18, 19, 20, 21, 27, 28, 34, 39, 41, 42, 43, 44, 45,
+        47, 48, 49, 50, 51, 52, 55, 56, 57, 58, 64768, 65037,
+    ];
+    mem16(t, &r)
+}
+
+fn misplaced(p: &[u16], es: &[(u16, Vec<u8>)]) -> bool
+    ensures { result ≡ m.misplaced p.now es.now }
+{
+    for e in es {
+        if recognised(e.0) && !mem16(e.0, p) {
+            return true;
+        }
+    }
+    false
+}
+
+fn unsolicited(off: &[u16], es: &[(u16, Vec<u8>)]) -> bool
+    ensures { result ≡ m.unsolicited off.now es.now }
+{
+    for e in es {
+        if !mem16(e.0, off) {
+            return true;
+        }
+    }
+    false
+}
+
+fn misplaced_in(kind: Kind, es: &[(u16, Vec<u8>)]) -> bool
+    ensures { result ≡ m.misplaced (m.permitted_list kind) es.now }
+{
+    match kind {
+        Kind::ClientHello => {
+            let p: [u16; 32] = [
+                0, 1, 5, 10, 13, 14, 15, 16, 18, 19, 20, 21, 27, 28, 34, 39, 41, 42, 43, 44,
+                45, 47, 49, 50, 51, 52, 55, 56, 57, 58, 64768, 65037,
+            ];
+            misplaced(&p, es)
+        }
+        Kind::ServerHello => {
+            let p: [u16; 3] = [41, 43, 51];
+            misplaced(&p, es)
+        }
+        Kind::EncryptedExtensions => {
+            let p: [u16; 16] = [0, 1, 10, 14, 15, 16, 19, 20, 28, 39, 42, 55, 56, 57, 58, 65037];
+            misplaced(&p, es)
+        }
+        Kind::CertificateEntry => {
+            let p: [u16; 4] = [5, 18, 34, 52];
+            misplaced(&p, es)
+        }
+        Kind::NewSessionTicket => {
+            let p: [u16; 1] = [42];
+            misplaced(&p, es)
+        }
+    }
+}
+
+fn is_response(kind: Kind) -> bool
+    ensures { result ≡ m.is_response kind }
+{
+    match kind {
+        Kind::ClientHello => false,
+        Kind::ServerHello => true,
+        Kind::EncryptedExtensions => true,
+        Kind::CertificateEntry => true,
+        Kind::NewSessionTicket => false,
+    }
+}
+
+/// PLAN-D2 §4.1 on an extension list of a block of `kind`, where `offered` lists the types
+/// our ClientHello offered: `Err(47)` if a type appears twice, else `Err(47)` if a recognised
+/// type is not permitted in `kind`, else, in a response (ServerHello, EncryptedExtensions,
+/// CertificateEntry), `Err(110)` if a type was not offered; else `Ok(())`.
+pub fn classify(kind: Kind, exts: &[(u16, Vec<u8>)], offered: &[u16]) -> Result<(), u8>
+    ensures { result ≡ m.classify kind exts.now offered.now }
+{
+    if duplicated(exts) {
+        return Err(47);
+    }
+    if misplaced_in(kind, exts) {
+        return Err(47);
+    }
+    if is_response(kind) && unsolicited(offered, exts) {
+        return Err(110);
+    }
+    Ok(())
+}
+
+// ── Serializers (PLAN-D2 §4.9) ────────────────────────────────────────────────────────────
+
+fn push16(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ m.be16 n }
+{
+    out.push(((n / 256) % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+fn push24(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ m.be24 n }
+{
+    out.push(((n / 65536) % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+fn push_ext(out: &mut Vec<u8>, t: usize, body: &[u8])
+    ensures { out.new ≡ out.old ++ m.ext t body.now }
+{
+    push16(out, t);
+    push16(out, body.len());
+    out.extend_from_slice(body);
+}
+
+fn sni(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ m.sni name.now }
+{
+    let mut out = Vec::new();
+    push16(&mut out, 3 + name.len());
+    out.push(0);
+    push16(&mut out, name.len());
+    out.extend_from_slice(name);
+    out
+}
+
+fn share_entry(share: &[u8]) -> Vec<u8>
+    ensures { result ≡ m.share_entry share.now }
+{
+    let mut out = Vec::new();
+    out.push(17);
+    out.push(236);
+    push16(&mut out, share.len());
+    out.extend_from_slice(share);
+    out
+}
+
+fn alpn_http11() -> [u8; 11]
+    ensures { result ≡ m.ALPN_HTTP11 }
+{
+    [0, 9, 8, 104, 116, 116, 112, 47, 49, 46, 49]
+}
+
+fn ch_extensions(share: &[u8], name: &[u8]) -> Vec<u8>
+    ensures { result ≡ m.ch_extensions share.now name.now }
+{
+    let mut out = Vec::new();
+    push_ext(&mut out, 0, &sni(name));
+    push_ext(&mut out, 10, &[0, 2, 17, 236]);
+    push_ext(&mut out, 13, &[0, 2, 9, 5]);
+    push_ext(&mut out, 16, &alpn_http11());
+    push_ext(&mut out, 43, &[2, 3, 4]);
+    push_ext(&mut out, 50, &[0, 2, 9, 6]);
+    let e = share_entry(share);
+    let mut ks = Vec::new();
+    push16(&mut ks, e.len());
+    ks.extend_from_slice(&e);
+    push_ext(&mut out, 51, &ks);
+    out
+}
+
+/// Our ClientHello's body (PLAN-D2 §4.9, PROFILE.md's client column): legacy_version 0x0303,
+/// `random`, an empty session id, cipher_suites [0x1302], compression [0], and the extensions
+/// server_name [`name`], supported_groups [0x11EC], signature_algorithms [0x0905], ALPN
+/// ["http/1.1"], supported_versions [0x0304], signature_algorithms_cert [0x0906] and key_share
+/// [(0x11EC, `share`)], in that order. `None` unless `name` has 1 to 255 bytes.
+pub fn client_hello(random: &[u8; 32], share: &[u8; 1216], name: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.client_hello_out random.now share.now name.now }
+{
+    if name.len() < 1 || name.len() > 255 {
+        return None;
+    }
+    let exts = ch_extensions(share, name);
+    let mut out = Vec::new();
+    out.push(3);
+    out.push(3);
+    out.extend_from_slice(random);
+    out.push(0);
+    out.push(0);
+    out.push(2);
+    out.push(19);
+    out.push(2);
+    out.push(1);
+    out.push(0);
+    push16(&mut out, exts.len());
+    out.extend_from_slice(&exts);
+    Some(out)
+}
+
+fn sh_extensions(share: &[u8]) -> Vec<u8>
+    ensures { result ≡ m.sh_extensions share.now }
+{
+    let mut out = Vec::new();
+    push_ext(&mut out, 43, &[3, 4]);
+    push_ext(&mut out, 51, &share_entry(share));
+    out
+}
+
+/// Our ServerHello's body: legacy_version 0x0303, `random`, the echoed `session_id`, cipher
+/// suite 0x1302, compression 0, and the extensions supported_versions 0x0304 and key_share
+/// (0x11EC, `share`). `None` if `session_id` is longer than 32 bytes.
+pub fn server_hello(random: &[u8; 32], session_id: &[u8], share: &[u8; 1120]) -> Option<Vec<u8>>
+    ensures { result ≡ m.server_hello_out random.now session_id.now share.now }
+{
+    if session_id.len() > 32 {
+        return None;
+    }
+    let exts = sh_extensions(share);
+    let mut out = Vec::new();
+    out.push(3);
+    out.push(3);
+    out.extend_from_slice(random);
+    out.push(session_id.len() as u8);
+    out.extend_from_slice(session_id);
+    out.push(19);
+    out.push(2);
+    out.push(0);
+    push16(&mut out, exts.len());
+    out.extend_from_slice(&exts);
+    Some(out)
+}
+
+/// Our EncryptedExtensions' body: an empty server_name, then ALPN ["http/1.1"].
+pub fn encrypted_extensions() -> Vec<u8>
+    ensures { result ≡ m.ee_body }
+{
+    let mut exts = Vec::new();
+    push_ext(&mut exts, 0, &[]);
+    push_ext(&mut exts, 16, &alpn_http11());
+    let mut out = Vec::new();
+    push16(&mut out, exts.len());
+    out.extend_from_slice(&exts);
+    out
+}
+
+fn push_cert_entry(out: &mut Vec<u8>, c: &[u8])
+    ensures { out.new ≡ out.old ++ m.cert_entry_bytes c.now }
+{
+    push24(out, c.len());
+    out.extend_from_slice(c);
+    out.push(0);
+    out.push(0);
+}
+
+/// Our Certificate's body: an empty context and the entries [`leaf`, `intermediate`], each
+/// without extensions. `None` unless each has 1 to 65,535 bytes.
+pub fn certificate(leaf: &[u8], intermediate: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.certificate_out leaf.now intermediate.now }
+{
+    if leaf.len() < 1 || leaf.len() > 65535 || intermediate.len() < 1 || intermediate.len() > 65535 {
+        return None;
+    }
+    let mut list = Vec::new();
+    push_cert_entry(&mut list, leaf);
+    push_cert_entry(&mut list, intermediate);
+    let mut out = Vec::new();
+    out.push(0);
+    push24(&mut out, list.len());
+    out.extend_from_slice(&list);
+    Some(out)
+}
+
+/// Our CertificateVerify's body: mldsa65 (0x0905) and the signature.
+pub fn certificate_verify(signature: &[u8; 3309]) -> Vec<u8>
+    ensures { result ≡ m.cv_body signature.now }
+{
+    let mut out = Vec::new();
+    out.push(9);
+    out.push(5);
+    push16(&mut out, signature.len());
+    out.extend_from_slice(signature);
+    out
+}
+
+/// A Finished body: the 48-byte verify_data.
+pub fn finished(verify_data: &[u8; 48]) -> Vec<u8>
+    ensures { result ≡ verify_data.now }
+{
+    copy(verify_data)
+}
+
+/// A handshake message (§4): `msg_type`, the uint24 length and `body`; `None` if the body has
+/// 2^24 bytes or more.
+pub fn handshake_message(msg_type: u8, body: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ m.handshake_message msg_type body.now }
+{
+    if body.len() >= 16777216 {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.push(msg_type);
+    push24(&mut out, body.len());
+    out.extend_from_slice(body);
+    Some(out)
+}
+
+/// An alert (§6): its level and description.
+pub fn alert(level: u8, description: u8) -> [u8; 2]
+    ensures { result ≡ m.alert level description }
+{
+    [level, description]
+}

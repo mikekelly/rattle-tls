@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin: RFC 9846 §5–§5.1 and §6 for received records (plaintext records, the dummy
+# change_cipher_spec window, outer and inner content types) and §4/§5.1 for handshake
+# reassembly (permitted types and the 32,772-byte body cap before buffering, storage below
+# 32,776 bytes), with docs/PLAN-D2.md §4.0, §4.6 and §4.8, in AnTT (specs/). The contracts of
+# //tls/rec cite it. lemmas/ holds facts about the twin that cite no goal (the reassembly
+# lemma, the storage bound) and its known answers.
+rattle_library(
+    name = "tls_rec_spec",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

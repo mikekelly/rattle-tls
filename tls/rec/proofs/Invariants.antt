@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tls_rec.crate.given use impl-Reassembler-push-given, permits-given
+from Rattle.tls_rec_spec.specs.Reassembly use permits as twin_permits, push_go
+from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌, []
+from native.List use drop
+
+abbrev pub permits {𝓁} : permits-given {𝓁, _}
+permits = record {
+  scan = λ now. (twin_permits now.permitted.now now.t ≡ twin_permits (drop now.i now.permitted.now) now.t)
+    × (now.i ≤ length now.permitted.now);
+  scan-measure = λ now. length now.permitted - now.i;
+}
+
+abbrev pub impl-Reassembler-push {𝓁} : impl-Reassembler-push-given {𝓁, _}
+impl-Reassembler-push = record {
+  feed = λ now.
+    (push_go (length now.args.fragment.now) now.args.permitted.now now.args.self.old now.args.fragment.now []
+      ≡ push_go now.fuel now.permitted.now now.self.old now.rest.now now.messages)
+    × (now.saved ≡ now.args.self.old);
+  feed-measure = λ now. now.fuel;
+}

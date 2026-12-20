@@ -1,0 +1,15 @@
+-- Facts about the matrix twin (specs/Accept.antt) that cite no goal.
+
+from std.Path use refl, ◌≡◌
+from Rattle.tls_accept_spec.specs.Accept use hybrid_alert
+from Rattle.x25519mlkem768.types use
+    InvalidDecapsulationKey, InvalidEncapsulationKey, Outcome, Success, ZeroX25519Secret
+use Rattle.x25519mlkem768.specs as hybrid
+
+-- §4.2 row 21 and §4.3 row 10 agree with the hybrid library's own alert (RFC 10024 §4.2 and
+-- §4.3, `x25519mlkem768::alert`), outcome by outcome.
+pub hybrid_alert-agrees : (o : Outcome) → hybrid_alert o ≡ hybrid.alert o
+hybrid_alert-agrees Success = refl
+hybrid_alert-agrees InvalidEncapsulationKey = refl
+hybrid_alert-agrees InvalidDecapsulationKey = refl
+hybrid_alert-agrees ZeroX25519Secret = refl

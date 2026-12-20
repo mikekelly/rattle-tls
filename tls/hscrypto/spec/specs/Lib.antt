@@ -1,0 +1,5 @@
+-- The twin of the handshake's cryptographic glue (docs/PLAN-D2.md §4.5, §5.4).
+
+pub mod Crypto
+pub mod Lemmas
+pub use Rattle.tls_hscrypto_spec.specs.Crypto as crypto

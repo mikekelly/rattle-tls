@@ -1,0 +1,9 @@
+//! RFC 9846 §5, §5.1 and §6 for received records, and §4 and §5.1 for reassembling handshake
+//! messages, with docs/PLAN-D2.md §4.0 stages 1–2, §4.6 and §4.8, as a specification. This
+//! crate has no code: its `specs/` hold the twin that the contracts of `tls_rec` cite, as
+//! `Rattle.tls_rec_spec.specs.Records` (plaintext records, the change_cipher_spec rule, outer
+//! and inner content types) and `Rattle.tls_rec_spec.specs.Reassembly` (the handshake stream:
+//! permitted types and the body cap before buffering, and the held bytes), and its `lemmas/`
+//! facts about the twin (the reassembly lemma, the storage bound) and its known answers.
+
+#![targets("x86_64-linux")]

@@ -1,0 +1,25 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The handshake's cryptography (docs/PLAN-D2.md §4.5, §5.2–§5.4): the transcript, the key
+# schedule glue over //keys:tls13keys, the provider calls with the connection's own CryptoLog
+# (the hybrid exchange, validate_server, verify_tls_cv and sign_tls_cv), the server flight,
+# signed before any of it is returned, and the client's CertificateVerify and Finished checks,
+# with contracts proved against the twins of //rfc9846/keys, //tls/hscrypto/spec and the
+# providers' own specifications.
+rattle_library(
+    name = "tls_hscrypto",
+    deps = [
+        "//keys:tls13keys",
+        "//rfc9846/keys:rfc9846keys",
+        "//tls/hscrypto/spec:tls_hscrypto_spec",
+        "//tls/msg:tls_msg",
+        "//tls/msg/spec:tls_msg_spec",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//validate:pki_validate",
+        "@rattle_sha2//fips180",
+        "@rattle_sha2//sha2",
+        "@rattle_x25519mlkem768//x25519mlkem768",
+    ],
+    visibility = ["//visibility:public"],
+)

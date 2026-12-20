@@ -1,0 +1,24 @@
+-- Facts on the twin's list functions that the answers of Lib.antt cite; they cite no goal.
+-- same-lengths, same-step and same-end are rattle-pki's (decode/proofs/Support.antt), for
+-- the same `same`.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, true, ℕ, ◌&&◌,
+    ◌+◌, ◌∷◌, ◌≡◌, ◌≢◌
+from native.List use drop-length, get_elem?
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Path use refl, sym
+from Rattle.tls_msg_spec.specs.Msg use same
+
+pub same-lengths : (a b : List ℕ) → length a ≢ length b → same a b ≡ false
+same-lengths [] [] h = absurd (h refl)
+same-lengths [] (_ ∷ _) _ = refl
+same-lengths (_ ∷ _) [] _ = refl
+same-lengths (x ∷ xs) (y ∷ ys) h = grind (same-lengths xs ys)
+
+pub same-step : (u b : List ℕ) (i x y : ℕ) → get_elem? u i ≡ Some x → get_elem? b i ≡ Some y
+    → same (drop i u) (drop i b) ≡ (eqb x y && same (drop (i + 1) u) (drop (i + 1) b))
+same-step u b i x y hu hb = rw (drop_next u i hu, drop_next b i hb) refl
+
+pub same-end : (u b : List ℕ) → length u ≡ length b → same (drop (length u) u) (drop (length u) b) ≡ true
+same-end u b e = rw (drop-length u, e, drop-length b) refl

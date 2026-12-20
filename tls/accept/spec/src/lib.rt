@@ -1,0 +1,6 @@
+//! D2's acceptance matrix (docs/PLAN-D2.md §4.2–§4.7), as a specification. This crate has no
+//! code: its `specs/` hold the twin that the contracts of `tls_accept` cite, as
+//! `Rattle.tls_accept_spec.specs.Accept`, and its `lemmas/` the known answers, one or more per
+//! row of each table.
+
+#![targets("x86_64-linux")]

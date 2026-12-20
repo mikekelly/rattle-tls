@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+pub mod Lists
+from Rattle.tls_accept.crate.proofs.Lists use same-end, same-lengths, same-step
+
+pub ruleset default_tactic = (with_elements, elements, append-nil, append_assoc, equal_appends, equal_clones,
+    same-lengths, same-step, same-end)

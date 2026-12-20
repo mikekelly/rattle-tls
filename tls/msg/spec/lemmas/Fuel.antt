@@ -1,0 +1,135 @@
+-- The fuel of the list readers is enough: one more than the bytes of the list gives the same
+-- answer as any larger fuel, so the fuelled twin is the unbounded grammar of RFC 9846 §3.4
+-- (a vector's items, one after another, to its end), not a truncation of it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, true, ℕ, ◌++◌, ◌+◌,
+    ◌-◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, refl
+from native.List use drop, length-drop, lengths
+from Rattle.tls_msg_spec.specs.Msg use
+    bind, cert_entries_from, cert_entry, entries_from, entry, ext_list, host_name, host_names_from, items_from,
+    names8_from, rd8, rd16, u16s_from, vec8, vec16, vec24, entries
+
+mod _ {A : Type 0} where
+  -- A reader that takes at least one byte, and no more than there are.
+  abbrev pub Takes : (List ℕ → Option (A × ℕ)) → Type 0
+  Takes r = (s : List ℕ) (p : A × ℕ) → r s ≡ Some p → (1 ≤ p.1) × (p.1 ≤ length s)
+
+  pub items_from-step : (r : List ℕ → Option (A × ℕ)) (acc : List A) (f g : ℕ) (s : List ℕ) →
+      ((p : A × ℕ) → r s ≡ Some p →
+        items_from r (acc ++ [ p.0 ]) f (drop p.1 s) ≡ items_from r (acc ++ [ p.0 ]) g (drop p.1 s)) →
+      items_from r acc (suc f) s ≡ items_from r acc (suc g) s
+  items_from-step r acc f g s next = go (r s) refl
+    where
+      go : (o : Option (A × ℕ)) → r s ≡ o → items_from r acc (suc f) s ≡ items_from r acc (suc g) s
+      go None e = grind (e)
+      go (Some p) e = grind (e, next p e)
+
+  -- More fuel than the bytes of the list changes nothing.
+  pub items_from-fuel : (r : List ℕ → Option (A × ℕ)) → Takes r → (acc : List A) (f g : ℕ) (s : List ℕ) →
+      length s < f → length s < g → items_from r acc f s ≡ items_from r acc g s
+  items_from-fuel r t acc zero g s hf hg = absurd (omega)
+  items_from-fuel r t acc (suc f) zero s hf hg = absurd (omega)
+  items_from-fuel r t acc (suc f) (suc g) s hf hg =
+      items_from-step r acc f g s (λ p e.
+        items_from-fuel r t (acc ++ [ p.0 ]) f g (drop p.1 s)
+          (omega (t s p e, length-drop p.1 s, hf)) (omega (t s p e, length-drop p.1 s, hg)))
+
+-- ── Every reader of a list item takes at least one byte ───────────────────────────────────
+
+pub rd8-takes : Takes rd8
+rd8-takes s p e = grind (e)
+
+pub rd16-takes : Takes rd16
+rd16-takes s p e = grind (e)
+
+pub vec8-takes : (lo hi : ℕ) → Takes (vec8 lo hi)
+vec8-takes lo hi s p e = grind (e)
+
+pub vec16-takes : (lo hi : ℕ) → Takes (vec16 lo hi)
+vec16-takes lo hi s p e = grind (e)
+
+pub vec24-takes : (lo hi : ℕ) → Takes (vec24 lo hi)
+vec24-takes lo hi s p e = grind (e)
+
+pub entry-takes : (lo : ℕ) → Takes (entry lo)
+entry-takes lo s p e = go (rd16 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd16 s ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+    go None h = absurd (grind (e, h))
+    go (Some t) h = go2 (vec16 lo 65535 (drop t.1 s)) refl
+      where
+        go2 : (o : Option (List ℕ × ℕ)) → vec16 lo 65535 (drop t.1 s) ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some b) h2 =
+            let T = rd16-takes s t h in
+            let B = vec16-takes lo 65535 (drop t.1 s) b h2 in
+            let P : p.1 ≡ t.1 + b.1 = grind (e, h, h2) in
+            (omega (T, P), omega (T, B, P, length-drop t.1 s))
+
+pub host_name-takes : Takes host_name
+host_name-takes s p e = go (rd8 s) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → rd8 s ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+    go None h = absurd (grind (e, h))
+    go (Some t) h = go2 (vec16 1 65535 (drop t.1 s)) refl
+      where
+        go2 : (o : Option (List ℕ × ℕ)) → vec16 1 65535 (drop t.1 s) ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some b) h2 =
+            let T = rd8-takes s t h in
+            let B = vec16-takes 1 65535 (drop t.1 s) b h2 in
+            let P : p.1 ≡ t.1 + b.1 = grind (e, h, h2) in
+            (omega (T, P), omega (T, B, P, length-drop t.1 s))
+
+pub ext_list-takes : (lo : ℕ) → Takes (ext_list lo)
+ext_list-takes lo s p e = go (vec16 lo 65535 s) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec16 lo 65535 s ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+    go None h = absurd (grind (e, h))
+    go (Some b) h = go2 (entries 0 (length b.0 + 1) b.0) refl
+      where
+        go2 : (o : Option (List (ℕ × List ℕ))) → entries 0 (length b.0 + 1) b.0 ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some es) h2 =
+            let B = vec16-takes lo 65535 s b h in
+            let P : p.1 ≡ b.1 = grind (e, h, h2) in
+            (omega (B, P), omega (B, P))
+
+pub cert_entry-takes : Takes cert_entry
+cert_entry-takes s p e = go (vec24 1 16777215 s) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → vec24 1 16777215 s ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+    go None h = absurd (grind (e, h))
+    go (Some c) h = go2 (ext_list 0 (drop c.1 s)) refl
+      where
+        go2 : (o : Option (List (ℕ × List ℕ) × ℕ)) → ext_list 0 (drop c.1 s) ≡ o → (1 ≤ p.1) × (p.1 ≤ length s)
+        go2 None h2 = absurd (grind (e, h, h2))
+        go2 (Some x) h2 =
+            let C = vec24-takes 1 16777215 s c h in
+            let X = ext_list-takes 0 (drop c.1 s) x h2 in
+            let P : p.1 ≡ c.1 + x.1 = grind (e, h, h2) in
+            (omega (C, P), omega (C, X, P, length-drop c.1 s))
+
+-- ── So each list reader's fuel is enough ──────────────────────────────────────────────────
+
+pub u16s_from-fuel : (acc s : List ℕ) (f g : ℕ) → length s < f → length s < g →
+    u16s_from acc f s ≡ u16s_from acc g s
+u16s_from-fuel acc s f g hf hg = items_from-fuel rd16 rd16-takes acc f g s hf hg
+
+pub entries_from-fuel : (acc : List (ℕ × List ℕ)) (lo : ℕ) (s : List ℕ) (f g : ℕ) → length s < f → length s < g →
+    entries_from acc lo f s ≡ entries_from acc lo g s
+entries_from-fuel acc lo s f g hf hg = items_from-fuel (entry lo) (entry-takes lo) acc f g s hf hg
+
+pub names8_from-fuel : (acc : List (List ℕ)) (s : List ℕ) (f g : ℕ) → length s < f → length s < g →
+    names8_from acc f s ≡ names8_from acc g s
+names8_from-fuel acc s f g hf hg = items_from-fuel (vec8 1 255) (vec8-takes 1 255) acc f g s hf hg
+
+pub host_names_from-fuel : (acc : List (List ℕ)) (s : List ℕ) (f g : ℕ) → length s < f → length s < g →
+    host_names_from acc f s ≡ host_names_from acc g s
+host_names_from-fuel acc s f g hf hg = items_from-fuel host_name host_name-takes acc f g s hf hg
+
+pub cert_entries_from-fuel : (acc : List (List ℕ × List (ℕ × List ℕ))) (s : List ℕ) (f g : ℕ) →
+    length s < f → length s < g → cert_entries_from acc f s ≡ cert_entries_from acc g s
+cert_entries_from-fuel acc s f g hf hg = items_from-fuel cert_entry cert_entry-takes acc f g s hf hg

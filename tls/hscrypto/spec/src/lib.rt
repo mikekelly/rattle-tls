@@ -1,0 +1,5 @@
+//! The handshake's cryptographic glue (docs/PLAN-D2.md §4.5, §5.2–§5.4), as a specification.
+//! This crate has no code: its `specs/` hold the twin that the contracts of `tls_hscrypto` cite,
+//! as `Rattle.tls_hscrypto_spec.specs.Crypto`, and its `lemmas/` its known answers.
+
+#![targets("x86_64-linux")]

@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tls_accept.crate.given use
+    any_http11-given, entries_classify-given, lowered-given, mem16-given, same-given, shares_ok-given
+from RattleGenerated.Prelude use List, [], drop, length, ℕ, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+use Rattle.rattle_http_shared.specs.Dns as dns
+use Rattle.tls_msg_spec.specs.Msg as m
+use Rattle.tls_accept_spec.specs.Accept as a
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now) ×
+      (m.same now.a.now now.b.now ≡ m.same (drop now.i now.a.now) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub mem16 {𝓁} : mem16-given {𝓁, _}
+mem16 = record {
+  loop-y = λ now. m.mem now.x now.xs.now ≡ m.mem now.x now.y-iterator;
+}
+
+abbrev pub shares_ok {𝓁} : shares_ok-given {𝓁, _}
+shares_ok = record {
+  loop-s = λ now. a.shares_ok now.groups.now [] now.shares.now ≡ a.shares_ok now.groups.now now.seen now.s-iterator;
+}
+
+abbrev pub any_http11 {𝓁} : any_http11-given {𝓁, _}
+any_http11 = record {
+  loop-n = λ now. (now.h ≡ a.HTTP11) × (a.any_bytes_eq a.HTTP11 now.names.now ≡ a.any_bytes_eq a.HTTP11 now.n-iterator);
+}
+
+abbrev pub entries_classify {𝓁} : entries_classify-given {𝓁, _}
+entries_classify = record {
+  loop-e = λ now. (now.off ≡ a.OFFERED) × (a.entries_classify now.entries.now ≡ a.entries_classify now.e-iterator);
+}
+
+abbrev pub lowered {𝓁} : lowered-given {𝓁, _}
+lowered = record {
+  loop-c = λ now. now.out ++ dns.lowered now.c-iterator ≡ dns.lowered now.b.now;
+}

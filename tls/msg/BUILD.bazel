@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The TLS 1.3 handshake messages of the phase-1 profile (RFC 9846 §4; docs/PLAN-D2.md §4.1,
+# §4.9): parsers, the extension envelope and classifier, extension-body decoders and
+# serializers, with contracts proved against the twin in //tls/msg/spec.
+rattle_library(
+    name = "tls_msg",
+    deps = [
+        "//tls/msg/spec:tls_msg_spec",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

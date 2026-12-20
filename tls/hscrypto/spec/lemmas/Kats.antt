@@ -1,0 +1,103 @@
+-- Known answers for the handshake glue, each proved by `refl`: AnTT's kernel computes the twin
+-- on the values. The session is The Illustrated TLS 1.3 Connection (syncsynchalt/
+-- illustrated-tls13 67adca0, MIT; deterministic patched OpenSSL, classical X25519, so its
+-- shared secret has 32 bytes, not the hybrid's 64), from testdata/illustrated-tls13/: the
+-- messages are the captures (`caps/`), the traffic secrets its keylog, the Finished messages
+-- the captured ones. An independent Python model (hashlib, hmac) recomputed every expected value
+-- from the captures before it was pinned here.
+--
+-- What these pin beyond D1's schedule KATs (rfc9846/keys/lemmas/Kats.antt, which start from the
+-- published transcript hashes): the checkpoints over the actual messages, in the exact form of
+-- tls_hscrypto's contracts. The handshake traffic secrets are Derive-Secret over ClientHello ‖
+-- ServerHello; the server Finished is over ClientHello … CertificateVerify (not … Certificate,
+-- not … Finished); the client Finished and the application traffic secrets are over
+-- ClientHello … server Finished; each Finished message is the header [20, 0, 0, 48] and
+-- verify_data under the finished key of the sender's handshake traffic secret.
+
+from Prim.Native.Nat use ℕ
+from native.List use replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+from Rattle.rfc9846keys.specs.KeySchedule use
+    client_application_traffic_secret, client_handshake_traffic_secret, finished_key, handshake_secret,
+    main_secret, server_application_traffic_secret, server_handshake_traffic_secret, transcript_hash
+from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
+
+-- The X25519 shared secret.
+abbrev pub shared : List ℕ
+shared = [ 223, 74, 41, 27, 170, 30, 183, 207, 166, 147, 75, 41, 180, 116, 186, 173, 38, 151, 226, 159, 31, 146, 13, 204, 119, 200, 160, 160, 136, 68, 118, 36 ]
+
+-- clienthello, without its 5-byte record header (248 bytes).
+abbrev pub ch : List ℕ
+ch = [ 1, 0, 0, 244, 3, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 0, 8, 19, 2, 19, 3, 19, 1, 0, 255, 1, 0, 0, 163, 0, 0, 0, 24, 0, 22, 0, 0, 19, 101, 120, 97, 109, 112, 108, 101, 46, 117, 108, 102, 104, 101, 105, 109, 46, 110, 101, 116, 0, 11, 0, 4, 3, 0, 1, 2, 0, 10, 0, 22, 0, 20, 0, 29, 0, 23, 0, 30, 0, 25, 0, 24, 1, 0, 1, 1, 1, 2, 1, 3, 1, 4, 0, 35, 0, 0, 0, 22, 0, 0, 0, 23, 0, 0, 0, 13, 0, 30, 0, 28, 4, 3, 5, 3, 6, 3, 8, 7, 8, 8, 8, 9, 8, 10, 8, 11, 8, 4, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1, 0, 43, 0, 3, 2, 3, 4, 0, 45, 0, 2, 1, 1, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32, 53, 128, 114, 214, 54, 88, 128, 209, 174, 234, 50, 154, 223, 145, 33, 56, 56, 81, 237, 33, 162, 142, 59, 117, 233, 101, 208, 210, 205, 22, 98, 84 ]
+
+-- serverhello, without its 5-byte record header (122 bytes).
+abbrev pub sh : List ℕ
+sh = [ 2, 0, 0, 118, 3, 3, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 32, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 19, 2, 0, 0, 46, 0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32, 159, 215, 173, 109, 207, 244, 41, 141, 211, 249, 109, 91, 27, 42, 249, 16, 160, 83, 91, 20, 136, 215, 248, 250, 187, 52, 154, 152, 40, 128, 182, 21 ]
+
+-- serverextensions, without the inner type byte (6 bytes).
+abbrev pub ee : List ℕ
+ee = [ 8, 0, 0, 2, 0, 0 ]
+
+-- servercert, without the inner type byte (818 bytes).
+abbrev pub cert : List ℕ
+cert = [ 11, 0, 3, 46, 0, 0, 3, 42, 0, 3, 37, 48, 130, 3, 33, 48, 130, 2, 9, 160, 3, 2, 1, 2, 2, 8, 21, 90, 146, 173, 194, 4, 143, 144, 48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 11, 5, 0, 48, 34, 49, 11, 48, 9, 6, 3, 85, 4, 6, 19, 2, 85, 83, 49, 19, 48, 17, 6, 3, 85, 4, 10, 19, 10, 69, 120, 97, 109, 112, 108, 101, 32, 67, 65, 48, 30, 23, 13, 49, 56, 49, 48, 48, 53, 48, 49, 51, 56, 49, 55, 90, 23, 13, 49, 57, 49, 48, 48, 53, 48, 49, 51, 56, 49, 55, 90, 48, 43, 49, 11, 48, 9, 6, 3, 85, 4, 6, 19, 2, 85, 83, 49, 28, 48, 26, 6, 3, 85, 4, 3, 19, 19, 101, 120, 97, 109, 112, 108, 101, 46, 117, 108, 102, 104, 101, 105, 109, 46, 110, 101, 116, 48, 130, 1, 34, 48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0, 3, 130, 1, 15, 0, 48, 130, 1, 10, 2, 130, 1, 1, 0, 196, 128, 54, 6, 186, 231, 71, 107, 8, 148, 4, 236, 167, 182, 145, 4, 63, 247, 146, 188, 25, 238, 251, 125, 116, 215, 168, 13, 0, 30, 123, 75, 58, 74, 230, 15, 232, 192, 113, 252, 115, 231, 2, 76, 13, 188, 244, 189, 209, 29, 57, 107, 186, 112, 70, 74, 19, 233, 74, 248, 61, 243, 225, 9, 89, 84, 123, 201, 85, 251, 65, 45, 163, 118, 82, 17, 225, 243, 220, 119, 108, 170, 83, 55, 110, 202, 58, 236, 190, 195, 170, 183, 59, 49, 213, 108, 182, 82, 156, 128, 152, 188, 201, 224, 40, 24, 226, 11, 247, 248, 160, 58, 253, 23, 4, 80, 158, 206, 121, 189, 159, 57, 241, 234, 105, 236, 71, 151, 46, 131, 15, 181, 202, 149, 222, 149, 161, 230, 4, 34, 213, 238, 190, 82, 121, 84, 161, 231, 191, 138, 134, 246, 70, 109, 13, 159, 22, 149, 26, 76, 247, 160, 70, 146, 89, 92, 19, 82, 242, 84, 158, 90, 251, 78, 191, 215, 122, 55, 149, 1, 68, 228, 192, 38, 135, 76, 101, 62, 64, 125, 125, 35, 7, 68, 1, 244, 132, 255, 208, 143, 122, 31, 160, 82, 16, 209, 244, 240, 213, 206, 121, 112, 41, 50, 226, 202, 190, 112, 31, 223, 173, 107, 75, 183, 17, 1, 244, 75, 173, 102, 106, 17, 19, 15, 226, 238, 130, 158, 77, 2, 157, 201, 28, 221, 103, 22, 219, 185, 6, 24, 134, 237, 193, 186, 148, 33, 2, 3, 1, 0, 1, 163, 82, 48, 80, 48, 14, 6, 3, 85, 29, 15, 1, 1, 255, 4, 4, 3, 2, 5, 160, 48, 29, 6, 3, 85, 29, 37, 4, 22, 48, 20, 6, 8, 43, 6, 1, 5, 5, 7, 3, 2, 6, 8, 43, 6, 1, 5, 5, 7, 3, 1, 48, 31, 6, 3, 85, 29, 35, 4, 24, 48, 22, 128, 20, 137, 79, 222, 91, 204, 105, 226, 82, 207, 62, 163, 0, 223, 177, 151, 184, 29, 225, 193, 70, 48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 11, 5, 0, 3, 130, 1, 1, 0, 89, 22, 69, 166, 154, 46, 55, 121, 228, 246, 221, 39, 26, 186, 28, 11, 253, 108, 215, 85, 153, 181, 231, 195, 110, 83, 62, 255, 54, 89, 8, 67, 36, 201, 231, 165, 4, 7, 157, 57, 224, 212, 41, 135, 255, 227, 235, 221, 9, 193, 207, 29, 145, 68, 85, 135, 11, 87, 29, 209, 155, 223, 29, 36, 248, 187, 154, 17, 254, 128, 253, 89, 43, 160, 57, 140, 222, 17, 226, 101, 30, 97, 140, 229, 152, 250, 150, 229, 55, 46, 239, 61, 36, 138, 253, 225, 116, 99, 235, 191, 171, 184, 228, 209, 171, 80, 42, 84, 236, 0, 100, 233, 47, 120, 25, 102, 13, 63, 39, 207, 32, 158, 102, 127, 206, 90, 226, 228, 172, 153, 199, 201, 56, 24, 248, 178, 81, 7, 34, 223, 237, 151, 243, 46, 62, 147, 73, 212, 198, 108, 158, 166, 57, 109, 116, 68, 98, 160, 107, 66, 198, 213, 186, 104, 142, 172, 58, 1, 123, 221, 252, 142, 44, 252, 173, 39, 203, 105, 211, 204, 220, 162, 128, 65, 68, 101, 211, 174, 52, 140, 224, 243, 74, 178, 251, 156, 97, 131, 113, 49, 43, 25, 16, 65, 100, 28, 35, 127, 17, 165, 214, 92, 132, 79, 4, 4, 132, 153, 56, 113, 43, 149, 158, 214, 133, 188, 92, 93, 214, 69, 237, 25, 144, 148, 115, 64, 41, 38, 220, 180, 14, 52, 105, 161, 89, 65, 232, 226, 204, 168, 75, 182, 8, 70, 54, 160, 0, 0 ]
+
+-- servercertverify, without the inner type byte (264 bytes).
+abbrev pub cv : List ℕ
+cv = [ 15, 0, 1, 4, 8, 4, 1, 0, 92, 187, 36, 192, 64, 147, 50, 218, 169, 32, 187, 171, 189, 185, 189, 80, 23, 11, 228, 156, 251, 224, 164, 16, 127, 202, 111, 251, 16, 104, 230, 95, 150, 158, 109, 231, 212, 249, 229, 96, 56, 214, 124, 105, 192, 49, 64, 58, 122, 124, 11, 204, 134, 131, 230, 87, 33, 160, 199, 44, 198, 99, 64, 25, 173, 29, 58, 210, 101, 168, 18, 97, 91, 163, 99, 128, 55, 32, 132, 245, 218, 236, 126, 99, 211, 244, 147, 63, 39, 34, 116, 25, 166, 17, 3, 70, 68, 220, 219, 199, 190, 62, 116, 255, 172, 71, 63, 170, 173, 222, 140, 47, 198, 95, 50, 101, 119, 62, 126, 98, 222, 51, 134, 31, 167, 5, 209, 156, 80, 110, 137, 108, 141, 130, 245, 188, 243, 95, 236, 226, 89, 183, 21, 56, 17, 94, 156, 140, 251, 166, 46, 73, 187, 132, 116, 245, 133, 135, 177, 27, 138, 227, 23, 198, 51, 233, 199, 108, 121, 29, 70, 98, 132, 173, 156, 79, 247, 53, 166, 210, 233, 99, 181, 155, 188, 164, 64, 163, 7, 9, 26, 27, 78, 70, 188, 199, 162, 249, 251, 47, 28, 137, 142, 203, 25, 145, 139, 228, 18, 29, 126, 142, 208, 76, 213, 12, 154, 89, 233, 135, 152, 1, 7, 187, 191, 41, 156, 35, 46, 127, 219, 225, 10, 76, 253, 174, 92, 137, 28, 150, 175, 223, 249, 75, 84, 204, 210, 188, 25, 211, 205, 170, 102, 68, 133, 156 ]
+
+-- serverfinished, without the inner type byte (52 bytes).
+abbrev pub sfin : List ℕ
+sfin = [ 20, 0, 0, 48, 126, 48, 238, 204, 182, 178, 59, 230, 198, 202, 54, 57, 146, 232, 66, 218, 135, 126, 230, 71, 21, 174, 127, 192, 207, 135, 249, 229, 3, 33, 130, 181, 187, 72, 209, 227, 63, 153, 121, 5, 90, 22, 12, 141, 187, 177, 86, 156 ]
+
+-- clientfinished, without the inner type byte (52 bytes).
+abbrev pub cfin : List ℕ
+cfin = [ 20, 0, 0, 48, 191, 245, 106, 103, 27, 108, 101, 157, 10, 124, 93, 209, 132, 40, 245, 139, 221, 56, 177, 132, 163, 206, 52, 45, 159, 222, 149, 203, 213, 5, 111, 125, 167, 145, 142, 227, 32, 234, 183, 169, 58, 189, 143, 28, 2, 69, 77, 39 ]
+
+-- The keylog's traffic secrets.
+abbrev pub c_hs : List ℕ
+c_hs = [ 219, 137, 210, 214, 223, 14, 132, 254, 215, 74, 34, 136, 248, 253, 77, 9, 89, 247, 144, 255, 35, 148, 108, 223, 76, 38, 216, 94, 81, 190, 189, 66, 174, 24, 69, 1, 151, 47, 141, 48, 196, 163, 228, 163, 105, 61, 14, 240 ]
+
+abbrev pub s_hs : List ℕ
+s_hs = [ 35, 50, 61, 160, 49, 99, 75, 36, 29, 211, 125, 97, 3, 43, 98, 164, 244, 80, 88, 77, 31, 127, 71, 152, 59, 162, 247, 204, 12, 220, 195, 154, 104, 244, 129, 242, 176, 25, 249, 64, 58, 48, 81, 144, 138, 93, 22, 34 ]
+
+abbrev pub c_ap : List ℕ
+c_ap = [ 158, 71, 175, 39, 203, 96, 216, 24, 169, 234, 125, 35, 60, 181, 237, 76, 197, 37, 252, 215, 70, 20, 251, 36, 176, 238, 89, 172, 184, 229, 170, 127, 248, 216, 139, 137, 121, 33, 20, 32, 143, 236, 41, 26, 111, 169, 107, 173 ]
+
+abbrev pub s_ap : List ℕ
+s_ap = [ 134, 201, 103, 253, 119, 71, 163, 106, 6, 133, 180, 237, 141, 14, 107, 76, 2, 180, 221, 175, 60, 210, 148, 170, 68, 233, 246, 176, 24, 59, 249, 17, 232, 154, 24, 155, 165, 223, 215, 31, 204, 255, 181, 204, 22, 73, 1, 248 ]
+
+-- PLAN-D2 §5.4's first checkpoint: SHA-384(ClientHello ‖ ServerHello) is the published
+-- hello_hash.
+pub kat-hello_hash : transcript_hash (ch ++ sh) ≡ [ 224, 95, 100, 252, 208, 130, 189, 176, 220, 228, 115, 173, 246, 105, 194, 118, 159, 37, 122, 28, 117, 165, 27, 120, 135, 70, 139, 94, 14, 122, 125, 228, 244, 211, 69, 85, 17, 32, 119, 241, 110, 7, 144, 25, 213, 168, 69, 189 ]
+unfolding replicate
+kat-hello_hash = refl
+
+-- handshake_secrets' `client` and `server`: Derive-Secret over ClientHello ‖ ServerHello.
+pub kat-client_handshake : client_handshake_traffic_secret (handshake_secret shared) (ch ++ sh) ≡ c_hs
+unfolding replicate
+kat-client_handshake = refl
+
+pub kat-server_handshake : server_handshake_traffic_secret (handshake_secret shared) (ch ++ sh) ≡ s_hs
+unfolding replicate
+kat-server_handshake = refl
+
+-- The server Finished: over ClientHello … CertificateVerify, with the server's finished key.
+pub kat-server_finished : finished_message (finished_key s_hs) (ch ++ sh ++ ee ++ cert ++ cv) ≡ sfin
+unfolding replicate
+kat-server_finished = refl
+
+-- The client Finished: over ClientHello … server Finished, with the client's finished key.
+pub kat-client_finished : finished_message (finished_key c_hs) (ch ++ sh ++ ee ++ cert ++ cv ++ sfin) ≡ cfin
+unfolding replicate
+kat-client_finished = refl
+
+-- app_secrets' `client` and `server`: Derive-Secret over ClientHello … server Finished.
+pub kat-client_application : client_application_traffic_secret (main_secret (handshake_secret shared)) (ch ++ sh ++ ee ++ cert ++ cv ++ sfin) ≡ c_ap
+unfolding replicate
+kat-client_application = refl
+
+pub kat-server_application : server_application_traffic_secret (main_secret (handshake_secret shared)) (ch ++ sh ++ ee ++ cert ++ cv ++ sfin) ≡ s_ap
+unfolding replicate
+kat-server_application = refl

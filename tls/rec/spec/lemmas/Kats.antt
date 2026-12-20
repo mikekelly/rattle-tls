@@ -1,0 +1,324 @@
+-- Known answers for the twin, each proved by `refl`: AnTT's kernel computes the twin.
+--
+-- The server flight of The Illustrated TLS 1.3 Connection (testdata/illustrated-tls13/caps,
+-- syncsynchalt/illustrated-tls13 67adca0, classical): EncryptedExtensions, Certificate,
+-- CertificateVerify and Finished as handshake messages, each its capture (the decrypted inner
+-- plaintext of its record) without the inner content type byte 0x16 at its end. The trace
+-- sends them in four records; here they are also coalesced into one fragment and split inside
+-- headers and bodies. The record answers are worked by hand from RFC 9846 §5, §5.1 and
+-- PLAN-D2 §4.8, and the CCS record is the trace's own (caps/serverccs, 14 03 03 00 01 01).
+
+from RattleGenerated.Prelude use Err, List, None, Ok, Some, [], false, true, ℕ, ◌++◌, ◌∷◌
+from native.List use drop, take
+from std.Path use refl, ◌≡◌
+from Rattle.tls_rec_spec.specs.Records use
+    InnerAlert, InnerAppData, InnerHandshake, InnerRefuse, OuterDropCcs, OuterOpen, OuterRefuse,
+    PlainAlert, PlainDropCcs, PlainHandshake, PlainRefuse, classify_inner, classify_plaintext,
+    classify_protected_outer
+from Rattle.tls_rec_spec.specs.Reassembly use push, push_all, step
+
+-- EncryptedExtensions (caps/serverextensions without its inner content type), 6 bytes
+abbrev ee : List ℕ
+ee =
+    [ 8, 0, 0, 2, 0, 0 ]
+
+-- Certificate (caps/servercert without its inner content type), 818 bytes
+abbrev cert : List ℕ
+cert =
+    [ 11, 0, 3, 46, 0, 0, 3, 42, 0, 3, 37, 48, 130, 3, 33, 48, 130, 2, 9, 160, 3, 2, 1, 2, 2, 8,
+      21, 90, 146, 173, 194, 4, 143, 144, 48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 11, 5, 0,
+      48, 34, 49, 11, 48, 9, 6, 3, 85, 4, 6, 19, 2, 85, 83, 49, 19, 48, 17, 6, 3, 85, 4, 10, 19,
+      10, 69, 120, 97, 109, 112, 108, 101, 32, 67, 65, 48, 30, 23, 13, 49, 56, 49, 48, 48, 53, 48,
+      49, 51, 56, 49, 55, 90, 23, 13, 49, 57, 49, 48, 48, 53, 48, 49, 51, 56, 49, 55, 90, 48, 43,
+      49, 11, 48, 9, 6, 3, 85, 4, 6, 19, 2, 85, 83, 49, 28, 48, 26, 6, 3, 85, 4, 3, 19, 19, 101,
+      120, 97, 109, 112, 108, 101, 46, 117, 108, 102, 104, 101, 105, 109, 46, 110, 101, 116, 48,
+      130, 1, 34, 48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0, 3, 130, 1, 15, 0, 48,
+      130, 1, 10, 2, 130, 1, 1, 0, 196, 128, 54, 6, 186, 231, 71, 107, 8, 148, 4, 236, 167, 182,
+      145, 4, 63, 247, 146, 188, 25, 238, 251, 125, 116, 215, 168, 13, 0, 30, 123, 75, 58, 74, 230,
+      15, 232, 192, 113, 252, 115, 231, 2, 76, 13, 188, 244, 189, 209, 29, 57, 107, 186, 112, 70,
+      74, 19, 233, 74, 248, 61, 243, 225, 9, 89, 84, 123, 201, 85, 251, 65, 45, 163, 118, 82, 17,
+      225, 243, 220, 119, 108, 170, 83, 55, 110, 202, 58, 236, 190, 195, 170, 183, 59, 49, 213,
+      108, 182, 82, 156, 128, 152, 188, 201, 224, 40, 24, 226, 11, 247, 248, 160, 58, 253, 23, 4,
+      80, 158, 206, 121, 189, 159, 57, 241, 234, 105, 236, 71, 151, 46, 131, 15, 181, 202, 149,
+      222, 149, 161, 230, 4, 34, 213, 238, 190, 82, 121, 84, 161, 231, 191, 138, 134, 246, 70, 109,
+      13, 159, 22, 149, 26, 76, 247, 160, 70, 146, 89, 92, 19, 82, 242, 84, 158, 90, 251, 78, 191,
+      215, 122, 55, 149, 1, 68, 228, 192, 38, 135, 76, 101, 62, 64, 125, 125, 35, 7, 68, 1, 244,
+      132, 255, 208, 143, 122, 31, 160, 82, 16, 209, 244, 240, 213, 206, 121, 112, 41, 50, 226,
+      202, 190, 112, 31, 223, 173, 107, 75, 183, 17, 1, 244, 75, 173, 102, 106, 17, 19, 15, 226,
+      238, 130, 158, 77, 2, 157, 201, 28, 221, 103, 22, 219, 185, 6, 24, 134, 237, 193, 186, 148,
+      33, 2, 3, 1, 0, 1, 163, 82, 48, 80, 48, 14, 6, 3, 85, 29, 15, 1, 1, 255, 4, 4, 3, 2, 5, 160,
+      48, 29, 6, 3, 85, 29, 37, 4, 22, 48, 20, 6, 8, 43, 6, 1, 5, 5, 7, 3, 2, 6, 8, 43, 6, 1, 5, 5,
+      7, 3, 1, 48, 31, 6, 3, 85, 29, 35, 4, 24, 48, 22, 128, 20, 137, 79, 222, 91, 204, 105, 226,
+      82, 207, 62, 163, 0, 223, 177, 151, 184, 29, 225, 193, 70, 48, 13, 6, 9, 42, 134, 72, 134,
+      247, 13, 1, 1, 11, 5, 0, 3, 130, 1, 1, 0, 89, 22, 69, 166, 154, 46, 55, 121, 228, 246, 221,
+      39, 26, 186, 28, 11, 253, 108, 215, 85, 153, 181, 231, 195, 110, 83, 62, 255, 54, 89, 8, 67,
+      36, 201, 231, 165, 4, 7, 157, 57, 224, 212, 41, 135, 255, 227, 235, 221, 9, 193, 207, 29,
+      145, 68, 85, 135, 11, 87, 29, 209, 155, 223, 29, 36, 248, 187, 154, 17, 254, 128, 253, 89,
+      43, 160, 57, 140, 222, 17, 226, 101, 30, 97, 140, 229, 152, 250, 150, 229, 55, 46, 239, 61,
+      36, 138, 253, 225, 116, 99, 235, 191, 171, 184, 228, 209, 171, 80, 42, 84, 236, 0, 100, 233,
+      47, 120, 25, 102, 13, 63, 39, 207, 32, 158, 102, 127, 206, 90, 226, 228, 172, 153, 199, 201,
+      56, 24, 248, 178, 81, 7, 34, 223, 237, 151, 243, 46, 62, 147, 73, 212, 198, 108, 158, 166,
+      57, 109, 116, 68, 98, 160, 107, 66, 198, 213, 186, 104, 142, 172, 58, 1, 123, 221, 252, 142,
+      44, 252, 173, 39, 203, 105, 211, 204, 220, 162, 128, 65, 68, 101, 211, 174, 52, 140, 224,
+      243, 74, 178, 251, 156, 97, 131, 113, 49, 43, 25, 16, 65, 100, 28, 35, 127, 17, 165, 214, 92,
+      132, 79, 4, 4, 132, 153, 56, 113, 43, 149, 158, 214, 133, 188, 92, 93, 214, 69, 237, 25, 144,
+      148, 115, 64, 41, 38, 220, 180, 14, 52, 105, 161, 89, 65, 232, 226, 204, 168, 75, 182, 8, 70,
+      54, 160, 0, 0 ]
+
+-- CertificateVerify (caps/servercertverify without its inner content type), 264 bytes
+abbrev cv : List ℕ
+cv =
+    [ 15, 0, 1, 4, 8, 4, 1, 0, 92, 187, 36, 192, 64, 147, 50, 218, 169, 32, 187, 171, 189, 185,
+      189, 80, 23, 11, 228, 156, 251, 224, 164, 16, 127, 202, 111, 251, 16, 104, 230, 95, 150, 158,
+      109, 231, 212, 249, 229, 96, 56, 214, 124, 105, 192, 49, 64, 58, 122, 124, 11, 204, 134, 131,
+      230, 87, 33, 160, 199, 44, 198, 99, 64, 25, 173, 29, 58, 210, 101, 168, 18, 97, 91, 163, 99,
+      128, 55, 32, 132, 245, 218, 236, 126, 99, 211, 244, 147, 63, 39, 34, 116, 25, 166, 17, 3, 70,
+      68, 220, 219, 199, 190, 62, 116, 255, 172, 71, 63, 170, 173, 222, 140, 47, 198, 95, 50, 101,
+      119, 62, 126, 98, 222, 51, 134, 31, 167, 5, 209, 156, 80, 110, 137, 108, 141, 130, 245, 188,
+      243, 95, 236, 226, 89, 183, 21, 56, 17, 94, 156, 140, 251, 166, 46, 73, 187, 132, 116, 245,
+      133, 135, 177, 27, 138, 227, 23, 198, 51, 233, 199, 108, 121, 29, 70, 98, 132, 173, 156, 79,
+      247, 53, 166, 210, 233, 99, 181, 155, 188, 164, 64, 163, 7, 9, 26, 27, 78, 70, 188, 199, 162,
+      249, 251, 47, 28, 137, 142, 203, 25, 145, 139, 228, 18, 29, 126, 142, 208, 76, 213, 12, 154,
+      89, 233, 135, 152, 1, 7, 187, 191, 41, 156, 35, 46, 127, 219, 225, 10, 76, 253, 174, 92, 137,
+      28, 150, 175, 223, 249, 75, 84, 204, 210, 188, 25, 211, 205, 170, 102, 68, 133, 156 ]
+
+-- Finished (caps/serverfinished without its inner content type), 52 bytes
+abbrev fin : List ℕ
+fin =
+    [ 20, 0, 0, 48, 126, 48, 238, 204, 182, 178, 59, 230, 198, 202, 54, 57, 146, 232, 66, 218, 135,
+      126, 230, 71, 21, 174, 127, 192, 207, 135, 249, 229, 3, 33, 130, 181, 187, 72, 209, 227, 63,
+      153, 121, 5, 90, 22, 12, 141, 187, 177, 86, 156 ]
+
+-- The flight as one stream.
+abbrev flight : List ℕ
+flight = ee ++ cert ++ cv ++ fin
+
+-- ── Plaintext records (§5.1, PLAN-D2 §4.8) ─────────────────────────────────────────────────
+
+-- The trace's dummy change_cipher_spec, inside the window: dropped.
+pub kat-plain-ccs : classify_plaintext [ 20, 3, 3, 0, 1 ] [ 1 ] true ≡ PlainDropCcs
+kat-plain-ccs = refl
+
+-- The same record outside the window (before the first ClientHello, after the peer's
+-- Finished): an unexpected record type.
+pub kat-plain-ccs-outside : classify_plaintext [ 20, 3, 3, 0, 1 ] [ 1 ] false ≡ PlainRefuse 10
+kat-plain-ccs-outside = refl
+
+-- Any other change_cipher_spec value, or length, inside the window.
+pub kat-plain-ccs-value : classify_plaintext [ 20, 3, 3, 0, 1 ] [ 2 ] true ≡ PlainRefuse 10
+kat-plain-ccs-value = refl
+
+pub kat-plain-ccs-long : classify_plaintext [ 20, 3, 3, 0, 2 ] [ 1, 1 ] true ≡ PlainRefuse 10
+kat-plain-ccs-long = refl
+
+pub kat-plain-ccs-empty : classify_plaintext [ 20, 3, 3, 0, 0 ] [] true ≡ PlainRefuse 10
+kat-plain-ccs-empty = refl
+
+-- A handshake fragment; legacy_record_version is ignored (0x0301, the initial ClientHello's).
+pub kat-plain-handshake : classify_plaintext [ 22, 3, 1, 0, 4 ] [ 1, 0, 0, 0 ] false ≡ PlainHandshake [ 1, 0, 0, 0 ]
+kat-plain-handshake = refl
+
+pub kat-plain-handshake-version : classify_plaintext [ 22, 9, 9, 0, 1 ] [ 2 ] true ≡ PlainHandshake [ 2 ]
+kat-plain-handshake-version = refl
+
+-- An empty handshake fragment.
+pub kat-plain-handshake-empty : classify_plaintext [ 22, 3, 3, 0, 0 ] [] true ≡ PlainRefuse 10
+kat-plain-handshake-empty = refl
+
+-- An alert: exactly 2 bytes (fatal handshake_failure), else decode_error.
+pub kat-plain-alert : classify_plaintext [ 21, 3, 3, 0, 2 ] [ 2, 40 ] false ≡ PlainAlert 2 40
+kat-plain-alert = refl
+
+pub kat-plain-alert-short : classify_plaintext [ 21, 3, 3, 0, 1 ] [ 2 ] false ≡ PlainRefuse 50
+kat-plain-alert-short = refl
+
+pub kat-plain-alert-long : classify_plaintext [ 21, 3, 3, 0, 4 ] [ 2, 40, 2, 40 ] false ≡ PlainRefuse 50
+kat-plain-alert-long = refl
+
+-- Application data is always protected; an unknown type is unexpected.
+pub kat-plain-appdata : classify_plaintext [ 23, 3, 3, 0, 1 ] [ 0 ] true ≡ PlainRefuse 10
+kat-plain-appdata = refl
+
+pub kat-plain-unknown : classify_plaintext [ 24, 3, 3, 0, 1 ] [ 0 ] true ≡ PlainRefuse 10
+kat-plain-unknown = refl
+
+pub kat-plain-invalid : classify_plaintext [ 0, 3, 3, 0, 1 ] [ 0 ] true ≡ PlainRefuse 10
+kat-plain-invalid = refl
+
+-- ── Protected epochs, before deprotection (§5, PLAN-D2 §4.8) ───────────────────────────────
+
+pub kat-outer-ccs : classify_protected_outer [ 20, 3, 3, 0, 1 ] [ 1 ] true ≡ OuterDropCcs
+kat-outer-ccs = refl
+
+pub kat-outer-ccs-outside : classify_protected_outer [ 20, 3, 3, 0, 1 ] [ 1 ] false ≡ OuterRefuse 10
+kat-outer-ccs-outside = refl
+
+pub kat-outer-ccs-value : classify_protected_outer [ 20, 3, 3, 0, 1 ] [ 0 ] true ≡ OuterRefuse 10
+kat-outer-ccs-value = refl
+
+pub kat-outer-open : classify_protected_outer [ 23, 3, 3, 0, 17 ] [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ] false ≡ OuterOpen
+kat-outer-open = refl
+
+-- A plaintext handshake or alert record in a protected epoch.
+pub kat-outer-handshake : classify_protected_outer [ 22, 3, 3, 0, 4 ] [ 20, 0, 0, 0 ] true ≡ OuterRefuse 10
+kat-outer-handshake = refl
+
+pub kat-outer-alert : classify_protected_outer [ 21, 3, 3, 0, 2 ] [ 1, 0 ] true ≡ OuterRefuse 10
+kat-outer-alert = refl
+
+-- ── Opened content (PLAN-D2 §4.8) ──────────────────────────────────────────────────────────
+
+pub kat-inner-handshake : classify_inner 22 [ 20, 0, 0, 0 ] false false ≡ InnerHandshake [ 20, 0, 0, 0 ]
+kat-inner-handshake = refl
+
+pub kat-inner-handshake-empty : classify_inner 22 [] false false ≡ InnerRefuse 10
+kat-inner-handshake-empty = refl
+
+-- close_notify.
+pub kat-inner-alert : classify_inner 21 [ 1, 0 ] true false ≡ InnerAlert 1 0
+kat-inner-alert = refl
+
+pub kat-inner-alert-short : classify_inner 21 [ 1 ] true false ≡ InnerRefuse 50
+kat-inner-alert-short = refl
+
+-- Application data: admitted when connected with no partial message, empty included.
+pub kat-inner-appdata : classify_inner 23 [ 104, 105 ] true false ≡ InnerAppData [ 104, 105 ]
+kat-inner-appdata = refl
+
+pub kat-inner-appdata-empty : classify_inner 23 [] true false ≡ InnerAppData []
+kat-inner-appdata-empty = refl
+
+-- Before the handshake completes, or between the fragments of a post-handshake message.
+pub kat-inner-appdata-early : classify_inner 23 [ 104, 105 ] false false ≡ InnerRefuse 10
+kat-inner-appdata-early = refl
+
+pub kat-inner-appdata-partial : classify_inner 23 [ 104, 105 ] true true ≡ InnerRefuse 10
+kat-inner-appdata-partial = refl
+
+-- A protected change_cipher_spec, and an unknown inner type.
+pub kat-inner-ccs : classify_inner 20 [ 1 ] false false ≡ InnerRefuse 10
+kat-inner-ccs = refl
+
+pub kat-inner-unknown : classify_inner 24 [ 1 ] true false ≡ InnerRefuse 10
+kat-inner-unknown = refl
+
+-- ── Reassembly (§4, §5.1; PLAN-D2 §4.0 stage 2) ────────────────────────────────────────────
+
+-- The Illustrated flight, as the trace sends it: one message per record, each under the
+-- types that the client permits in its phase (AwaitEncryptedExtensions, AwaitCertificate,
+-- AwaitCertificateVerify, AwaitFinished).
+pub kat-flight-records-ee : push [ 8 ] [] ee ≡ ([], Ok [ (8, ee) ])
+kat-flight-records-ee = refl
+
+pub kat-flight-records-cert : push [ 11 ] [] cert ≡ ([], Ok [ (11, cert) ])
+kat-flight-records-cert = refl
+
+pub kat-flight-records-cv : push [ 15 ] [] cv ≡ ([], Ok [ (15, cv) ])
+kat-flight-records-cv = refl
+
+pub kat-flight-records-fin : push [ 20 ] [] fin ≡ ([], Ok [ (20, fin) ])
+kat-flight-records-fin = refl
+
+-- Coalesced into one record, message by message with `step`, each under its own phase's
+-- permitted type.
+pub kat-flight-step-ee : step [ 8 ] [] flight ≡ ([], Ok (6, Some (8, ee)))
+kat-flight-step-ee = refl
+
+pub kat-flight-step-cert : step [ 11 ] [] (drop 6 flight) ≡ ([], Ok (818, Some (11, cert)))
+kat-flight-step-cert = refl
+
+pub kat-flight-step-cv : step [ 15 ] [] (drop 824 flight) ≡ ([], Ok (264, Some (15, cv)))
+kat-flight-step-cv = refl
+
+pub kat-flight-step-fin : step [ 20 ] [] (drop 1088 flight) ≡ ([], Ok (52, Some (20, fin)))
+kat-flight-step-fin = refl
+
+-- Coalesced, under one permitted set: all four messages; under EncryptedExtensions' alone,
+-- the Certificate is refused (so a phase-dependent caller steps with `step`), and nothing is
+-- kept.
+pub kat-flight-coalesced : push [ 8, 11, 15, 20 ] [] flight ≡ ([], Ok [ (8, ee), (11, cert), (15, cv), (20, fin) ])
+kat-flight-coalesced = refl
+
+pub kat-flight-coalesced-one-phase : push [ 8 ] [] flight ≡ ([], Err 10)
+kat-flight-coalesced-one-phase = refl
+
+-- Split inside the Certificate's header (it starts at byte 6), inside its body, and inside the
+-- CertificateVerify's body.
+pub kat-flight-split-cert-header :
+    push_all [ 8, 11, 15, 20 ] [] [ take 8 flight, drop 8 flight ]
+      ≡ ([], Ok [ (8, ee), (11, cert), (15, cv), (20, fin) ])
+kat-flight-split-cert-header = refl
+
+pub kat-flight-split-bodies :
+    push_all [ 8, 11, 15, 20 ] [] [ take 100 flight, take 800 (drop 100 flight), drop 900 flight ]
+      ≡ ([], Ok [ (8, ee), (11, cert), (15, cv), (20, fin) ])
+kat-flight-split-bodies = refl
+
+-- What is held after part of the Certificate.
+pub kat-flight-held : push [ 8, 11 ] [] (take 100 flight) ≡ (take 94 cert, Ok [ (8, ee) ])
+kat-flight-held = refl
+
+-- Every split of the Finished's 4-byte header: after 1, 2 or 3 bytes, and byte by byte.
+pub kat-header-split-1 : push_all [ 20 ] [] [ take 1 fin, drop 1 fin ] ≡ ([], Ok [ (20, fin) ])
+kat-header-split-1 = refl
+
+pub kat-header-split-2 : push_all [ 20 ] [] [ take 2 fin, drop 2 fin ] ≡ ([], Ok [ (20, fin) ])
+kat-header-split-2 = refl
+
+pub kat-header-split-3 : push_all [ 20 ] [] [ take 3 fin, drop 3 fin ] ≡ ([], Ok [ (20, fin) ])
+kat-header-split-3 = refl
+
+pub kat-header-split-each :
+    push_all [ 20 ] [] [ [ 20 ], [ 0 ], [ 0 ], [ 48 ], drop 4 fin ] ≡ ([], Ok [ (20, fin) ])
+kat-header-split-each = refl
+
+pub kat-header-held-1 : push [ 20 ] [] [ 20 ] ≡ ([ 20 ], Ok [])
+kat-header-held-1 = refl
+
+pub kat-header-held-3 : push [ 20 ] [ 20 ] [ 0, 0 ] ≡ ([ 20, 0, 0 ], Ok [])
+kat-header-held-3 = refl
+
+-- The header complete and the body not yet: held, nothing emitted.
+pub kat-header-held-4 : push [ 20 ] [ 20, 0, 0 ] [ 48 ] ≡ ([ 20, 0, 0, 48 ], Ok [])
+kat-header-held-4 = refl
+
+-- A type not permitted now, refused when its header completes, before its body: whole, split
+-- after three bytes, and an unknown type.
+pub kat-not-permitted : push [ 8 ] [] [ 11, 0, 0, 1, 0 ] ≡ ([], Err 10)
+kat-not-permitted = refl
+
+pub kat-not-permitted-split : push [ 8 ] [ 11, 0, 0 ] [ 1 ] ≡ ([ 11, 0, 0 ], Err 10)
+kat-not-permitted-split = refl
+
+pub kat-not-permitted-unknown : push [ 8, 11, 15, 20 ] [] [ 99, 0, 0, 0 ] ≡ ([], Err 10)
+kat-not-permitted-unknown = refl
+
+-- Nothing is permitted (server `Connected`).
+pub kat-none-permitted : push [] [] [ 4, 0, 0, 0 ] ≡ ([], Err 10)
+kat-none-permitted = refl
+
+-- The cap: a body of 32,773 bytes declared (0x008005) is decode_error from the header alone;
+-- 32,772 (0x008004) is held.
+pub kat-cap-over : push [ 4 ] [] [ 4, 0, 128, 5 ] ≡ ([], Err 50)
+kat-cap-over = refl
+
+pub kat-cap-over-split : push [ 4 ] [ 4, 0 ] [ 128, 5, 1, 2, 3 ] ≡ ([ 4, 0 ], Err 50)
+kat-cap-over-split = refl
+
+pub kat-cap-max : push [ 4 ] [] [ 4, 0, 128, 4 ] ≡ ([ 4, 0, 128, 4 ], Ok [])
+kat-cap-max = refl
+
+pub kat-cap-huge : push [ 4 ] [] [ 4, 255, 255, 255 ] ≡ ([], Err 50)
+kat-cap-huge = refl
+
+-- An empty body completes with its header.
+pub kat-empty-body : push [ 20 ] [] [ 20, 0, 0, 0 ] ≡ ([], Ok [ (20, [ 20, 0, 0, 0 ]) ])
+kat-empty-body = refl
+
+-- A refusal changes nothing, even after a message that completed before it in the fragment.
+pub kat-refusal-restores : push [ 20 ] [ 20, 0 ] [ 0, 0, 99, 0, 0, 0 ] ≡ ([ 20, 0 ], Err 10)
+kat-refusal-restores = refl
+
+-- An empty fragment changes nothing.
+pub kat-empty-fragment : push [ 20 ] [ 20, 0 ] [] ≡ ([ 20, 0 ], Ok [])
+kat-empty-fragment = refl

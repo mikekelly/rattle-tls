@@ -1,0 +1,139 @@
+-- RFC 9846 §5, §5.1 and §6 (with docs/PLAN-D2.md §4.0 stage 1 and §4.8): what one received
+-- record is, before and after D1's deprotection.
+--
+-- Written from RFC 9846 (third_party/ietf/rfc9846.txt) §5 (the change_cipher_spec rule and
+-- unexpected record types), §5.1 (ContentType, TLSPlaintext, zero-length handshake fragments,
+-- one alert per record, application data always protected) and §6 (an Alert is 2 bytes:
+-- level, description), and from PLAN-D2 §4.8, which fixes the alert for each refusal. Section
+-- numbers are RFC 9846's.
+--
+-- The caller frames records with D1's `split` (rfc9846/record/specs/Record.antt): `header` is a
+-- record's five bytes and `body` its fragment, of the length that the header declares, at most
+-- 2^14 bytes for a plaintext record (a longer one is `split`'s `Overflow`, record_overflow)
+-- and 2^14 + 256 for a protected one. legacy_record_version (bytes 1 and 2) is ignored (§5.1:
+-- "MUST be ignored for all purposes").
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first.
+
+from RattleGenerated.Prelude use
+    Bool, List, ℕ, [], cond, eqb, false, length, not, true, ◌&&◌, ◌||◌, ◌∷◌
+from native.List use get_or
+
+-- §5.1, ContentType.
+abbrev pub CHANGE_CIPHER_SPEC : ℕ
+CHANGE_CIPHER_SPEC = 20
+
+abbrev pub ALERT : ℕ
+ALERT = 21
+
+abbrev pub HANDSHAKE : ℕ
+HANDSHAKE = 22
+
+abbrev pub APPLICATION_DATA : ℕ
+APPLICATION_DATA = 23
+
+-- §6, AlertDescription: the two that this layer sends itself.
+abbrev pub UNEXPECTED_MESSAGE : ℕ
+UNEXPECTED_MESSAGE = 10
+
+abbrev pub DECODE_ERROR : ℕ
+DECODE_ERROR = 50
+
+-- The content type of a record: byte 0 of its header (§5.1, TLSPlaintext.type; §5.2,
+-- TLSCiphertext.opaque_type).
+abbrev pub record_type : List ℕ → ℕ
+record_type header = get_or header 0 0
+
+-- §5: "an unencrypted record of type change_cipher_spec consisting of the single byte value
+-- 0x01".
+abbrev pub dummy_ccs : List ℕ → Bool
+dummy_ccs body = eqb (length body) 1 && eqb (get_or body 0 0) 1
+
+-- What a plaintext record is (PLAN-D2 §4.8, "Plaintext records").
+pub data PlainRecord : Type 0 where
+  -- A handshake fragment, for reassembly.
+  PlainHandshake : List ℕ → PlainRecord
+  -- An alert: its level and description (§6).
+  PlainAlert : ℕ → ℕ → PlainRecord
+  -- A dummy change_cipher_spec inside the window: dropped without further processing.
+  PlainDropCcs : PlainRecord
+  -- A refusal, with the alert to send.
+  PlainRefuse : ℕ → PlainRecord
+
+-- What a record of a protected read epoch is before deprotection (PLAN-D2 §4.8, "Protected
+-- records").
+pub data Outer : Type 0 where
+  OuterDropCcs : Outer
+  -- Outer type application_data: give it to D1's `open`.
+  OuterOpen : Outer
+  OuterRefuse : ℕ → Outer
+
+-- What the content of a record that D1 opened is (PLAN-D2 §4.8).
+pub data Inner : Type 0 where
+  InnerHandshake : List ℕ → Inner
+  InnerAlert : ℕ → ℕ → Inner
+  -- Application data admitted, possibly empty (§5.1: zero-length application data MAY be
+  -- sent).
+  InnerAppData : List ℕ → Inner
+  InnerRefuse : ℕ → Inner
+
+-- §5: a dummy change_cipher_spec "at any time after the first ClientHello message has been
+-- sent or received and before the peer's Finished message has been received ... MUST simply
+-- drop it", and it is recognised "prior to attempting to deprotect the record"; "any other
+-- change_cipher_spec value" MUST abort with unexpected_message, and one "received before the
+-- first ClientHello message or after the peer's Finished message ... MUST be treated as an
+-- unexpected record type" (unexpected_message, §5). `window` is whether the record arrived
+-- inside that window (the engine's phase).
+abbrev pub ccs_drops : Bool → List ℕ → Bool
+ccs_drops window body = window && dummy_ccs body
+
+-- One plaintext record (§5.1, PLAN-D2 §4.8), by its type:
+-- * handshake (22): a fragment for reassembly; an empty one is unexpected_message ("MUST NOT
+--   send zero-length fragments of Handshake types");
+-- * alert (21): exactly one 2-byte Alert ("a record with an Alert type MUST contain exactly
+--   one message", §6), else decode_error;
+-- * change_cipher_spec (20): the rule of `ccs_drops`;
+-- * application_data (23): "Application Data messages are always protected", so a plaintext
+--   one is unexpected_message; and so is any other type (§5: "If a TLS implementation receives
+--   an unexpected record type, it MUST terminate the connection with an unexpected_message
+--   alert").
+abbrev pub classify_plaintext : List ℕ → List ℕ → Bool → PlainRecord
+classify_plaintext header body window =
+    cond (eqb (record_type header) HANDSHAKE)
+      (cond (eqb (length body) 0) (PlainRefuse UNEXPECTED_MESSAGE) (PlainHandshake body))
+      (cond (eqb (record_type header) ALERT)
+        (cond (eqb (length body) 2) (PlainAlert (get_or body 0 0) (get_or body 1 0)) (PlainRefuse DECODE_ERROR))
+        (cond (eqb (record_type header) CHANGE_CIPHER_SPEC)
+          (cond (ccs_drops window body) PlainDropCcs (PlainRefuse UNEXPECTED_MESSAGE))
+          (PlainRefuse UNEXPECTED_MESSAGE)))
+
+-- One record of a protected read epoch before deprotection (PLAN-D2 §4.8): an outer
+-- change_cipher_spec follows the rule of `ccs_drops`, decided before any `open` (§5: "it is
+-- necessary to detect this condition prior to attempting to deprotect the record"), and so
+-- consumes no sequence number; an outer application_data goes to `open`; any other outer type
+-- (a plaintext handshake or alert record among them) is unexpected_message.
+abbrev pub classify_protected_outer : List ℕ → List ℕ → Bool → Outer
+classify_protected_outer header body window =
+    cond (eqb (record_type header) CHANGE_CIPHER_SPEC)
+      (cond (ccs_drops window body) OuterDropCcs (OuterRefuse UNEXPECTED_MESSAGE))
+      (cond (eqb (record_type header) APPLICATION_DATA) OuterOpen (OuterRefuse UNEXPECTED_MESSAGE))
+
+-- The content of a record that D1's `open` delivered as `Ok (ctype, content)` (PLAN-D2 §4.8):
+-- * handshake: a fragment for reassembly (D1 has refused an empty one; it is refused here too,
+--   as in a plaintext record);
+-- * alert: one 2-byte Alert (D1 has enforced the length; else decode_error, as in plaintext);
+-- * application_data: admitted only when `connected` and no handshake message is partly
+--   reassembled (`partial`), since "Handshake messages MUST NOT be interleaved with other
+--   record types" (§5.1), else unexpected_message;
+-- * any other type, a protected change_cipher_spec among them (§5: "receives a protected
+--   change_cipher_spec record MUST abort the handshake with an unexpected_message alert"):
+--   unexpected_message.
+abbrev pub classify_inner : ℕ → List ℕ → Bool → Bool → Inner
+classify_inner ctype content connected partial =
+    cond (eqb ctype HANDSHAKE)
+      (cond (eqb (length content) 0) (InnerRefuse UNEXPECTED_MESSAGE) (InnerHandshake content))
+      (cond (eqb ctype ALERT)
+        (cond (eqb (length content) 2) (InnerAlert (get_or content 0 0) (get_or content 1 0)) (InnerRefuse DECODE_ERROR))
+        (cond (eqb ctype APPLICATION_DATA)
+          (cond (connected && not partial) (InnerAppData content) (InnerRefuse UNEXPECTED_MESSAGE))
+          (InnerRefuse UNEXPECTED_MESSAGE)))

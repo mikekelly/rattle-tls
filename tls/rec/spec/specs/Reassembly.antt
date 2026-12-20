@@ -1,0 +1,170 @@
+-- RFC 9846 §4 and §5.1 (with docs/PLAN-D2.md §4.0 stage 2 and §4.8): reassembling handshake
+-- messages from the content of handshake records.
+--
+-- Written from RFC 9846 (third_party/ietf/rfc9846.txt) §4 (Handshake: `HandshakeType msg_type;
+-- uint24 length; ... body`), §5.1 ("Handshake messages MAY be coalesced into a single
+-- TLSPlaintext record or fragmented across several records"; "Handshake messages MUST NOT span
+-- key changes") and PLAN-D2 §4.0 stage 2 and §4.8: the type of each message must be permitted
+-- in the current phase (else unexpected_message) and its body at most 32,772 bytes (else
+-- decode_error), both decided as soon as the 4-byte header is complete, before any byte of its
+-- body is kept; storage stays below 4 + 32,772 bytes.
+--
+-- The handshake stream is the concatenation of the fragments in order. The reassembler's state
+-- is the bytes that it holds: the start of a message not yet complete. `step` takes, from the
+-- front of one fragment, the bytes that complete at most one message; `push` takes a whole
+-- fragment under one permitted set. A refusal changes nothing.
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, true,
+    ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌
+from native.List use drop, get_or, take
+
+-- §4: the handshake header, msg_type (1 byte) and a uint24 length.
+abbrev pub HEADER : ℕ
+HEADER = 4
+
+-- PLAN-D2 §4.0 stage 2: the largest handshake body accepted, 32,772 bytes (the largest that
+-- this profile receives is the Certificate, well below it; a NewSessionTicket above it is
+-- decode_error, deviation D-T8).
+abbrev pub MAX_BODY : ℕ
+MAX_BODY = 32772
+
+-- The bytes that the reassembler may hold: a message's header and body less its last byte.
+abbrev pub MAX_HELD : ℕ
+MAX_HELD = 32775
+
+-- §6: unexpected_message, decode_error and internal_error.
+abbrev pub UNEXPECTED_MESSAGE : ℕ
+UNEXPECTED_MESSAGE = 10
+
+abbrev pub DECODE_ERROR : ℕ
+DECODE_ERROR = 50
+
+abbrev pub INTERNAL_ERROR : ℕ
+INTERNAL_ERROR = 80
+
+-- A message: its msg_type, and its bytes, the 4-byte header included.
+abbrev pub Message : Type 0
+Message = ℕ × List ℕ
+
+-- §4: msg_type, byte 0.
+abbrev pub msg_type : List ℕ → ℕ
+msg_type s = get_or s 0 0
+
+-- §4: the uint24 length, bytes 1–3 in network byte order (§3.3).
+abbrev pub body_length : List ℕ → ℕ
+body_length s = get_or s 1 0 * 65536 + get_or s 2 0 * 256 + get_or s 3 0
+
+-- Whether a type is in a list of permitted types.
+abbrev pub permits : List ℕ → ℕ → Bool
+permits [] _ = false
+permits (x ∷ xs) t = eqb x t || permits xs t
+
+-- What a reassembler may hold: fewer than four bytes, or a header whose body is within the cap
+-- and not yet complete. Every state reached from `[]` holds this (lemmas/Stream.antt).
+abbrev pub held : List ℕ → Bool
+held buf =
+    ltb (length buf) HEADER
+      || (not (ltb MAX_BODY (body_length buf)) && ltb (length buf) (HEADER + body_length buf))
+
+-- The outcome of one step: the new state, and either a refusal (an alert) or how many bytes of
+-- the fragment were taken with the message that they complete, if any.
+abbrev pub Outcome : Type 0
+Outcome = List ℕ × Result (ℕ × Option Message) ℕ
+
+-- One step, on `s`, the held bytes followed by the fragment:
+-- 1. while the header is incomplete, keep everything;
+-- 2. a type not permitted now is unexpected_message (PLAN-D2 §4.0 stage 2: "the type must be
+--    permitted in the current phase ... before its body is buffered or parsed");
+-- 3. a body over the cap is decode_error, before buffering;
+-- 4. while the message is incomplete, keep everything;
+-- 5. else the message is the first 4 + length bytes of `s`, and the fragment's bytes that it
+--    takes are counted (the rest of the fragment is left to the next step).
+-- A refusal keeps the held bytes as they were.
+abbrev pub step_on : List ℕ → List ℕ → List ℕ → List ℕ → Outcome
+step_on permitted buf frag s =
+    cond (ltb (length s) HEADER) (s, Ok (length frag, None))
+      (cond (not (permits permitted (msg_type s))) (buf, Err UNEXPECTED_MESSAGE)
+        (cond (ltb MAX_BODY (body_length s)) (buf, Err DECODE_ERROR)
+          (cond (ltb (length s) (HEADER + body_length s)) (s, Ok (length frag, None))
+            (drop (HEADER + body_length s) buf,
+              Ok ((HEADER + body_length s) - length buf,
+                  Some (msg_type s, take (HEADER + body_length s) s))))))
+
+abbrev pub step : List ℕ → List ℕ → List ℕ → Outcome
+step permitted buf frag = step_on permitted buf frag (buf ++ frag)
+
+-- The result of `push`: the new state, and the messages completed, or a refusal.
+abbrev pub Pushed : Type 0
+Pushed = List ℕ × Result (List Message) ℕ
+
+-- The message of a step, as a list of none or one.
+abbrev pub completed : Option Message → List Message
+completed None = []
+completed (Some m) = [ m ]
+
+-- After one step of `push`: stop at a refusal, else continue with the rest of the fragment
+-- (`more`, given the new state, how many bytes were taken and the message completed, if any).
+abbrev pub continue_on : List ℕ → Result (ℕ × Option Message) ℕ → (List ℕ → ℕ → List Message → Pushed) → Pushed
+continue_on b (Err a) _ = (b, Err a)
+continue_on b (Ok r) more = more b r.0 (completed r.1)
+
+abbrev pub continue : Outcome → (List ℕ → ℕ → List Message → Pushed) → Pushed
+continue o more = continue_on o.0 o.1 more
+
+-- `push` as steps until the fragment is used up, the messages so far in `acc`. Each step on a
+-- non-empty fragment takes at least one byte from a state that `held` admits, so fuel of the
+-- fragment's length is never used up (lemmas/Stream.antt); if it were, the outcome would be
+-- internal_error.
+abbrev pub push_go : ℕ → List ℕ → List ℕ → List ℕ → List Message → Pushed
+push_go _ _ buf [] acc = (buf, Ok acc)
+push_go zero _ buf (_ ∷ _) _ = (buf, Err INTERNAL_ERROR)
+push_go (suc fuel) permitted buf (x ∷ xs) acc =
+    continue (step permitted buf (x ∷ xs)) (λ b k ms. push_go fuel permitted b (drop k (x ∷ xs)) (acc ++ ms))
+
+-- A refusal of `push` changes nothing, even after messages that completed before it.
+abbrev pub restore_on : List ℕ → List ℕ → Result (List Message) ℕ → Pushed
+restore_on buf _ (Err a) = (buf, Err a)
+restore_on _ b (Ok ms) = (b, Ok ms)
+
+abbrev pub restore : List ℕ → Pushed → Pushed
+restore buf p = restore_on buf p.0 p.1
+
+-- One fragment, every message that it completes under one permitted set.
+abbrev pub push : List ℕ → List ℕ → List ℕ → Pushed
+push permitted buf frag = restore buf (push_go (length frag) permitted buf frag [])
+
+-- `at_record_end_is_empty`: no byte of a message is held (§5.1: "all messages immediately
+-- preceding a key change align with a record boundary"; PLAN-D2 §4.6: else
+-- unexpected_message, which the engine sends).
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- Several fragments in order, under one permitted set (for the reassembly lemma and the known
+-- answers).
+abbrev pub prepend_on : List Message → List ℕ → Result (List Message) ℕ → Pushed
+prepend_on _ b (Err a) = (b, Err a)
+prepend_on ms1 b (Ok ms2) = (b, Ok (ms1 ++ ms2))
+
+abbrev pub then_all : List ℕ → Result (List Message) ℕ → (List ℕ → Pushed) → Pushed
+then_all b (Err a) _ = (b, Err a)
+then_all b (Ok ms) more = prepend_on ms (more b).0 (more b).1
+
+abbrev pub push_all : List ℕ → List ℕ → List (List ℕ) → Pushed
+push_all _ buf [] = (buf, Ok [])
+push_all permitted buf (f ∷ fs) =
+    then_all (push permitted buf f).0 (push permitted buf f).1 (λ b. push_all permitted b fs)
+
+-- The bytes of a list of messages, in order.
+abbrev pub bytes_of : List Message → List ℕ
+bytes_of [] = []
+bytes_of (m ∷ ms) = m.1 ++ bytes_of ms
+
+-- The concatenation of a list of fragments.
+abbrev pub concat : List (List ℕ) → List ℕ
+concat [] = []
+concat (f ∷ fs) = f ++ concat fs

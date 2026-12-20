@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+from Rattle.tls_msg.crate.needs use server_hello-returns-goal
+
+pub mod Lists
+from Rattle.tls_msg.crate.proofs.Lists use same-end, same-lengths, same-step
+
+pub ruleset default_tactic = (with_elements, elements, append-nil, append_assoc, equal_appends, equal_clones,
+    same-lengths, same-step, same-end)
+
+
+pub server_hello-returns {𝓁} : server_hello-returns-goal {𝓁}
+server_hello-returns known =
+    let a = equal_clones _ known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
+    let b = equal_clones _ known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
+    let c = equal_clones _ known.extend_from_slice-3.ensures.value.0 known.extend_from_slice-3.ensures.value.1 in
+    grind (a, b, c, known.sh_extensions-exts.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value,
+      known.deref.ensures.value, append_assoc, append-nil)

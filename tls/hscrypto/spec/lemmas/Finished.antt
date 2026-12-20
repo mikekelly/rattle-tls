@@ -1,0 +1,13 @@
+-- The Finished message of Crypto.antt is H1's serializer's: the twin's handshake_message of
+-- type 20 (finished) over a 48-byte verify_data is Some of finished_header ‖ verify_data.
+
+from Prim.Native.Nat use ℕ
+from native.List use length
+from std.List use List, ◌++◌
+from RattleGenerated.Prelude use Some
+from std.Path use ◌≡◌
+from Rattle.tls_msg_spec.specs.Msg use handshake_message
+from Rattle.tls_hscrypto_spec.specs.Crypto use finished_header
+
+pub finished-serialized : (vd : List ℕ) → length vd ≡ 48 → handshake_message 20 vd ≡ Some (finished_header ++ vd)
+finished-serialized vd h = rw h

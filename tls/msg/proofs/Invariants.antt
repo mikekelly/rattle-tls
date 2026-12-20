@@ -1,0 +1,88 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.tls_msg.crate.given as given
+from Rattle.tls_msg.crate.given use
+    duplicated-given, find_extension-given, has_extension-given, is_last_extension-given, mem16-given,
+    misplaced-given, same-given, u16s_from-given, unsolicited-given, entries_from-given,
+    names8_from-given, host_names_from-given, cert_entries_from-given
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+use Rattle.tls_msg_spec.specs.Msg as m
+
+abbrev pub u16s_from {𝓁} : u16s_from-given {𝓁, _}
+u16s_from = record {
+  items = λ now. m.u16s_from now.out now.fuel now.rest.now ≡ m.u16s_from now.args.acc now.args.f now.args.s.now;
+  items-measure = λ now. now.fuel;
+}
+
+
+
+
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now) ×
+      (m.same now.a.now now.b.now ≡ m.same (drop now.i now.a.now) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub mem16 {𝓁} : mem16-given {𝓁, _}
+mem16 = record {
+  loop-y = λ now. m.mem now.x now.xs.now ≡ m.mem now.x now.y-iterator;
+}
+
+abbrev pub find_extension {𝓁} : find_extension-given {𝓁, _}
+find_extension = record {
+  loop-e = λ now. m.find_ext now.t now.exts.now ≡ m.find_ext now.t now.e-iterator;
+}
+
+abbrev pub has_extension {𝓁} : has_extension-given {𝓁, _}
+has_extension = record {
+  loop-e = λ now. m.has_type now.t now.exts.now ≡ m.has_type now.t now.e-iterator;
+}
+
+abbrev pub misplaced {𝓁} : misplaced-given {𝓁, _}
+misplaced = record {
+  loop-e = λ now. m.misplaced now.p.now now.es.now ≡ m.misplaced now.p.now now.e-iterator;
+}
+
+abbrev pub unsolicited {𝓁} : unsolicited-given {𝓁, _}
+unsolicited = record {
+  loop-e = λ now. m.unsolicited now.off.now now.es.now ≡ m.unsolicited now.off.now now.e-iterator;
+}
+
+abbrev pub duplicated {𝓁} : duplicated-given {𝓁, _}
+duplicated = record {
+  dup = λ now. m.duplicated now.es.now ≡ m.duplicated now.rest.now;
+  dup-measure = λ now. length now.rest;
+}
+
+abbrev pub is_last_extension {𝓁} : is_last_extension-given {𝓁, _}
+is_last_extension = record {
+  skip = λ now. m.last_is now.t now.exts.now ≡ m.last_is now.t now.rest.now;
+  skip-measure = λ now. length now.rest;
+}
+
+abbrev pub entries_from {𝓁} : entries_from-given {𝓁, _}
+entries_from = record {
+  items = λ now. m.entries_from now.out now.args.lo now.fuel now.rest.now ≡ m.entries_from now.args.acc now.args.lo now.args.f now.args.s.now;
+  items-measure = λ now. now.fuel;
+}
+
+abbrev pub names8_from {𝓁} : names8_from-given {𝓁, _}
+names8_from = record {
+  items = λ now. m.names8_from now.out now.fuel now.rest.now ≡ m.names8_from now.args.acc now.args.f now.args.s.now;
+  items-measure = λ now. now.fuel;
+}
+
+abbrev pub host_names_from {𝓁} : host_names_from-given {𝓁, _}
+host_names_from = record {
+  items = λ now. m.host_names_from now.out now.fuel now.rest.now ≡ m.host_names_from now.args.acc now.args.f now.args.s.now;
+  items-measure = λ now. now.fuel;
+}
+
+abbrev pub cert_entries_from {𝓁} : cert_entries_from-given {𝓁, _}
+cert_entries_from = record {
+  items = λ now. m.cert_entries_from now.out now.fuel now.rest.now ≡ m.cert_entries_from now.args.acc now.args.f now.args.s.now;
+  items-measure = λ now. now.fuel;
+}

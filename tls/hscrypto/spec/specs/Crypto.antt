@@ -1,0 +1,16 @@
+-- The handshake's cryptographic glue, written from RFC 9846 (third_party/ietf/rfc9846.txt)
+-- §4 (the Handshake structure), §4.4.1 (the transcript), §4.5.3 (Finished) and §7.1 (the
+-- schedule's checkpoints), and docs/PLAN-D2.md §4.5 (the alerts) and §5.4 (the checkpoints).
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
+
+-- §4: a Handshake message is msg_type, a uint24 length and the body. A Finished (type 20)
+-- of TLS_AES_256_GCM_SHA384 has a body of Hash.length = 48 bytes.
+abbrev pub finished_header : List ℕ
+finished_header = [ 20, 0, 0, 48 ]
+
+-- §4.5.3: the Finished message over the messages before it, with the sender's finished key.
+abbrev pub finished_message : List ℕ → List ℕ → List ℕ
+finished_message fk messages = finished_header ++ verify_data_h fk (transcript_hash messages)

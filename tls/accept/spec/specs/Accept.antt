@@ -1,0 +1,428 @@
+-- D2's acceptance matrix, transcribed from docs/PLAN-D2.md §4 (revision 6, frozen): §4.2
+-- (server, ClientHello), §4.3 (client, ServerHello), §4.4 (EncryptedExtensions), §4.5
+-- (Certificate, CertificateVerify, validate_server's failures), §4.6 (phases), with RFC 9846
+-- (third_party/ietf/rfc9846.txt) for the values it cites: §4.2.1–§4.2.3 (versions, the
+-- HelloRetryRequest random and the downgrade markers, both from //tls/msg/spec), §4.3's
+-- extension codes, §4.4.2, §4.5.1, §6 (alert codes) and §9.2 (the pairing and presence rules);
+-- RFC 10024 §4 for the hybrid group and share sizes.
+--
+-- The message syntax is //tls/msg/spec's (`m`): the parsed records ClientHello, ServerHello and
+-- Certificate, the extension-body decoders (each `Err 50` on malformed input), `find_ext`
+-- (first occurrence), `has_type`, `last_is`, `mem`, `same`, and the classifier of §4.1
+-- (`m.classify`: 47 or 110).
+--
+-- Precedence for the tables without a stage column (§4.4, §4.5's Certificate) follows §4.0:
+-- the classifier, then the decoding rows (decode_error), then the remaining rows in table
+-- order. So in EncryptedExtensions a non-empty server_name (row 5) is refused before a missing
+-- or wrong ALPN (rows 2, 4), and in Certificate an entry's extensions (row 4) are classified
+-- before the context (row 2). Within §4.2's stage 5 every body is decoded (decode_error)
+-- before row 19's illegal_parameter for two host_name entries.
+--
+-- Each function is total and decides with the first failing row, rows in §4.0's stage order:
+-- stage 4 (variant and version dispatch), stage 5 (the classifier of §4.1, then decoding the
+-- bodies this implementation processes, malformed → decode_error), stage 6 (presence and
+-- negotiation, in each table's row order). Stages 1–3 (records, the handshake header and its
+-- cap, message framing) are //tls/rec's and //tls/msg's parsers: a function here takes a
+-- message that has passed them. Provider calls (§4.2 rows 21–22, §4.3 row 10, §4.5's
+-- validate_server and verify_tls_cv) are the engine's: their outcomes are mapped here
+-- (`hybrid_alert`, `validation_alert`).
+--
+-- Byte strings are `List ℕ` of numbers below 256; u16 fields are `ℕ`. An extension block is
+-- the ordered list of (type, body) that the envelope parser gives.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, not, true,
+    ℕ, ⊤, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+use Rattle.tls_msg_spec.specs.Msg as m
+from Rattle.tls_msg_spec.specs.Msg use
+    Certificate, ClientHello, KCertificateEntry, KClientHello, KEncryptedExtensions, KServerHello, ServerHello
+use Rattle.rattle_http_shared.specs.Dns as dns
+from Rattle.pki_validate.types use
+    Algorithm, BadSignature, CaConstraints, ChainShape, Expired, Extensions, Linkage, LogFull, Malformed,
+    ValidationError, WrongAnchor, WrongName
+from Rattle.x25519mlkem768.types use
+    InvalidDecapsulationKey, InvalidEncapsulationKey, Outcome, Success, ZeroX25519Secret
+
+-- ── RFC 9846 §6 alert codes ───────────────────────────────────────────────────────────────
+abbrev pub UNEXPECTED_MESSAGE : ℕ
+UNEXPECTED_MESSAGE = 10
+abbrev pub HANDSHAKE_FAILURE : ℕ
+HANDSHAKE_FAILURE = 40
+abbrev pub BAD_CERTIFICATE : ℕ
+BAD_CERTIFICATE = 42
+abbrev pub UNSUPPORTED_CERTIFICATE : ℕ
+UNSUPPORTED_CERTIFICATE = 43
+abbrev pub CERTIFICATE_EXPIRED : ℕ
+CERTIFICATE_EXPIRED = 45
+abbrev pub ILLEGAL_PARAMETER : ℕ
+ILLEGAL_PARAMETER = 47
+abbrev pub UNKNOWN_CA : ℕ
+UNKNOWN_CA = 48
+abbrev pub DECODE_ERROR : ℕ
+DECODE_ERROR = 50
+abbrev pub DECRYPT_ERROR : ℕ
+DECRYPT_ERROR = 51
+abbrev pub PROTOCOL_VERSION : ℕ
+PROTOCOL_VERSION = 70
+abbrev pub INTERNAL_ERROR : ℕ
+INTERNAL_ERROR = 80
+abbrev pub MISSING_EXTENSION : ℕ
+MISSING_EXTENSION = 109
+abbrev pub UNSUPPORTED_EXTENSION : ℕ
+UNSUPPORTED_EXTENSION = 110
+abbrev pub UNRECOGNIZED_NAME : ℕ
+UNRECOGNIZED_NAME = 112
+abbrev pub NO_APPLICATION_PROTOCOL : ℕ
+NO_APPLICATION_PROTOCOL = 120
+
+-- ── The profile's values ──────────────────────────────────────────────────────────────────
+-- legacy_version 0x0303 (§4.2.2), TLS 1.3 0x0304 (§4.2.1), TLS_AES_256_GCM_SHA384 0x1302,
+-- X25519MLKEM768 0x11EC (RFC 10024 §7.1), mldsa65 0x0905 and mldsa87 0x0906, the share sizes
+-- of RFC 10024 §4, the CertificateVerify size of ML-DSA-65 (FIPS 204), "http/1.1" (RFC 7301 §6).
+abbrev pub LEGACY_VERSION : ℕ
+LEGACY_VERSION = 771
+abbrev pub TLS13 : ℕ
+TLS13 = 772
+abbrev pub SUITE : ℕ
+SUITE = 4866
+abbrev pub GROUP : ℕ
+GROUP = 4588
+abbrev pub CV_SCHEME : ℕ
+CV_SCHEME = 2309
+abbrev pub CERT_SCHEME : ℕ
+CERT_SCHEME = 2310
+abbrev pub CLIENT_SHARE_SIZE : ℕ
+CLIENT_SHARE_SIZE = 1216
+abbrev pub SERVER_SHARE_SIZE : ℕ
+SERVER_SHARE_SIZE = 1120
+abbrev pub SIGNATURE_SIZE : ℕ
+SIGNATURE_SIZE = 3309
+abbrev pub MAX_CERT : ℕ
+MAX_CERT = 8192
+abbrev pub HTTP11 : List ℕ
+HTTP11 = [ 104, 116, 116, 112, 47, 49, 46, 49 ]
+
+-- Extension types (§4.3).
+abbrev pub SERVER_NAME : ℕ
+SERVER_NAME = 0
+abbrev pub SUPPORTED_GROUPS : ℕ
+SUPPORTED_GROUPS = 10
+abbrev pub SIGNATURE_ALGORITHMS : ℕ
+SIGNATURE_ALGORITHMS = 13
+abbrev pub ALPN : ℕ
+ALPN = 16
+abbrev pub PRE_SHARED_KEY : ℕ
+PRE_SHARED_KEY = 41
+abbrev pub EARLY_DATA : ℕ
+EARLY_DATA = 42
+abbrev pub SUPPORTED_VERSIONS : ℕ
+SUPPORTED_VERSIONS = 43
+abbrev pub PSK_KEY_EXCHANGE_MODES : ℕ
+PSK_KEY_EXCHANGE_MODES = 45
+abbrev pub SIGNATURE_ALGORITHMS_CERT : ℕ
+SIGNATURE_ALGORITHMS_CERT = 50
+abbrev pub KEY_SHARE : ℕ
+KEY_SHARE = 51
+
+-- What our ClientHello offers (§4.1, §4.9): server_name, supported_groups,
+-- signature_algorithms, ALPN, supported_versions, signature_algorithms_cert, key_share.
+abbrev pub OFFERED : List ℕ
+OFFERED = [ 0, 10, 13, 16, 43, 50, 51 ]
+
+-- ── Helpers ───────────────────────────────────────────────────────────────────────────────
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some None = false
+is_some (Some _) = true
+
+abbrev pub or_empty : {A : Type 0} → Option (List A) → List A
+or_empty None = []
+or_empty (Some l) = l
+
+-- Stage 5's decoding of a body the server processes: absent → nothing; present → its decoded
+-- value, or decode_error when it is malformed (or has trailing bytes).
+abbrev pub decoded : {A : Type 0} → (List ℕ → Result A ℕ) → Option (List ℕ) → Result (Option A) ℕ
+decoded f None = Ok None
+decoded f (Some body) = elim (f body) [ Err a ↦ Err a | Ok x ↦ Ok (Some x) ]
+
+abbrev pub any_bytes_eq : List ℕ → List (List ℕ) → Bool
+any_bytes_eq _ [] = false
+any_bytes_eq x (y ∷ ys) = m.same x y || any_bytes_eq x ys
+
+-- ── §4.2: the server, on ClientHello ──────────────────────────────────────────────────────
+
+-- What the server keeps of an accepted ClientHello: the session id to echo (§4.2 row 4), the
+-- 1,216-byte X25519MLKEM768 share (rows 14–15), the server_name host_name as received (rows
+-- 19–20), and whether signature_algorithms_cert was present (row 17). The ALPN selection is
+-- always "http/1.1" (row 18).
+abbrev pub Selection : Type 0
+Selection = List ℕ × List ℕ × List ℕ × Bool
+
+-- Row 13b: the share groups are unique and each is in supported_groups; `seen` holds the
+-- groups of the shares before this one.
+abbrev pub shares_ok : List ℕ → List ℕ → List (ℕ × List ℕ) → Bool
+shares_ok groups seen [] = true
+shares_ok groups seen (s ∷ rest) = m.mem s.0 groups && (not (m.mem s.0 seen) && shares_ok groups (seen ++ [ s.0 ]) rest)
+
+-- Row 17: signature_algorithms_cert contains 0x0906; or, when it is absent,
+-- signature_algorithms does (§4.3.3).
+abbrev pub cert_scheme_ok : Option (List ℕ) → Option (List ℕ) → Bool
+cert_scheme_ok (Some cert) _ = m.mem CERT_SCHEME cert
+cert_scheme_ok None sigs = m.mem CERT_SCHEME (or_empty sigs)
+
+-- Row 18: ALPN present and offering "http/1.1".
+abbrev pub alpn_ok : Option (List (List ℕ)) → Bool
+alpn_ok None = false
+alpn_ok (Some names) = any_bytes_eq HTTP11 names
+
+-- Row 19's last part (stage 5): exactly one host_name entry, else illegal_parameter.
+abbrev pub one_name : Option (List (List ℕ)) → Result (Option (List ℕ)) ℕ
+one_name None = Ok None
+one_name (Some []) = Err ILLEGAL_PARAMETER
+one_name (Some (n ∷ [])) = Ok (Some n)
+one_name (Some (n ∷ (m ∷ rest))) = Err ILLEGAL_PARAMETER
+
+-- Row 20: `dns_name_from_wire` (rattle_http_shared: A–Z lowered, then canonical) gives Some n
+-- and n is the configured name.
+abbrev pub name_ok : Option (List ℕ) → List ℕ → Bool
+name_ok None _ = false
+name_ok (Some sni) name = dns.canonical (dns.lowered sni) && m.same (dns.lowered sni) name
+
+abbrev pub eqb_b : Bool → Bool → Bool
+eqb_b a b = cond a b (not b)
+
+-- Stage 6 (rows 5–20 but 13a and 19, in row order: 13b after row 9), over the decoded bodies:
+-- groups (supported_groups), sigs (signature_algorithms), certs (signature_algorithms_cert),
+-- shares (key_share), alpn and sni (the one host_name).
+abbrev pub server_negotiate :
+    List ℕ → List ℕ → List ℕ → List (ℕ × List ℕ) →
+    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List (ℕ × List ℕ)) →
+    Option (List (List ℕ)) → Option (List ℕ) → List ℕ → Result Selection ℕ
+server_negotiate sid suites comp block groups sigs certs shares alpn sni name =
+  cond (not (m.same comp [ 0 ])) (Err ILLEGAL_PARAMETER)                                    -- 5
+  (cond (not (eqb_b (is_some groups) (is_some shares))) (Err MISSING_EXTENSION)                -- 6
+  (cond (m.has_type PRE_SHARED_KEY block)                                                       -- 7
+    (cond (not (m.last_is PRE_SHARED_KEY block)) (Err ILLEGAL_PARAMETER)
+      (cond (not (m.has_type PSK_KEY_EXCHANGE_MODES block)) (Err MISSING_EXTENSION) (Err ILLEGAL_PARAMETER)))
+  (cond (m.has_type EARLY_DATA block) (Err ILLEGAL_PARAMETER)                                   -- 8
+  (cond (not (is_some sigs && is_some groups)) (Err MISSING_EXTENSION)                        -- 9
+  (cond (not (is_some sni)) (Err MISSING_EXTENSION)                                           -- 10
+  (cond (not (m.mem SUITE suites)) (Err HANDSHAKE_FAILURE)                                      -- 11
+  (cond (not (m.mem GROUP (or_empty groups))) (Err HANDSHAKE_FAILURE)                           -- 12
+  (cond (not (shares_ok (or_empty groups) [] (or_empty shares))) (Err ILLEGAL_PARAMETER)      -- 13b
+  (elim (m.find_ext GROUP (or_empty shares)) [                                                -- 14
+    None ↦ Err HANDSHAKE_FAILURE
+  | Some share ↦
+    cond (not (eqb (length share) CLIENT_SHARE_SIZE)) (Err ILLEGAL_PARAMETER)                 -- 15
+    (cond (not (m.mem CV_SCHEME (or_empty sigs))) (Err HANDSHAKE_FAILURE)                       -- 16
+    (cond (not (cert_scheme_ok certs sigs)) (Err HANDSHAKE_FAILURE)                           -- 17
+    (cond (not (alpn_ok alpn)) (Err NO_APPLICATION_PROTOCOL)                                  -- 18
+    (cond (not (name_ok sni name)) (Err UNRECOGNIZED_NAME)                                    -- 20
+      (Ok (sid, share, or_empty sni, is_some certs)))))) ])))))))))
+
+-- Stage 5 (the classifier, then rows 13a, 18 and 19's decoding; the other processed bodies
+-- with them, all decode_error; row 19's illegal_parameter last), then stage 6.
+abbrev pub server_decode : List ℕ → List ℕ → List ℕ → List (ℕ × List ℕ) → List ℕ → Result Selection ℕ
+server_decode sid suites comp block name =
+  elim (m.classify KClientHello block OFFERED) [
+    Err a ↦ Err a
+  | Ok _ ↦
+  elim (decoded m.supported_groups (m.find_ext SUPPORTED_GROUPS block)) [ Err a ↦ Err a | Ok groups ↦
+  elim (decoded m.signature_schemes (m.find_ext SIGNATURE_ALGORITHMS block)) [ Err a ↦ Err a | Ok sigs ↦
+  elim (decoded m.signature_schemes (m.find_ext SIGNATURE_ALGORITHMS_CERT block)) [ Err a ↦ Err a | Ok certs ↦
+  elim (decoded m.key_share_ch (m.find_ext KEY_SHARE block)) [ Err a ↦ Err a | Ok shares ↦
+  elim (decoded m.alpn (m.find_ext ALPN block)) [ Err a ↦ Err a | Ok alpn ↦
+  elim (decoded m.server_name (m.find_ext SERVER_NAME block)) [ Err a ↦ Err a | Ok names ↦
+  elim (one_name names) [ Err a ↦ Err a | Ok sni ↦
+    server_negotiate sid suites comp block groups sigs certs shares alpn sni name ] ] ] ] ] ] ] ]
+
+-- Stage 4 (rows 1–3), then stages 5 and 6, over a ClientHello that passed stage 3 (so row 4:
+-- legacy_session_id ≤ 32 bytes; //tls/msg's parser refuses more with decode_error).
+abbrev pub server_versions : List (ℕ × List ℕ) → Result ⊤ ℕ
+server_versions block =
+  elim (m.find_ext SUPPORTED_VERSIONS block) [
+    None ↦ Err PROTOCOL_VERSION                                                               -- 2
+  | Some body ↦
+    elim (m.supported_versions_ch body) [
+      Err a ↦ Err a                                                                           -- 3 (decode_error)
+    | Ok versions ↦ cond (m.mem TLS13 versions) (Ok tt) (Err PROTOCOL_VERSION) ] ]            -- 3
+
+abbrev pub server_accept : ClientHello → List ℕ → Result Selection ℕ
+server_accept ch name =
+  cond (not (eqb ch.legacy_version LEGACY_VERSION)) (Err PROTOCOL_VERSION)                   -- 1
+  (elim ch.extensions [
+    None ↦ Err PROTOCOL_VERSION                                                               -- 2
+  | Some block ↦
+    elim (server_versions block) [
+      Err a ↦ Err a
+    | Ok _ ↦ server_decode ch.session_id ch.cipher_suites ch.compression_methods block name ] ])
+
+-- ── §4.3: the client, on ServerHello ──────────────────────────────────────────────────────
+
+abbrev pub sh_block : Option (List (ℕ × List ℕ)) → List (ℕ × List ℕ)
+sh_block None = []
+sh_block (Some block) = block
+
+-- Stage 6, rows 4–9, over the decoded key_share.
+abbrev pub sh_negotiate : List ℕ → ℕ → ℕ → Option (ℕ × List ℕ) → List ℕ → Result (List ℕ) ℕ
+sh_negotiate echo suite comp share ours =
+  cond (not (m.same echo ours)) (Err ILLEGAL_PARAMETER)                                       -- 4
+  (cond (not (eqb suite SUITE)) (Err ILLEGAL_PARAMETER)                                       -- 5
+  (cond (not (eqb comp 0)) (Err ILLEGAL_PARAMETER)                                            -- 6
+  (elim share [
+    None ↦ Err MISSING_EXTENSION                                                              -- 7
+  | Some ks ↦
+    cond (not (eqb ks.0 GROUP)) (Err ILLEGAL_PARAMETER)                                       -- 8
+    (cond (not (eqb (length ks.1) SERVER_SHARE_SIZE)) (Err ILLEGAL_PARAMETER) (Ok ks.1)) ]))) -- 9
+
+-- Stage 5: the classifier (pre_shared_key was not offered, so it is unsolicited), then the
+-- key_share body; then stage 6.
+abbrev pub sh_decode : List ℕ → ℕ → ℕ → List (ℕ × List ℕ) → List ℕ → Result (List ℕ) ℕ
+sh_decode echo suite comp block ours =
+  elim (m.classify KServerHello block OFFERED) [
+    Err a ↦ Err a
+  | Ok _ ↦
+    elim (decoded m.key_share_sh (m.find_ext KEY_SHARE block)) [
+      Err a ↦ Err a
+    | Ok share ↦ sh_negotiate echo suite comp share ours ] ]
+
+-- Stage 4: row 1, then row 2 (the first supported_versions; a ServerHello without an
+-- extensions vector, the legacy form, has none), then row 3.
+abbrev pub sh_version : ℕ → List ℕ → Option (List (ℕ × List ℕ)) → Result ⊤ ℕ
+sh_version version random exts =
+  cond (m.is_hrr random) (Err UNEXPECTED_MESSAGE)                                             -- 1
+  (elim (m.find_ext SUPPORTED_VERSIONS (sh_block exts)) [
+    None ↦ cond (m.downgrade_marker random) (Err ILLEGAL_PARAMETER) (Err PROTOCOL_VERSION)   -- 2
+  | Some body ↦
+    elim (m.supported_version_sh body) [
+      Err a ↦ Err a                                                                           -- 2 (decode_error)
+    | Ok v ↦
+      cond (not (eqb v TLS13)) (Err ILLEGAL_PARAMETER)                                        -- 2
+      (cond (not (eqb version LEGACY_VERSION)) (Err PROTOCOL_VERSION) (Ok tt)) ] ])           -- 3
+
+abbrev pub client_accept_sh : ServerHello → List ℕ → Result (List ℕ) ℕ
+client_accept_sh sh ours =
+  elim (sh_version sh.legacy_version sh.random sh.extensions) [
+    Err a ↦ Err a
+  | Ok _ ↦ sh_decode sh.session_id_echo sh.cipher_suite sh.compression_method (sh_block sh.extensions) ours ]
+
+-- ── §4.4: the client, on EncryptedExtensions ──────────────────────────────────────────────
+
+-- Row 3's body: well-formed with exactly one protocol name.
+abbrev pub one_protocol : Result (List (List ℕ)) ℕ → Result (List ℕ) ℕ
+one_protocol (Ok (p ∷ [])) = Ok p
+one_protocol _ = Err DECODE_ERROR
+
+-- Row 5: server_name absent, or present with an empty body.
+abbrev pub empty_or_absent : Option (List ℕ) → Bool
+empty_or_absent None = true
+empty_or_absent (Some body) = eqb (length body) 0
+
+-- Stage 5 (row 1, then the decoding rows 3 and 5), then stage 6 (rows 2 and 4, in order);
+-- supported_groups is ignored (§4.3.7).
+abbrev pub client_accept_ee : List (ℕ × List ℕ) → Result ⊤ ℕ
+client_accept_ee block =
+  elim (m.classify KEncryptedExtensions block OFFERED) [
+    Err a ↦ Err a                                                                             -- 1
+  | Ok _ ↦
+    elim (m.find_ext ALPN block) [
+      None ↦ cond (not (empty_or_absent (m.find_ext SERVER_NAME block))) (Err DECODE_ERROR)   -- 5
+               (Err MISSING_EXTENSION)                                                        -- 2
+    | Some body ↦
+      elim (one_protocol (m.alpn body)) [
+        Err a ↦ Err a                                                                         -- 3
+      | Ok p ↦
+        cond (not (empty_or_absent (m.find_ext SERVER_NAME block))) (Err DECODE_ERROR)        -- 5
+        (cond (not (m.same p HTTP11)) (Err ILLEGAL_PARAMETER) (Ok tt)) ] ] ]                  -- 4
+
+-- ── §4.5: Certificate and CertificateVerify (client) ──────────────────────────────────────
+
+-- Row 4: the classifier on each CertificateEntry's extensions, in order; the first refusal.
+abbrev pub entries_classify : List (List ℕ × List (ℕ × List ℕ)) → Result ⊤ ℕ
+entries_classify [] = Ok tt
+entries_classify (e ∷ rest) =
+  elim (m.classify KCertificateEntry e.1 OFFERED) [ Err a ↦ Err a | Ok _ ↦ entries_classify rest ]
+
+-- Row 5: exactly two entries, each cert_data ≤ 8,192 bytes.
+abbrev pub chain_shape : List (List ℕ × List (ℕ × List ℕ)) → Result (List (List ℕ)) ℕ
+chain_shape (a ∷ (b ∷ [])) =
+  cond (leb (length a.0) MAX_CERT && leb (length b.0) MAX_CERT) (Ok [ a.0, b.0 ]) (Err BAD_CERTIFICATE)
+chain_shape _ = Err BAD_CERTIFICATE
+
+-- Row 3 (an empty list → decode_error, §4.5.1.3), stage 5's row 4, then stage 6: rows 2 and
+-- 5. Row 1 (the 32,772-byte body cap, so certificate_list ≤ 32,768) is stage 2's.
+abbrev pub client_accept_cert : Certificate → Result (List (List ℕ)) ℕ
+client_accept_cert c =
+  cond (eqb (length c.entries) 0) (Err DECODE_ERROR)                                          -- 3
+  (elim (entries_classify c.entries) [
+    Err a ↦ Err a                                                                             -- 4
+  | Ok _ ↦
+    cond (not (eqb (length c.context) 0)) (Err ILLEGAL_PARAMETER)                             -- 2
+      (chain_shape c.entries) ])                                                              -- 5
+
+-- CertificateVerify: scheme 0x0905 (else illegal_parameter), then a 3,309-byte signature
+-- (else decrypt_error). Framing is the parser's (decode_error).
+abbrev pub client_accept_cv : ℕ × List ℕ → Result (List ℕ) ℕ
+client_accept_cv cv =
+  cond (not (eqb cv.0 CV_SCHEME)) (Err ILLEGAL_PARAMETER)
+    (cond (not (eqb (length cv.1) SIGNATURE_SIZE)) (Err DECRYPT_ERROR) (Ok cv.1))
+
+-- §4.5's mapping of validate_server's failures (rattle-pki's ValidationError, with LogFull, the
+-- full log requested of B).
+abbrev pub validation_alert : ValidationError → ℕ
+validation_alert Malformed = BAD_CERTIFICATE
+validation_alert ChainShape = BAD_CERTIFICATE
+validation_alert Algorithm = BAD_CERTIFICATE
+validation_alert Extensions = UNSUPPORTED_CERTIFICATE
+validation_alert CaConstraints = UNSUPPORTED_CERTIFICATE
+validation_alert WrongAnchor = UNKNOWN_CA
+validation_alert Linkage = BAD_CERTIFICATE
+validation_alert Expired = CERTIFICATE_EXPIRED
+validation_alert WrongName = BAD_CERTIFICATE
+validation_alert BadSignature = BAD_CERTIFICATE
+validation_alert LogFull = INTERNAL_ERROR
+
+-- §4.2 row 21 (server_respond) and §4.3 row 10 (client_finish).
+abbrev pub hybrid_alert : Outcome → Option ℕ
+hybrid_alert Success = None
+hybrid_alert InvalidEncapsulationKey = Some ILLEGAL_PARAMETER
+hybrid_alert InvalidDecapsulationKey = Some INTERNAL_ERROR
+hybrid_alert ZeroX25519Secret = Some ILLEGAL_PARAMETER
+
+-- ── §4.6: phases and the handshake types each permits (stage 2) ───────────────────────────
+
+pub data Role : Type 0 where
+  Client : Role
+  Server : Role
+
+pub data Phase : Type 0 where
+  AwaitClientHello : Phase
+  AwaitClientFinished : Phase
+  AwaitServerHello : Phase
+  AwaitEncryptedExtensions : Phase
+  AwaitCertificate : Phase
+  AwaitCertificateVerify : Phase
+  AwaitFinished : Phase
+  Connected : Phase
+
+-- Handshake types (§4): client_hello 1, server_hello 2, new_session_ticket 4,
+-- encrypted_extensions 8, certificate 11, certificate_verify 15, finished 20. A phase that is
+-- not its role's permits nothing.
+abbrev pub permitted : Role → Phase → List ℕ
+permitted Server AwaitClientHello = [ 1 ]
+permitted Server AwaitClientFinished = [ 20 ]
+permitted Server Connected = []
+permitted Client AwaitServerHello = [ 2 ]
+permitted Client AwaitEncryptedExtensions = [ 8 ]
+permitted Client AwaitCertificate = [ 11 ]
+permitted Client AwaitCertificateVerify = [ 15 ]
+permitted Client AwaitFinished = [ 20 ]
+permitted Client Connected = [ 4 ]
+permitted Server AwaitServerHello = []
+permitted Server AwaitEncryptedExtensions = []
+permitted Server AwaitCertificate = []
+permitted Server AwaitCertificateVerify = []
+permitted Server AwaitFinished = []
+permitted Client AwaitClientHello = []
+permitted Client AwaitClientFinished = []

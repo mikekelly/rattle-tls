@@ -1,0 +1,321 @@
+//! TLS 1.3 record dispatch and handshake reassembly above D1's record protection (RFC 9846 §5,
+//! §5.1, §4 and §6; docs/PLAN-D2.md §4.0 stages 1–2, §4.6 and §4.8).
+//!
+//! - `classify_plaintext(header, body, ccs_window)`: a record of a plaintext read epoch, framed
+//!   by D1's `split_record(…, false)`: a handshake fragment, an alert, a dummy
+//!   change_cipher_spec to drop, or a refusal with its alert.
+//! - `classify_protected_outer(header, body, ccs_window)`: a record of a protected read epoch,
+//!   framed by `split_record(…, true)`, before deprotection: a dummy change_cipher_spec to drop
+//!   (no `open`, no sequence number), a record for D1's `open`, or a refusal.
+//! - `classify_inner(ctype, content, connected, partial_handshake)`: what D1's `open` delivered
+//!   as `Ok((ctype, content))`.
+//! - `Reassembler`: handshake messages from the content of handshake records, each message's
+//!   type checked against the types permitted now and its body against the 32,772-byte cap as
+//!   soon as its 4-byte header is complete, before any byte of its body is kept; it never holds
+//!   more than 32,775 bytes (its invariant).
+//!
+//! Each is proved to compute the twin, `//tls/rec/spec` (`Rattle.tls_rec_spec.specs`): the
+//! contracts are equalities with it, the new state included.
+//!
+//! What the engine still owns (PLAN-D2 §4.8): an alert record (plaintext or protected) that
+//! arrives while `partial()` is a record of another type between the fragments of one message,
+//! so unexpected_message; and the end-of-record rule at read-key changes
+//! (`at_record_end_is_empty()` after the record that carried the last message before the
+//! change, else unexpected_message).
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Model;
+use core::mem;
+
+ghost { use Rattle.tls_rec_spec.specs.Records as rs };
+ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
+ghost { from native.List use get_or };
+
+/// PLAN-D2 §4.0 stage 2: the largest handshake body accepted.
+pub const MAX_BODY: usize = 32772;
+
+/// What a plaintext record is (PLAN-D2 §4.8).
+#[derive(Drop)]
+pub enum PlainRecord {
+    /// A handshake fragment, for `Reassembler`.
+    Handshake(Vec<u8>),
+    /// An alert: level, description.
+    Alert(u8, u8),
+    /// A dummy change_cipher_spec inside the window: drop it.
+    DropCcs,
+    /// Fail with this alert.
+    Refuse(u8),
+}
+
+impl Model for PlainRecord {
+    ghost Value = { rs.PlainRecord };
+    ghost Handshake = { λ f. rs.PlainHandshake f };
+    ghost Alert = { λ l d. rs.PlainAlert l d };
+    ghost DropCcs = { rs.PlainDropCcs };
+    ghost Refuse = { λ a. rs.PlainRefuse a };
+}
+
+/// What a record of a protected read epoch is before deprotection (PLAN-D2 §4.8).
+#[derive(Clone, Copy)]
+pub enum Outer {
+    /// A dummy change_cipher_spec inside the window: drop it, before any `open`.
+    DropCcs,
+    /// Outer type application_data: give it to D1's `Protection::open`.
+    Open,
+    /// Fail with this alert.
+    Refuse(u8),
+}
+
+impl Model for Outer {
+    ghost Value = { rs.Outer };
+    ghost DropCcs = { rs.OuterDropCcs };
+    ghost Open = { rs.OuterOpen };
+    ghost Refuse = { λ a. rs.OuterRefuse a };
+}
+
+/// What the content of an opened record is (PLAN-D2 §4.8).
+#[derive(Drop)]
+pub enum Inner {
+    /// A handshake fragment, for `Reassembler`.
+    Handshake(Vec<u8>),
+    /// An alert: level, description.
+    Alert(u8, u8),
+    /// Application data, admitted (possibly empty).
+    AppData(Vec<u8>),
+    /// Fail with this alert.
+    Refuse(u8),
+}
+
+impl Model for Inner {
+    ghost Value = { rs.Inner };
+    ghost Handshake = { λ f. rs.InnerHandshake f };
+    ghost Alert = { λ l d. rs.InnerAlert l d };
+    ghost AppData = { λ d. rs.InnerAppData d };
+    ghost Refuse = { λ a. rs.InnerRefuse a };
+}
+
+/// A copy of `bytes`.
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// A record of a plaintext read epoch, as its five header bytes and its body (RFC 9846 §5,
+/// §5.1; PLAN-D2 §4.8): type 22 → a handshake fragment (empty → 10); type 21 → an alert if
+/// exactly 2 bytes (else 50); type 20 → dropped if `ccs_window` and the body is exactly 0x01,
+/// else 10; any other type, 23 included → 10. legacy_record_version is ignored. A length above
+/// 2^14 is `split_record`'s `Overflow` before this.
+pub fn classify_plaintext(header: &[u8; 5], body: &[u8], ccs_window: bool) -> PlainRecord
+    ensures { result ≡ rs.classify_plaintext header.now body.now ccs_window }
+{
+    let t = header[0];
+    if t == 22 {
+        if body.len() == 0 {
+            return PlainRecord::Refuse(10);
+        }
+        return PlainRecord::Handshake(copy(body));
+    }
+    if t == 21 {
+        if body.len() == 2 {
+            return PlainRecord::Alert(body[0], body[1]);
+        }
+        return PlainRecord::Refuse(50);
+    }
+    if t == 20 {
+        if ccs_window && body.len() == 1 && body[0] == 1 {
+            return PlainRecord::DropCcs;
+        }
+        return PlainRecord::Refuse(10);
+    }
+    PlainRecord::Refuse(10)
+}
+
+/// A record of a protected read epoch before deprotection (RFC 9846 §5; PLAN-D2 §4.8): type 20
+/// → dropped if `ccs_window` and the body is exactly 0x01, else 10; type 23 → `Open`; any other
+/// type → 10.
+pub fn classify_protected_outer(header: &[u8; 5], body: &[u8], ccs_window: bool) -> Outer
+    ensures { result ≡ rs.classify_protected_outer header.now body.now ccs_window }
+{
+    let t = header[0];
+    if t == 20 {
+        if ccs_window && body.len() == 1 && body[0] == 1 {
+            return Outer::DropCcs;
+        }
+        return Outer::Refuse(10);
+    }
+    if t == 23 {
+        return Outer::Open;
+    }
+    Outer::Refuse(10)
+}
+
+/// The content of a record that D1 opened as `Ok((ctype, content))` (PLAN-D2 §4.8): 22 → a
+/// handshake fragment (empty → 10); 21 → an alert if exactly 2 bytes (else 50); 23 →
+/// application data only when `connected` and not `partial_handshake`, else 10; any other
+/// type → 10.
+pub fn classify_inner(ctype: u8, content: &[u8], connected: bool, partial_handshake: bool) -> Inner
+    ensures { result ≡ rs.classify_inner ctype content.now connected partial_handshake }
+{
+    if ctype == 22 {
+        if content.len() == 0 {
+            return Inner::Refuse(10);
+        }
+        return Inner::Handshake(copy(content));
+    }
+    if ctype == 21 {
+        if content.len() == 2 {
+            return Inner::Alert(content[0], content[1]);
+        }
+        return Inner::Refuse(50);
+    }
+    if ctype == 23 {
+        if connected && !partial_handshake {
+            return Inner::AppData(copy(content));
+        }
+        return Inner::Refuse(10);
+    }
+    Inner::Refuse(10)
+}
+
+/// Handshake messages from the content of handshake records (RFC 9846 §4, §5.1; PLAN-D2 §4.0
+/// stage 2, §4.8). It holds the start of one message not yet complete, at most 32,775 bytes.
+/// Contracts see it as the list of the bytes that it holds.
+#[derive(Drop)]
+pub struct Reassembler {
+    buf: Vec<u8>,
+    ghost held: { ra.held buf ≡ true },
+}
+
+impl Model for Reassembler {
+    ghost Value = { List ℕ };
+    ghost Reassembler = { λ buf. buf };
+}
+
+/// Byte `i` of `front` followed by `back`, or 0 past their end.
+fn byte_at(front: &[u8], back: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or (front.now ++ back.now) i 0 }
+{
+    if i < front.len() {
+        return front[i];
+    }
+    if i - front.len() < back.len() {
+        return back[i - front.len()];
+    }
+    0
+}
+
+/// Whether `t` is in `permitted`.
+fn permits(permitted: &[u8], t: u8) -> bool
+    ensures { result ≡ ra.permits permitted.now t }
+{
+    let mut i: usize = 0;
+    'scan: while i < permitted.len() {
+        if permitted[i] == t {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+impl Reassembler {
+    /// Holding nothing.
+    pub fn new() -> Reassembler
+        ensures { result ≡ [] }
+    {
+        Reassembler { buf: Vec::new() }
+    }
+
+    /// Takes from the front of `fragment` the bytes that complete at most one message, with
+    /// `permitted` the handshake types permitted now: `Ok((k, Some((type, bytes))))` when the
+    /// first k bytes complete a message (its 4-byte header included in `bytes`; call again with
+    /// the rest), `Ok((|fragment|, None))` when it is all held. As soon as a header is complete:
+    /// a type not in `permitted` → `Err(10)`, a body over 32,772 bytes → `Err(50)`, before any
+    /// byte of the body is kept. A refusal changes nothing. On a non-empty fragment, k ≥ 1.
+    /// This is the call for a record that may carry several messages of successive phases:
+    /// pass each message's own permitted set.
+    pub fn push_one(&mut self, fragment: &[u8], permitted: &[u8]) -> Result<(usize, Option<(u8, Vec<u8>)>), u8>
+        ensures { (self.new, result) ≡ ra.step permitted.now self.old fragment.now }
+    {
+        let have = self.buf.len();
+        let flen = fragment.len();
+        if have < 4 && flen < 4 - have {
+            self.buf.extend_from_slice(fragment);
+            return Ok((flen, None));
+        }
+        let t = byte_at(&self.buf, fragment, 0);
+        let n = (byte_at(&self.buf, fragment, 1) as usize) * 65536
+            + (byte_at(&self.buf, fragment, 2) as usize) * 256
+            + (byte_at(&self.buf, fragment, 3) as usize);
+        if !permits(permitted, t) {
+            return Err(10);
+        }
+        if n > MAX_BODY {
+            return Err(50);
+        }
+        let end = 4 + n;
+        if flen < end - have {
+            self.buf.extend_from_slice(fragment);
+            return Ok((flen, None));
+        }
+        let k = end - have;
+        let mut message = mem::replace(&mut self.buf, Vec::new());
+        message.extend_from_slice(&fragment[..k]);
+        Ok((k, Some((t, message))))
+    }
+
+    /// Every message that `fragment` completes, in order, under one permitted set (`push_one`
+    /// until the fragment is used up). A refusal changes nothing, even after messages that
+    /// completed before it. When the permitted types change from one message to the next (a
+    /// coalesced server flight), use `push_one`.
+    pub fn push(&mut self, fragment: &[u8], permitted: &[u8]) -> Result<Vec<(u8, Vec<u8>)>, u8>
+        ensures { (self.new, result) ≡ ra.push permitted.now self.old fragment.now }
+    {
+        let saved = self.buf.clone();
+        let mut messages: Vec<(u8, Vec<u8>)> = Vec::new();
+        let mut rest: &[u8] = fragment;
+        let mut fuel = fragment.len();
+        'feed: while rest.len() > 0 {
+            if fuel == 0 {
+                let _ = mem::replace(&mut self.buf, saved);
+                return Err(80);
+            }
+            fuel -= 1;
+            match self.push_one(rest, permitted) {
+                Err(a) => {
+                    let _ = mem::replace(&mut self.buf, saved);
+                    return Err(a);
+                }
+                Ok((k, done)) => {
+                    match done {
+                        None => {}
+                        Some(m) => messages.push(m),
+                    }
+                    rest = &rest[k..];
+                }
+            }
+        }
+        Ok(messages)
+    }
+
+    /// Whether no byte of a message is held: the engine calls it after the record that carried
+    /// the last message before a read-key change (RFC 9846 §5.1; PLAN-D2 §4.6), and fails with
+    /// unexpected_message when it is false.
+    pub fn at_record_end_is_empty(&self) -> bool
+        ensures { result ≡ ra.is_empty self.now }
+    {
+        self.buf.len() == 0
+    }
+
+    /// Whether a handshake message is partly reassembled (for `classify_inner`).
+    pub fn partial(&self) -> bool
+        ensures { result ≡ not (ra.is_empty self.now) }
+    {
+        self.buf.len() != 0
+    }
+}

@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from Rattle.tls_rec.crate.needs use
+    impl-Reassembler-push_one-returns-goal, permits-returns-then-permitted-t-goal,
+    permits-scan-preserved-goal
+from Rattle.tls_rec_spec.specs.Lemmas.Stream use permits-drop, step-done
+from RattleGenerated.Prelude use List, length, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌++◌, []
+from Rattle.tls_rec_spec.specs.Reassembly use HEADER, body_length, msg_type
+from native.List use take
+from native.List use elements, get_elem?-eq-get_or, lengths
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, equal_appends, equal_clones)
+
+pub permits-returns-then-permitted-t {𝓁} : permits-returns-then-permitted-t-goal {𝓁}
+permits-returns-then-permitted-t known =
+    let lt : known.scan.i < length known.args.permitted.now = omega in
+    grind (known.scan.invariant.0, permits-drop known.args.permitted.now known.scan.i known.args.t lt,
+      get_elem?-eq-get_or known.args.permitted.now 0 lt)
+
+pub permits-scan-preserved {𝓁} : permits-scan-preserved-goal {𝓁}
+permits-scan-preserved known =
+    let lt : known.scan.i < length known.args.permitted.now = omega in
+    ( grind (known.scan.invariant.0, permits-drop known.args.permitted.now known.scan.i known.args.t lt,
+        get_elem?-eq-get_or known.args.permitted.now 0 lt)
+    , omega )
+
+pub impl-Reassembler-push_one-returns {𝓁} : impl-Reassembler-push_one-returns-goal {𝓁}
+impl-Reassembler-push_one-returns known =
+    let done = step-done known.args.permitted.now known.fields_of-self.buf known.args.fragment.now
+      known.invariant_of-self.held (grind) (grind) (grind) (grind) in
+    let e1 : known.args.self.old ≡ known.fields_of-self.buf = grind in
+    let e2 : known.args.self.new ≡ [] = grind in
+    let e3 : known.k.result ≡ (HEADER + body_length (known.fields_of-self.buf ++ known.args.fragment.now)) - length known.fields_of-self.buf = grind in
+    let e4 : known.byte_at-t.result ≡ msg_type (known.fields_of-self.buf ++ known.args.fragment.now) = grind in
+    let e5a : known.index.result.now ≡ take known.k.result known.args.fragment.now = known.index.ensures.value in
+    let e5b : known.replace-message.result ≡ known.fields_of-self.buf = grind in
+    let e5c : known.borrow-extend_from_slice-2.new ≡ known.replace-message.result ++ known.index.result.now =
+      equal_appends known.extend_from_slice-2.ensures.value in
+    let e5 : known.borrow-extend_from_slice-2.new ≡ known.fields_of-self.buf ++ take known.k.result known.args.fragment.now =
+      e5c ∙ ap (λ m. m ++ known.index.result.now) e5b ∙ ap (λ r. known.fields_of-self.buf ++ r) e5a in
+    grind (done, e1, e2, e3, e4, e5)
