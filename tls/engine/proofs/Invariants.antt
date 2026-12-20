@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tls_engine.crate.given use same-given, conn-plain_all-given, conn-seal_all-given
+from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌
+use Rattle.tls_engine_spec.specs.Conn as sp
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  scan = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  scan-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub conn-plain_all {𝓁} : conn-plain_all-given {𝓁, _}
+conn-plain_all = record {
+  loop-piece = λ now. now.out.old ++ sp.plain_all now.ctype now.minor now.piece-iterator
+    ≡ now.args.out.old ++ sp.plain_all now.args.ctype now.args.minor now.args.pieces.now;
+  loop-piece-measure = λ now. length now.piece-iterator;
+}
+
+abbrev pub conn-seal_all {𝓁} : conn-seal_all-given {𝓁, _}
+conn-seal_all = record {
+  loop-piece = λ now. sp.seal_all now.w.old now.ctype now.piece-iterator now.out.old
+    ≡ sp.seal_all now.args.w.old now.args.ctype now.args.pieces.now now.args.out.old;
+  loop-piece-measure = λ now. length now.piece-iterator;
+}

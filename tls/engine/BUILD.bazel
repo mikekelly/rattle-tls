@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The sans-IO TLS 1.3 client and server engines of the phase-1 profile (I3; docs/PLAN-D2.md
+# §4.6–§4.9 and §5): events and actions, the output queue with sealing on acceptance, the
+# read and write epochs over D1's record protection, closure and failure, and the role state
+# machines over //tls/msg, //tls/rec, //tls/accept and //tls/hscrypto.
+rattle_library(
+    name = "tls_engine",
+    deps = [
+        "//record:tls13record",
+        "//tls/accept:tls_accept",
+        "//tls/accept/spec:tls_accept_spec",
+        "//rfc9846/keys:rfc9846keys",
+        "//tls/msg/spec:tls_msg_spec",
+        "//tls/hscrypto/spec:tls_hscrypto_spec",
+        "//tls/engine/spec:tls_engine_spec",
+        "//tls/hscrypto:tls_hscrypto",
+        "//tls/msg:tls_msg",
+        "//tls/rec:tls_rec",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//decode:pki_decode",
+        "@rattle_pki//spec:pki_spec",
+        "@rattle_pki//validate:pki_validate",
+    ],
+    visibility = ["//visibility:public"],
+)

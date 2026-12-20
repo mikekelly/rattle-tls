@@ -30,6 +30,13 @@ rattle-sha2, rattle-x25519mlkem768, rattle-composite-mldsa (MIT, Copyright (c) 2
     `unhex`; tests/driver.py and tools/nist.py are adapted from rattle-sha2's.
   - keys/src/lib.rt's `append` loop and its proof come from rattle-composite-mldsa's combiner.
 
+rattle-pki and rattle-http (MIT, Copyright (c) 2026 Mike Kelly)
+  - testdata/pki holds rattle-pki's test certificates, unchanged.
+  - tls/msg/proofs/Lists.antt and tls/accept/proofs take the `same` loop and its lemmas from
+    rattle-pki's decode/proofs/Support.antt; tls/msg/spec/specs/Msg.antt follows the `bind`
+    pattern of rattle-pki's spec/specs/Decode.antt; tls/accept/src/lib.rt takes `lower` and
+    `lowered` from rattle-http's shared/rattle_http_shared/src/dns.rt.
+
 Test vectors (SOURCES.md gives URLs, commits and hashes)
   - testdata/cavp: from the National Institute of Standards and Technology's CAVP, unchanged.
     NIST's distribution statement is quoted in third_party/nist/NOTICE.txt.

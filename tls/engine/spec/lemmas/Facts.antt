@@ -1,0 +1,30 @@
+-- Facts about the record-level twin (specs/Conn.antt) that cite no goal: PLAN-D2 §5.5's
+-- properties of the failure rule, closure and AppSend, for every state.
+
+from RattleGenerated.Prelude use Bool, List, None, Some, [], false, true, length, ℕ, ◌≡◌, ◌⊎◌, inl, inr, ◌++◌, ◌∷◌
+from std.Path use refl
+from Rattle.tls_engine_spec.specs.Conn use
+    Action, Conn, Fail, SClosed, SFailed, SRunning, app_send, fail, running, completed, finish, queue_close
+
+-- Failed and Closed are absorbing for the failure rule: nothing changes and nothing is emitted.
+pub fail-absorbing : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → running c ≡ false → fail c code send acts ≡ (c, acts)
+fail-absorbing c code send acts r = grind (r)
+
+-- A failure from a running connection always ends Failed, with the exposure revoked and both
+-- epochs dropped, and emits exactly `Fail code`.
+pub fail-fails : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → running c ≡ true →
+    ((fail c code send acts).0.status ≡ SFailed) × ((fail c code send acts).0.exposed ≡ 0)
+      × ((fail c code send acts).0.read ≡ None) × ((fail c code send acts).0.write ≡ None)
+      × ((fail c code send acts).1 ≡ acts ++ (Fail code ∷ []))
+fail-fails c code send acts r = grind (r)
+
+-- A closed connection ignores completions, closure and AppSend.
+pub closed-absorbing : (c : Conn) (k : ℕ) (b : List ℕ) (k2 : Bool) (acts : List Action) → c.status ≡ SClosed →
+    (completed c k acts ≡ (c, acts)) × (finish c acts ≡ (c, acts)) × (queue_close c acts ≡ (c, acts))
+      × (app_send c b k2 acts ≡ (c, 0, acts))
+closed-absorbing c k b k2 acts s = grind (s)
+
+-- AppSend is all or nothing: it consumes |b| or 0.
+pub app_send-all-or-nothing : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) →
+    ((app_send c b k acts).1 ≡ 0) ⊎ ((app_send c b k acts).1 ≡ length b)
+app_send-all-or-nothing c b k acts = grind

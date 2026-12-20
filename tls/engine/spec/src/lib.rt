@@ -1,0 +1,5 @@
+//! The engines' record-level core (docs/PLAN-D2.md §4.8, §5.5), as a specification. This
+//! crate has no code: its `specs/` hold the twin that the contracts of `tls_engine` cite, as
+//! `Rattle.tls_engine_spec.specs.Conn`, and its `lemmas/` its known answers and facts.
+
+#![targets("x86_64-linux")]

@@ -1,0 +1,330 @@
+-- The record-level core of the TLS 1.3 engines (I3), written from docs/PLAN-D2.md §4.8
+-- ("Records, reassembly, alerts and closure": closure states, close_notify, alerts sent) and
+-- §5.5 ("Output, backpressure, epochs and failure": sealing on acceptance, AppSend all or
+-- nothing with the reserved closure record and seal, NetWrite / NetWriteCompleted, the failure
+-- rule), with RFC 9846 §5.1 (fragments of at most 2^14 bytes; legacy_record_version), §6
+-- (alert levels: close_notify warning, errors fatal) and §6.1 (close_notify). Sealing is D1's
+-- twin (`Rattle.rfc9846record.specs.Protect.seal_step`), with padding 0 (PLAN-D2 §4.9).
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first. A connection's queue holds
+-- encoded records only: each item is sealed (or framed, in a plaintext epoch) when it is
+-- accepted.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, leb, ltb, not,
+    true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌
+from native.List use drop
+from Rattle.rfc9846record.specs.Record use State, fragments, seals_left
+from Rattle.rfc9846record.specs.Protect use seal_step
+from Rattle.pki_validate.specs use Peer
+
+-- ── Actions (design.md H4; PLAN-D2 §5.1) ─────────────────────────────────────────────────
+
+pub data Role : Type 0 where
+  Client : Role
+  Server : Role
+
+-- The facts of a completed handshake (PLAN-D2 §5.1's provenance table).
+pub record Facts : Type 0 where
+  pub role : Role
+  pub version : ℕ
+  pub suite : ℕ
+  pub group : ℕ
+  pub cv_scheme : ℕ
+  pub cert_scheme : ℕ
+  pub alpn : List ℕ
+  pub sni : List ℕ
+  pub peer : Option Peer
+  pub cv_index : ℕ
+
+abbrev pub facts : Role → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → Option Peer → ℕ → Facts
+facts r v s g cv ce a n p i =
+    record { role = r; version = v; suite = s; group = g; cv_scheme = cv; cert_scheme = ce; alpn = a;
+             sni = n; peer = p; cv_index = i }
+
+-- What an engine asks of its driver.
+pub data Action : Type 0 where
+  NeedInput : Action
+  NetWrite : ℕ → Action
+  HandshakeComplete : Facts → Action
+  AppData : List ℕ → Action
+  AppEof : Bool → Action
+  Close : Action
+  Fail : ℕ → Action
+
+-- ── The connection's record-level state ──────────────────────────────────────────────────
+
+-- §4.8: the write side moves Open → CloseQueued → CloseSent.
+pub data WriteSide : Type 0 where
+  WOpen : WriteSide
+  WCloseQueued : WriteSide
+  WCloseSent : WriteSide
+
+-- §4.8: the read side moves Open → PeerClosed (or Eof).
+pub data ReadSide : Type 0 where
+  ROpen : ReadSide
+  RPeerClosed : ReadSide
+  REof : ReadSide
+
+-- §5.5: Failed and Closed are absorbing.
+pub data Status : Type 0 where
+  SRunning : Status
+  SFailed : Status
+  SClosed : Status
+
+-- What processing an item decided: go on; fail with an alert to send if the failure rule
+-- allows; fail without sending any alert.
+pub data Verdict : Type 0 where
+  VGo : Verdict
+  VFatal : ℕ → Verdict
+  VSilent : ℕ → Verdict
+
+-- The queue (generated, not yet completed bytes), how many of its first bytes are exposed,
+-- the read and write epochs (None while plaintext), both sides, the status, and whether
+-- HandshakeComplete has been emitted.
+pub record Conn : Type 0 where
+  pub queue : List ℕ
+  pub exposed : ℕ
+  pub read : Option State
+  pub write : Option State
+  pub wside : WriteSide
+  pub rside : ReadSide
+  pub status : Status
+  pub complete : Bool
+
+abbrev pub conn : List ℕ → ℕ → Option State → Option State → WriteSide → ReadSide → Status → Bool → Conn
+conn q e r w ws rs st cp =
+    record { queue = q; exposed = e; read = r; write = w; wside = ws; rside = rs; status = st; complete = cp }
+
+abbrev pub new_conn : Conn
+new_conn = conn [] 0 None None WOpen ROpen SRunning false
+
+abbrev pub with_queue : Conn → List ℕ → Conn
+with_queue c q = conn q c.exposed c.read c.write c.wside c.rside c.status c.complete
+
+abbrev pub with_write : Conn → Option State → Conn
+with_write c w = conn c.queue c.exposed c.read w c.wside c.rside c.status c.complete
+
+abbrev pub with_exposed : Conn → ℕ → Conn
+with_exposed c e = conn c.queue e c.read c.write c.wside c.rside c.status c.complete
+
+abbrev pub with_wside : Conn → WriteSide → Conn
+with_wside c ws = conn c.queue c.exposed c.read c.write ws c.rside c.status c.complete
+
+-- ── Constants ────────────────────────────────────────────────────────────────────────────
+
+-- The most bytes that the queue holds, the reserved closure record included.
+abbrev pub QUEUE_LIMIT : ℕ
+QUEUE_LIMIT = 131072
+
+-- §5.5: the reserved closure record, a protected close_notify: the 5-byte header, the 2-byte
+-- alert, the inner type byte and the 16-byte tag.
+abbrev pub CLOSE_RESERVE : ℕ
+CLOSE_RESERVE = 24
+
+-- §5.1: fragments of at most 2^14 bytes.
+abbrev pub MAX_FRAGMENT : ℕ
+MAX_FRAGMENT = 16384
+
+-- What sealing adds to a fragment with padding 0 (header, inner type, tag), and framing to a
+-- plaintext one (header).
+abbrev pub SEAL_OVERHEAD : ℕ
+SEAL_OVERHEAD = 22
+
+abbrev pub PLAIN_OVERHEAD : ℕ
+PLAIN_OVERHEAD = 5
+
+-- ── Encoding ─────────────────────────────────────────────────────────────────────────────
+
+-- §5.1: a TLSPlaintext record, type ‖ legacy_record_version 0x03 minor ‖ uint16 length ‖
+-- fragment (PLAN-D2 §4.9: 0x0301 for the initial ClientHello, 0x0303 otherwise).
+abbrev pub plain_record : ℕ → ℕ → List ℕ → List ℕ
+plain_record t minor f = t ∷ 3 ∷ minor ∷ (length f % 65536) / 256 ∷ (length f % 65536) % 256 ∷ [] ++ f
+
+abbrev pub plain_all : ℕ → ℕ → List (List ℕ) → List ℕ
+plain_all _ _ [] = []
+plain_all t minor (p ∷ ps) = plain_record t minor p ++ plain_all t minor ps
+
+-- Each piece sealed in turn as a record of type t with padding 0, appended to `acc`; the
+-- first refusal stops (the state is the one that refusal left), with None.
+abbrev pub seal_all : State → ℕ → List (List ℕ) → List ℕ → State × Option (List ℕ)
+seal_all s _ [] acc = (s, Some acc)
+seal_all s t (p ∷ ps) acc =
+    elim (seal_step s t p 0).1 [
+      Ok r ↦ seal_all (seal_step s t p 0).0 t ps (acc ++ r)
+    | Err e ↦ ((seal_step s t p 0).0, None)
+    ]
+
+-- The records that `len` bytes take, 9 once beyond the queue (where nothing is accepted).
+abbrev pub records_for : ℕ → ℕ
+records_for len = cond (ltb QUEUE_LIMIT len) 9 ((len + 16383) / 16384)
+
+-- Whether `extra` more bytes fit a queue of `n` bytes with the reserved closure record.
+abbrev pub fits : ℕ → ℕ → Bool
+fits n extra = cond (ltb QUEUE_LIMIT n || ltb QUEUE_LIMIT extra) false (leb (n + extra + CLOSE_RESERVE) QUEUE_LIMIT)
+
+abbrev pub when : Bool → List ℕ → Option (List ℕ)
+when b x = cond b (Some x) None
+
+-- ── Predicates ───────────────────────────────────────────────────────────────────────────
+
+abbrev pub running : Conn → Bool
+running c = elim c.status [ SRunning ↦ true | SFailed ↦ false | SClosed ↦ false ]
+
+abbrev pub write_open : Conn → Bool
+write_open c = elim c.wside [ WOpen ↦ true | WCloseQueued ↦ false | WCloseSent ↦ false ]
+
+abbrev pub read_open : Conn → Bool
+read_open c = elim c.rside [ ROpen ↦ true | RPeerClosed ↦ false | REof ↦ false ]
+
+abbrev pub read_protected : Conn → Bool
+read_protected c = elim c.read [ None ↦ false | Some _ ↦ true ]
+
+-- ── Acceptance into the queue (sealing on acceptance, §5.5) ──────────────────────────────
+
+abbrev pub accept_sealed : Conn → State × Option (List ℕ) → Conn × Bool
+accept_sealed c p =
+    elim p.1 [
+      None ↦ (with_write c (Some p.0), false)
+    | Some out ↦ (with_queue (with_write c (Some p.0)) (c.queue ++ out), true)
+    ]
+
+-- A stream accepted as records of type t under the write epoch, all or nothing: refused when
+-- it is beyond the queue, or its records do not fit with the reserved closure record; in a
+-- plaintext epoch framed with version 0x03 minor; else each fragment sealed (a refused seal
+-- refuses the whole, queueing nothing; the epoch keeps the seals already made).
+abbrev pub accept : Conn → ℕ → ℕ → List ℕ → Conn × Bool
+accept c t minor stream =
+    cond (ltb QUEUE_LIMIT (length stream)) (c, false)
+      (elim (fragments stream MAX_FRAGMENT) [
+        None ↦ (c, false)
+      | Some ps ↦ elim c.write [
+          None ↦ cond (fits (length c.queue) (length stream + PLAIN_OVERHEAD * records_for (length stream)))
+                   (with_queue c (c.queue ++ plain_all t minor ps), true) (c, false)
+        | Some w ↦ cond (fits (length c.queue) (length stream + SEAL_OVERHEAD * records_for (length stream)))
+                     (accept_sealed c (seal_all w t ps [])) (c, false)
+        ]
+      ])
+
+-- One alert record (level, description) under the write epoch (§6; §4.8: plaintext before
+-- any write key).
+abbrev pub accept_alert : Conn → ℕ → ℕ → Conn × Bool
+accept_alert c level desc =
+    elim c.write [
+      None ↦ (with_queue c (c.queue ++ plain_record 21 3 (level ∷ desc ∷ [])), true)
+    | Some w ↦ elim (seal_step w 21 (level ∷ desc ∷ []) 0).1 [
+        Ok r ↦ (with_queue (with_write c (Some (seal_step w 21 (level ∷ desc ∷ []) 0).0)) (c.queue ++ r), true)
+      | Err e ↦ (with_write c (Some (seal_step w 21 (level ∷ desc ∷ []) 0).0), false)
+      ]
+    ]
+
+-- ── Failure (§5.5) ───────────────────────────────────────────────────────────────────────
+
+-- At least two seals are left (the last one stays reserved for close_notify), or plaintext.
+abbrev pub alert_room : Option State → Bool
+alert_room w = elim w [ None ↦ true | Some s ↦ leb 2 (seals_left s) ]
+
+abbrev pub failed_state : List ℕ → Conn → Conn
+failed_state q c = conn q 0 None None c.wside c.rside SFailed c.complete
+
+abbrev pub fail_with : Conn × Bool → Conn
+fail_with p = failed_state (cond p.1 p.0.queue []) p.0
+
+-- The failure rule: `Fail code` is emitted; a fatal alert (level 2) is queued, once, only if
+-- `send`, every generated byte has completed (the queue is empty), the write side is open and
+-- two seals are left; otherwise the queue's bytes are discarded. The exposure is revoked and
+-- both epochs dropped. A connection that is not running is unchanged.
+abbrev pub fail : Conn → ℕ → Bool → List Action → Conn × List Action
+fail c code send acts =
+    cond (not (running c)) (c, acts)
+      (fail_with (cond (send && (eqb (length c.queue) 0 && (write_open c && alert_room c.write)))
+                    (accept_alert c 2 code) (c, false)),
+       acts ++ (Fail code ∷ []))
+
+abbrev pub apply : Conn → Verdict → List Action → Conn × List Action
+apply c v acts = elim v [ VGo ↦ (c, acts) | VFatal a ↦ fail c a true acts | VSilent a ↦ fail c a false acts ]
+
+-- ── Closure (§4.8) ───────────────────────────────────────────────────────────────────────
+
+-- Our close_notify (warning, 0) when running with the write side open; nothing is generated
+-- after it. A refused seal is a local failure without an alert.
+abbrev pub queue_close : Conn → List Action → Conn × List Action
+queue_close c acts =
+    cond (not (running c) || not (write_open c)) (c, acts)
+      (cond (accept_alert c 1 0).1 (with_wside (accept_alert c 1 0).0 WCloseQueued, acts)
+        (fail (accept_alert c 1 0).0 80 false acts))
+
+-- ── Writes (§5.5) ────────────────────────────────────────────────────────────────────────
+
+-- NetWriteCompleted k: the first k exposed bytes are dropped; k beyond the exposure is a
+-- driver error, a local failure without an alert (and nothing once failed); nothing once
+-- closed.
+abbrev pub completed : Conn → ℕ → List Action → Conn × List Action
+completed c k acts =
+    elim c.status [
+      SClosed ↦ (c, acts)
+    | SRunning ↦ cond (ltb c.exposed k || ltb (length c.queue) k) (fail c 80 false acts)
+                   (conn (drop k c.queue) (c.exposed - k) c.read c.write c.wside c.rside c.status c.complete, acts)
+    | SFailed ↦ cond (ltb c.exposed k || ltb (length c.queue) k) (fail c 80 false acts)
+                  (conn (drop k c.queue) (c.exposed - k) c.read c.write c.wside c.rside c.status c.complete, acts)
+    ]
+
+-- The queued close_notify has completed once the queue is empty (it is its last item).
+abbrev pub close_progress : Conn → Conn
+close_progress c =
+    elim c.wside [
+      WOpen ↦ c
+    | WCloseQueued ↦ cond (eqb (length c.queue) 0) (with_wside c WCloseSent) c
+    | WCloseSent ↦ c
+    ]
+
+abbrev pub close_sent : Conn → Bool
+close_sent c = elim c.wside [ WOpen ↦ false | WCloseQueued ↦ false | WCloseSent ↦ true ]
+
+abbrev pub expose : Conn → List Action → Conn × List Action
+expose c acts =
+    cond (ltb c.exposed (length c.queue)) (with_exposed c (length c.queue), acts ++ (NetWrite (length c.queue) ∷ []))
+      (c, acts)
+
+abbrev pub finish_running : Conn → List Action → Conn × List Action
+finish_running c acts =
+    cond (close_sent c && (not (read_open c) || not c.complete))
+      (conn c.queue c.exposed None None c.wside c.rside SClosed c.complete, acts ++ (Close ∷ []))
+      (expose c acts)
+
+-- The end of every step: a failed connection closes once its alert (if any) has completed;
+-- a running one moves CloseQueued → CloseSent, closes when its close_notify has completed and
+-- the peer's side is closed too (or the handshake never completed), and otherwise exposes
+-- the queue when it has grown.
+abbrev pub finish : Conn → List Action → Conn × List Action
+finish c acts =
+    elim c.status [
+      SClosed ↦ (c, acts)
+    | SFailed ↦ cond (eqb (length c.queue) 0)
+                  (conn c.queue c.exposed c.read c.write c.wside c.rside SClosed c.complete, acts ++ (Close ∷ []))
+                  (expose c acts)
+    | SRunning ↦ finish_running (close_progress c) acts
+    ]
+
+-- ── AppSend (§5.5) ───────────────────────────────────────────────────────────────────────
+
+abbrev pub send_records : Conn → List ℕ → List Action → Conn × ℕ × List Action
+send_records c b acts =
+    cond (accept c 23 3 b).1 ((accept c 23 3 b).0, length b, acts)
+      ((fail (accept c 23 3 b).0 80 false acts).0, 0, (fail (accept c 23 3 b).0 80 false acts).1)
+
+-- AppSend b, all or nothing: accepted (|b| consumed, every record sealed now) iff running,
+-- connected, the write side open, a protected write epoch, r + 1 seals left (one stays
+-- reserved for close_notify) and the records fit the queue with the reserved closure record;
+-- otherwise nothing changes and 0 is consumed.
+abbrev pub app_send : Conn → List ℕ → Bool → List Action → Conn × ℕ × List Action
+app_send c b connected acts =
+    cond (not (running c) || (not connected || not (write_open c))) (c, 0, acts)
+      (cond (ltb QUEUE_LIMIT (length b)) (c, 0, acts)
+        (elim c.write [
+          None ↦ (c, 0, acts)
+        | Some w ↦ cond (ltb (seals_left w) (records_for (length b) + 1)) (c, 0, acts)
+                     (cond (not (fits (length c.queue) (length b + SEAL_OVERHEAD * records_for (length b)))) (c, 0, acts)
+                       (send_records c b acts))
+        ]))

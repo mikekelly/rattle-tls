@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin of the engines' record-level core (docs/PLAN-D2.md §4.8 and §5.5), in AnTT
+# (specs/): the actions, the connection's output queue with sealing on acceptance, the
+# exposure and completion of writes, the closure states, the failure rule and AppSend's
+# all-or-nothing acceptance, over D1's record-protection twin (//rfc9846/record). The contracts
+# of //tls/engine:tls_engine cite it. lemmas/ holds its known answers and the §5.5 facts.
+rattle_library(
+    name = "tls_engine_spec",
+    deps = [
+        "//rfc9846/record:rfc9846record",
+        "@rattle//library/std",
+        "@rattle_pki//validate:pki_validate",
+    ],
+    visibility = ["//visibility:public"],
+)

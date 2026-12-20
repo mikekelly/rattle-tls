@@ -40,6 +40,9 @@ MALFORMED = [
     f"open-records {K32} {IV} ", f"open-records {'00' * 31} {IV} 1703030000",
     "frame 2 -", "frame - -", "frame 1", "frame 1 0", "fragment - 00", "fragment 1", "fragment 1 0",
     "hello", "-",
+    "event 0 1797771600 net-eof", "event x 1 net-eof", "event 0 1 net-input", "event 0 1 bogus -",
+    "client-new 00 6578616d706c652e74657374", f"client-new 00 00 {'00' * 32} {'00' * 63} {'00' * 32}",
+    "server-new 00 00 00 00", "log-len 0", "log-len x",
 ]
 ACCEPTED = [
     (f"aes {K32.upper()} {'00' * 16}", GOOD_ANSWER),
@@ -48,6 +51,8 @@ ACCEPTED = [
     (f"derive {S48} - {'00' * 48}", "refused"), (f"seal-records {K32} {IV} ?", "0/16777216"),
     (f"open-records {K32} {IV} x,?", "x 0/0"), ("frame 1 -", "need"), ("fragment 1 -", "-"),
     ("fragment 0 -", "refused"),
+    (f"client-new 00 6578616d706c652e74657374 {'00' * 32} {'00' * 64} {'00' * 32}", "refused"),
+    (f"server-new 00 00 6578616d706c652e74657374 00 {'00' * 32} {'00' * 32} {'00' * 32} 00", "refused"),
 ]
 
 

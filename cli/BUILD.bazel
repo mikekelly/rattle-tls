@@ -1,6 +1,6 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# The test driver, as a proved whole program with every D1 library it calls: its verdict says
+# The test driver, as a proved whole program with every D1 and D2 library it calls: its verdict says
 # that the executable refines the program's MIR. It reads requests on stdin and prints answers.
 rattle_binary(
     name = "tlscli",
@@ -9,7 +9,10 @@ rattle_binary(
         "//gcm:aesgcm",
         "//keys:tls13keys",
         "//record:tls13record",
+        "//tls/engine:tls_engine",
         "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//validate:pki_validate",
     ],
     o3 = True,
     whole_program = True,

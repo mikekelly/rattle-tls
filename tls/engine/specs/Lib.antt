@@ -1,0 +1,59 @@
+-- The engines' I3 vocabulary (docs/PLAN-D2.md §5.1): what the client and the server hold, as
+-- invariants of their states, about this connection's own log, its transcript and its keys,
+-- in the terms of the providers' twins (I1's log entries and CertificateVerify content,
+-- rattle-tls's key schedule and Finished, H5's Finished message).
+
+from RattleGenerated.Prelude use List, None, Some, true, ℕ, ◌++◌, ◌≡◌, ◌×◌
+from native.List use drop, get_elem?
+from Rattle.rattle_http_shared.specs.Sig use Log, entry
+from Rattle.rattle_http_shared.specs.Msg use tls_cv
+from Rattle.rattle_http_shared.types use Sign, TlsServerCv, Verify
+from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
+from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
+from Rattle.tls_msg_spec.specs.Msg use cv_body, handshake_message
+from Rattle.pki_spec.specs.Decode use decode_cert
+from RattleGenerated.Prelude use ⊥
+
+-- I3 client (1)(c), held while awaiting the server Finished: the transcript is T ‖ cvm, where
+-- cvm is the CertificateVerify message, and entry i of this connection's own log is the
+-- `ok = true` verification, under the leaf key `key`, of the CertificateVerify content over
+-- Transcript-Hash(T) (T: ClientHello … Certificate) with the signature s.
+abbrev pub CvOk : Log → List ℕ → List ℕ → ℕ → Type 0
+CvOk log th key i =
+    (T : List ℕ) × (cvm : List ℕ) × (s : List ℕ) × (th ≡ T ++ cvm)
+    × (get_elem? log.entries i ≡ Some (entry Verify TlsServerCv key (tls_cv (transcript_hash T)) s true))
+
+-- I3 client (1)(c), (1)(d) and (2), held once Connected: as CvOk, and then the server
+-- Finished sfin, whose verify_data is verify_data_h(fk_s, TH_cv), and our Finished cfin,
+-- H5's Finished message under fk_c over the transcript through the server Finished.
+abbrev pub DoneOk : Log → List ℕ → List ℕ → ℕ → List ℕ → List ℕ → Type 0
+DoneOk log th key i fk_s fk_c =
+    (T : List ℕ) × (cvm : List ℕ) × (sfin : List ℕ) × (cfin : List ℕ) × (s : List ℕ)
+    × (th ≡ T ++ cvm ++ sfin ++ cfin)
+    × (get_elem? log.entries i ≡ Some (entry Verify TlsServerCv key (tls_cv (transcript_hash T)) s true))
+    × (drop 4 sfin ≡ verify_data_h fk_s (transcript_hash (T ++ cvm)))
+    × (cfin ≡ finished_message fk_c (T ++ cvm ++ sfin))
+
+-- The server mirror, held from its flight on: the transcript is T ‖ cvm ‖ rest, and entry i of
+-- its own log is the `ok = true` signature by the configured key `key` of the
+-- CertificateVerify content over Transcript-Hash(T) (T: ClientHello … Certificate), s, and cvm
+-- is the CertificateVerify message carrying s.
+abbrev pub SignOk : Log → List ℕ → List ℕ → ℕ → Type 0
+SignOk log th key i =
+    (T : List ℕ) × (cvm : List ℕ) × (rest : List ℕ) × (s : List ℕ) × (th ≡ T ++ cvm ++ rest)
+    × (get_elem? log.entries i ≡ Some (entry Sign TlsServerCv key (tls_cv (transcript_hash T)) s true))
+    × (handshake_message 15 (cv_body s) ≡ Some cvm)
+
+-- The server, once Connected: the client Finished cfin ends the transcript and its
+-- verify_data is verify_data_h(fk_c, Transcript-Hash through the server Finished).
+abbrev pub ClientFinOk : List ℕ → List ℕ → Type 0
+ClientFinOk th fk_c =
+    (T : List ℕ) × (cfin : List ℕ) × (th ≡ T ++ cfin) × (drop 4 cfin ≡ verify_data_h fk_c (transcript_hash T))
+
+-- The server's configuration invariant (PLAN-D2 §5.1: "the configured TlsLeafKey, whose public
+-- key is the SPKI key of the leaf actually serialized"): the leaf decodes as a profile
+-- certificate (rattle-pki's exact decoder) whose subject key is ML-DSA-65 and is `key`, and
+-- whose signature algorithm is ML-DSA-87 (the certificate signature scheme 0x0906).
+abbrev pub ConfigOk : List ℕ → List ℕ → Type 0
+ConfigOk leaf key =
+    elim (decode_cert leaf) [ None ↦ ⊥ | Some t ↦ (t.0.key ≡ key) × (t.0.key_alg ≡ 65) × (t.1 ≡ 87) ]

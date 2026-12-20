@@ -1,0 +1,1096 @@
+//! The sans-IO TLS 1.3 client and server engines of the phase-1 profile (I3; docs/PLAN-D2.md
+//! §4.6–§4.9 and §5).
+//!
+//! - `Client::new(cfg, log, entropy)` builds the ClientHello and queues it (plaintext, legacy
+//!   version 0x0301); `Server::new(cfg, log, entropy)` queues nothing.
+//! - `step(ev, now)` processes one event and returns the bytes it consumed and its actions, in
+//!   order. `NetInput(b)` consumes whole records only (the driver presents the rest again with
+//!   more bytes; a step that completes the handshake stops after that record without
+//!   `NeedInput`, so a driver steps again at once with the unconsumed rest); `AppSend(b)` consumes |b| or 0 (all or nothing); the others consume 0.
+//! - `output()` is the queue of generated, not yet completed bytes. `NetWrite(n)`: the first n
+//!   bytes of `output()` may be written now (n is the whole queue; it is emitted whenever the
+//!   queue has grown); `NetWriteCompleted(k)` reports that the first k of them were written
+//!   (k at most the exposed length; a larger k is a driver error and fails the connection).
+//!   A driver should step once with `NetInput(&[])` after `new` to receive the first
+//!   `NetWrite` (the client's ClientHello).
+//! - `Fail(a)`: the connection failed, deciding alert a (sent iff a `NetWrite` follows in the
+//!   same step); for a failure that calls for no alert, a is the peer's fatal alert, 0 for a
+//!   transport EOF before the handshake completed, or 80 for a local failure. `Close` follows
+//!   once the closure output (our close_notify or the fatal alert) has completed, or at once.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Model;
+
+ghost { use Rattle.tls_engine_spec.specs.Conn as sp };
+ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
+ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
+
+pub mod conn;
+
+use conn::{new_conn, Conn, ReadSide, Verdict};
+use pki_validate::{TrustAnchor, ValidatedPeer};
+use rattle_http_shared::keys::{Rnd32, Sig65, TlsLeafKey};
+use tls_hscrypto::{AppSecrets, HandshakeSecrets, Transcript};
+use tls_accept::{Phase, Role};
+use tls_rec::{Inner, Outer, PlainRecord, Reassembler};
+use rattle_http_shared::sig::CryptoLog;
+use tls13record::{split_record, Framing, OpenError, Protection};
+
+/// What happened outside the engine.
+pub enum TlsEvent<'a> {
+    /// Bytes received from the transport; whole records are consumed, the rest is left.
+    NetInput(&'a [u8]),
+    /// The transport reported end of input.
+    NetEof,
+    /// The transport wrote this many of the exposed bytes.
+    NetWriteCompleted(usize),
+    /// The application asks to send these bytes (all or nothing).
+    AppSend(&'a [u8]),
+    /// The application closes its write side.
+    AppClose,
+}
+
+/// Which end of the connection.
+#[derive(Clone, Copy)]
+pub enum TlsRole {
+    Client,
+    Server,
+}
+
+impl Model for TlsRole {
+    ghost Value = { sp.Role };
+    ghost Client = { sp.Client };
+    ghost Server = { sp.Server };
+}
+
+/// The facts of a completed handshake (§5.1's provenance table). Only the engines make one.
+#[derive(Drop)]
+pub struct HandshakeFacts {
+    role: TlsRole,
+    version: u16,
+    suite: u16,
+    group: u16,
+    cv_scheme: u16,
+    cert_scheme: u16,
+    alpn: Vec<u8>,
+    sni: Vec<u8>,
+    peer: Option<ValidatedPeer>,
+    cv_index: usize,
+}
+
+impl Model for HandshakeFacts {
+    ghost Value = { sp.Facts };
+    ghost HandshakeFacts = {
+        λ role version suite group cv_scheme cert_scheme alpn sni peer cv_index.
+            sp.facts role version suite group cv_scheme cert_scheme alpn sni peer cv_index
+    };
+}
+
+impl HandshakeFacts {
+    pub fn role(&self) -> TlsRole {
+        self.role
+    }
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+    pub fn suite(&self) -> u16 {
+        self.suite
+    }
+    pub fn group(&self) -> u16 {
+        self.group
+    }
+    pub fn cv_scheme(&self) -> u16 {
+        self.cv_scheme
+    }
+    pub fn cert_scheme(&self) -> u16 {
+        self.cert_scheme
+    }
+    pub fn alpn(&self) -> &[u8] {
+        self.alpn.as_slice()
+    }
+    pub fn sni(&self) -> &[u8] {
+        self.sni.as_slice()
+    }
+    /// The client's validated server (None for the server).
+    pub fn peer(&self) -> &Option<ValidatedPeer> {
+        &self.peer
+    }
+    /// The index in this connection's log of the CertificateVerify entry: the client's `ok`
+    /// verification, or the server's signature.
+    pub fn cv_index(&self) -> usize {
+        self.cv_index
+    }
+}
+
+/// What the engine asks of its driver, in order.
+#[derive(Drop)]
+pub enum TlsAction {
+    NeedInput,
+    NetWrite(usize),
+    HandshakeComplete(HandshakeFacts),
+    AppData(Vec<u8>),
+    AppEof { close_notify: bool },
+    Close,
+    Fail(u8),
+}
+
+impl Model for TlsAction {
+    ghost Value = { sp.Action };
+    ghost NeedInput = { sp.NeedInput };
+    ghost NetWrite = { λ n. sp.NetWrite n };
+    ghost HandshakeComplete = { λ f. sp.HandshakeComplete f };
+    ghost AppData = { λ d. sp.AppData d };
+    ghost AppEof = { λ close_notify. sp.AppEof close_notify };
+    ghost Close = { sp.Close };
+    ghost Fail = { λ a. sp.Fail a };
+}
+
+/// One step's outcome.
+#[derive(Drop)]
+pub struct Step {
+    pub consumed: usize,
+    pub actions: Vec<TlsAction>,
+}
+
+/// The client's entropy: the ClientHello random, the ML-KEM-768 seed d ‖ z and the X25519
+/// secret.
+#[derive(Clone, Copy)]
+pub struct ClientEntropy {
+    pub random: [u8; 32],
+    pub mlkem_seed: [u8; 64],
+    pub x25519: [u8; 32],
+}
+
+/// The server's entropy: the ServerHello random, ML-KEM-768's encapsulation randomness, the
+/// X25519 secret and the CertificateVerify signing randomness.
+#[derive(Drop)]
+pub struct ServerEntropy {
+    pub random: [u8; 32],
+    pub mlkem_m: [u8; 32],
+    pub x25519: [u8; 32],
+    pub cv_rnd: Rnd32,
+}
+
+/// The client's fixed configuration: the trust anchor and the expected server name
+/// (canonical DNS name bytes), which is also the SNI it sends.
+#[derive(Drop)]
+pub struct ClientConfig {
+    anchor: TrustAnchor,
+    expected: Vec<u8>,
+}
+
+impl ClientConfig {
+    /// None if `expected` is not a canonical DNS name.
+    pub fn new(anchor: TrustAnchor, expected: &[u8]) -> Option<ClientConfig> {
+        if !rattle_http_shared::dns::is_canonical(expected) {
+            return None;
+        }
+        let mut name = Vec::new();
+        name.extend_from_slice(expected);
+        Some(ClientConfig { anchor, expected: name })
+    }
+}
+
+/// The server's fixed configuration: the chain [leaf, intermediate] (DER), the leaf's key and
+/// the server's canonical name. Its invariant, checked by `new`: the key's public key is the
+/// leaf's SubjectPublicKeyInfo key (ML-DSA-65), and the leaf is signed by ML-DSA-87.
+#[derive(Drop)]
+pub struct ServerConfig {
+    leaf: Vec<u8>,
+    intermediate: Vec<u8>,
+    key: TlsLeafKey,
+    name: Vec<u8>,
+    ghost spki: { specs.ConfigOk leaf key },
+}
+
+/// Whether two byte strings are equal.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    'scan: while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn copy(b: &[u8]) -> Vec<u8>
+    ensures { result ≡ b.now }
+{
+    let mut v = Vec::new();
+    v.extend_from_slice(b);
+    v
+}
+
+impl ServerConfig {
+    /// None unless the leaf decodes as a profile certificate whose ML-DSA-65 key is `key`'s
+    /// public key and whose signature is ML-DSA-87, each DER is at most 8,192 bytes, and
+    /// `name` is a canonical DNS name.
+    #[partial]
+    pub fn new(leaf: &[u8], intermediate: &[u8], key: TlsLeafKey, name: &[u8]) -> Option<ServerConfig> {
+        if leaf.len() > 8192 || intermediate.len() > 8192 || leaf.len() == 0 || intermediate.len() == 0 {
+            return None;
+        }
+        if !rattle_http_shared::dns::is_canonical(name) {
+            return None;
+        }
+        match pki_decode::decode_cert(leaf) {
+            None => None,
+            Some((tbs, alg, _sig)) => {
+                let public = key.public_key().to_bytes();
+                if tbs.key_alg() == 65 && alg == 87 && tbs.key() == &public[..] {
+                    Some(ServerConfig { leaf: copy(leaf), intermediate: copy(intermediate), key, name: copy(name) })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+
+/// What a handshake message decided.
+#[derive(Clone, Copy)]
+enum Handled {
+    Go,
+    Fatal(u8),
+}
+
+/// What a record carried, after stage 1.
+#[derive(Drop)]
+enum Item {
+    Handshake(Vec<u8>),
+    Alert(u8),
+    AppData(Vec<u8>),
+    Nothing,
+    Fail(Verdict),
+}
+
+#[derive(Drop)]
+struct ClientState {
+    phase: Phase,
+    log: CryptoLog,
+    th: Transcript,
+    cfg: ClientConfig,
+    private: [u8; 2432],
+    hs: Option<HandshakeSecrets>,
+    peer: Option<ValidatedPeer>,
+    peer_key: Vec<u8>,
+    cv_index: usize,
+    version: u16,
+    suite: u16,
+    group: u16,
+    cv_scheme: u16,
+    alpn: Vec<u8>,
+    ghost keys: {
+        elim hs [
+          None ↦ ⊤
+        | Some h ↦ (h.server_finished ≡ rfc.finished_key h.server) × (h.client_finished ≡ rfc.finished_key h.client)
+        ]
+    },
+    ghost verified: {
+        phase ≡ acc.AwaitFinished
+        → specs.CvOk log th peer_key cv_index × elim peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ peer_key ]
+    },
+    ghost done: {
+        phase ≡ acc.Connected
+        → elim hs [ None ↦ ⊥ | Some h ↦ specs.DoneOk log th peer_key cv_index h.server_finished h.client_finished ]
+    },
+}
+
+#[derive(Drop)]
+struct ServerState {
+    phase: Phase,
+    log: CryptoLog,
+    th: Transcript,
+    cfg: ServerConfig,
+    entropy: Option<ServerEntropy>,
+    secrets: Option<HandshakeSecrets>,
+    app: Option<AppSecrets>,
+    sni: Vec<u8>,
+    session_id: Vec<u8>,
+    cv_index: usize,
+    ghost keys: {
+        elim secrets [
+          None ↦ ⊤
+        | Some h ↦ (h.server_finished ≡ rfc.finished_key h.server) × (h.client_finished ≡ rfc.finished_key h.client)
+        ]
+    },
+    ghost signed: {
+        phase ≡ acc.AwaitClientFinished
+        → specs.SignOk log th cfg.key cv_index × elim secrets [ None ↦ ⊥ | Some h ↦ ⊤ ]
+    },
+    ghost done: {
+        phase ≡ acc.Connected
+        → specs.SignOk log th cfg.key cv_index
+          × elim secrets [ None ↦ ⊥ | Some h ↦ specs.ClientFinOk th h.client_finished ]
+    },
+}
+
+#[derive(Drop)]
+enum Machine {
+    C(ClientState),
+    S(ServerState),
+}
+
+/// One connection: the record layer, the reassembler, this connection's own log, the
+/// transcript and the role's state.
+#[derive(Drop)]
+struct Engine {
+    conn: Conn,
+    reasm: Reassembler,
+    m: Machine,
+}
+
+impl Engine {
+    fn phase(&self) -> Phase {
+        match &self.m {
+            Machine::C(c) => c.phase,
+            Machine::S(s) => s.phase,
+        }
+    }
+
+    fn role(&self) -> Role {
+        match &self.m {
+            Machine::C(_) => Role::Client,
+            Machine::S(_) => Role::Server,
+        }
+    }
+
+    fn log(&self) -> &CryptoLog {
+        match &self.m {
+            Machine::C(c) => &c.log,
+            Machine::S(s) => &s.log,
+        }
+    }
+
+    fn connected(&self) -> bool {
+        match self.phase() {
+            Phase::Connected => true,
+            _ => false,
+        }
+    }
+
+    /// §4.8: a dummy CCS is dropped after the first ClientHello and before the peer's
+    /// Finished.
+    fn ccs_window(&self) -> bool {
+        match self.phase() {
+            Phase::AwaitClientHello => false,
+            Phase::Connected => false,
+            _ => true,
+        }
+    }
+
+    /// §4.6: whether the message that completes in this phase changes the read key.
+    fn changes_read_key(&self) -> bool {
+        match self.phase() {
+            Phase::AwaitServerHello => true,
+            Phase::AwaitFinished => true,
+            Phase::AwaitClientHello => true,
+            Phase::AwaitClientFinished => true,
+            _ => false,
+        }
+    }
+
+    /// §4.6: the handshake types permitted now.
+    fn permitted(&self) -> Vec<u8> {
+        tls_accept::permitted(self.role(), self.phase())
+    }
+
+    #[partial]
+    fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+        let mut actions: Vec<TlsAction> = Vec::new();
+        let mut consumed: usize = 0;
+        match ev {
+            TlsEvent::NetInput(b) => consumed = self.input(b, now, &mut actions),
+            TlsEvent::NetEof => self.eof(&mut actions),
+            TlsEvent::NetWriteCompleted(k) => self.conn.completed(k, &mut actions),
+            TlsEvent::AppSend(b) => {
+                let c = self.connected();
+                consumed = self.conn.app_send(b, c, &mut actions);
+            }
+            TlsEvent::AppClose => self.conn.queue_close(&mut actions),
+        }
+        self.conn.finish(&mut actions);
+        Step { consumed, actions }
+    }
+
+    /// Transport EOF (§4.8).
+    fn eof(&mut self, actions: &mut Vec<TlsAction>) {
+        if !self.conn.running() {
+            return;
+        }
+        match self.conn.read_side {
+            ReadSide::Open => {
+                if self.conn.complete {
+                    self.conn.read_side = ReadSide::Eof;
+                    actions.push(TlsAction::AppEof { close_notify: false });
+                } else {
+                    self.conn.fail(0, false, actions);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A received alert (§4.8): close_notify closes the peer's write side; user_canceled is
+    /// ignored; anything else is fatal, without an alert of ours.
+    fn alert(&mut self, desc: u8, actions: &mut Vec<TlsAction>) {
+        if desc == 0 {
+            self.conn.read_side = ReadSide::PeerClosed;
+            if self.conn.complete {
+                actions.push(TlsAction::AppEof { close_notify: true });
+            } else {
+                self.conn.queue_close(actions);
+            }
+        } else if desc == 90 {
+        } else {
+            self.conn.fail(desc, false, actions);
+        }
+    }
+
+    /// `NetInput(b)`: whole records, in order, until the bytes run out, the connection fails
+    /// or the read side closes (the rest is then ignored, and consumed).
+    #[partial]
+    fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize {
+        let mut pos: usize = 0;
+        'records: while pos < b.len() {
+            if !self.conn.running() || !self.conn.read_open() {
+                return b.len();
+            }
+            let rest = &b[pos..];
+            match split_record(rest, self.conn.read_protected()) {
+                Framing::NeedMore => break,
+                Framing::Overflow => {
+                    self.conn.fail(22, true, actions);
+                    return b.len();
+                }
+                Framing::Record(n) => {
+                    if n < 5 || n > rest.len() {
+                        self.conn.fail(80, false, actions);
+                        return b.len();
+                    }
+                    pos = pos + n;
+                    let item = self.open(&rest[..n]);
+                    match item {
+                        Item::Handshake(f) => {
+                            let was = self.conn.complete;
+                            self.handshake(f.as_slice(), now, actions);
+                            // A step that completes the handshake ends with that record (so
+                            // that no step both completes and fails); the driver presents the
+                            // rest again.
+                            if !was && self.conn.complete && self.conn.running() {
+                                return pos;
+                            }
+                        }
+                        Item::Alert(d) => self.alert(d, actions),
+                        Item::AppData(d) => {
+                            if d.len() > 0 {
+                                let ph = self.phase();
+                                if is_connected(ph) && self.conn.complete {
+                                    deliver(ph, self.conn.complete, d, actions);
+                                } else {
+                                    self.conn.fail(10, true, actions);
+                                }
+                            }
+                        }
+                        Item::Nothing => {}
+                        Item::Fail(v) => self.conn.apply(v, actions),
+                    }
+                }
+            }
+        }
+        if !self.conn.running() || !self.conn.read_open() {
+            return b.len();
+        }
+        actions.push(TlsAction::NeedInput);
+        pos
+    }
+
+    /// Stage 1 for one whole record (§4.8): plaintext rules and the CCS drop, or the outer
+    /// type, deprotection and the inner type.
+    fn open(&mut self, record: &[u8]) -> Item {
+        if record.len() < 5 {
+            return Item::Fail(Verdict::Silent(80));
+        }
+        let header: [u8; 5] = [record[0], record[1], record[2], record[3], record[4]];
+        let body = &record[5..];
+        let window = self.ccs_window();
+        let connected = self.connected();
+        let partial = self.reasm.partial();
+        match &mut self.conn.read {
+            None => match tls_rec::classify_plaintext(&header, body, window) {
+                PlainRecord::Handshake(f) => Item::Handshake(f),
+                PlainRecord::Alert(_, d) => {
+                    if partial {
+                        Item::Fail(Verdict::Fatal(10))
+                    } else {
+                        Item::Alert(d)
+                    }
+                }
+                PlainRecord::DropCcs => Item::Nothing,
+                PlainRecord::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+            },
+            Some(p) => match tls_rec::classify_protected_outer(&header, body, window) {
+                Outer::DropCcs => Item::Nothing,
+                Outer::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+                Outer::Open => match p.open(&header, body) {
+                    Err(OpenError::Alert(a)) => Item::Fail(Verdict::Fatal(a.code())),
+                    Err(OpenError::Closed) => Item::Fail(Verdict::Silent(80)),
+                    Err(OpenError::Exhausted) => Item::Fail(Verdict::Silent(80)),
+                    Ok((ctype, content)) => match tls_rec::classify_inner(ctype, content.as_slice(), connected, partial) {
+                        Inner::Handshake(c) => Item::Handshake(c),
+                        Inner::Alert(_, d) => {
+                            if partial {
+                                Item::Fail(Verdict::Fatal(10))
+                            } else {
+                                Item::Alert(d)
+                            }
+                        }
+                        Inner::AppData(d) => Item::AppData(d),
+                        Inner::Refuse(a) => Item::Fail(Verdict::Fatal(a)),
+                    },
+                },
+            },
+        }
+    }
+
+    /// Stage 2 for one record's handshake content (§4.0, §4.6, §4.8): each byte goes through
+    /// the reassembler under the types permitted at that point, so that a phase change between
+    /// two messages of one record changes the permitted set at the right byte; a message that
+    /// changes the read key must end its record.
+    #[partial]
+    fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>) {
+        // §4.8: once our write side has left Open before the handshake completed, the
+        // handshake is abandoned in order: no further handshake output, and its messages are
+        // ignored until the closure completes.
+        if !self.conn.complete && !self.conn.write_open() {
+            return;
+        }
+        let mut i: usize = 0;
+        'messages: while i < f.len() {
+            let permitted = self.permitted();
+            let (k, done) = match self.reasm.push_one(&f[i..], permitted.as_slice()) {
+                Ok(r) => r,
+                Err(a) => {
+                    self.conn.fail(a, true, actions);
+                    return;
+                }
+            };
+            if k == 0 || k > f.len() - i {
+                self.conn.fail(80, false, actions);
+                return;
+            }
+            i = i + k;
+            match done {
+                None => {}
+                Some((typ, bytes)) => {
+                    if self.changes_read_key() && (i < f.len() || !self.reasm.at_record_end_is_empty()) {
+                        self.conn.fail(10, true, actions);
+                        return;
+                    }
+                    match self.message(typ, bytes.as_slice(), now, actions) {
+                        Handled::Go => {}
+                        Handled::Fatal(a) => {
+                            self.conn.fail(a, true, actions);
+                            return;
+                        }
+                    }
+                    if !self.conn.running() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// One whole handshake message (header included) of a permitted type.
+    #[partial]
+    fn message(&mut self, typ: u8, msg: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> Handled {
+        if msg.len() < 4 {
+            return Handled::Fatal(80);
+        }
+        let body = &msg[4..];
+        match &mut self.m {
+            Machine::C(c) => client_message(c, &mut self.conn, typ, msg, body, now, actions),
+            Machine::S(s) => server_message(s, &mut self.conn, typ, msg, body, actions),
+        }
+    }
+}
+
+/// A handshake message: header and body, or None if the body is absent or too long.
+fn hs_message(typ: u8, body: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match body {
+        None => None,
+        Some(b) => tls_msg::handshake_message(typ, b.as_slice()),
+    }
+}
+
+fn protection(key: &[u8; 32], iv: &[u8; 12]) -> Protection {
+    Protection::new(key, iv)
+}
+
+/// The selected (version, group) of an accepted ServerHello: its supported_versions and
+/// key_share extensions (PLAN-D2 §5.1's provenance), or the alert if either is missing or
+/// malformed (unreachable once `client_accept_sh` has accepted it).
+fn sh_selection(sh: &tls_msg::ServerHello) -> Result<(u16, u16), u8> {
+    let exts = match &sh.extensions {
+        None => return Err(70),
+        Some(e) => e,
+    };
+    let version = match tls_msg::find_extension(exts.as_slice(), 43) {
+        None => return Err(70),
+        Some(b) => match tls_msg::supported_version_sh(b.as_slice()) {
+            Ok(v) => v,
+            Err(a) => return Err(a),
+        },
+    };
+    let group = match tls_msg::find_extension(exts.as_slice(), 51) {
+        None => return Err(109),
+        Some(b) => match tls_msg::key_share_sh(b.as_slice()) {
+            Ok((g, _)) => g,
+            Err(a) => return Err(a),
+        },
+    };
+    Ok((version, group))
+}
+
+/// The protocol that an accepted EncryptedExtensions selected (its one ALPN name).
+fn ee_alpn(ee: &[(u16, Vec<u8>)]) -> Result<Vec<u8>, u8> {
+    match tls_msg::find_extension(ee, 16) {
+        None => Err(109),
+        Some(b) => match tls_msg::alpn(b.as_slice()) {
+            Err(a) => Err(a),
+            Ok(names) => {
+                if names.len() != 1 {
+                    return Err(50);
+                }
+                Ok(copy(names[0].as_slice()))
+            }
+        },
+    }
+}
+
+/// Whether `p` is `Connected`.
+fn is_connected(p: Phase) -> bool
+    ensures { (result ≡ true) ↔ (p ≡ acc.Connected) }
+{
+    match p {
+        Phase::Connected => true,
+        _ => false,
+    }
+}
+
+/// The only place that emits `AppData` (I3 (3)): its precondition is that the connection is
+/// `Connected` and has emitted `HandshakeComplete`.
+fn deliver(phase: Phase, complete: bool, d: Vec<u8>, actions: &mut Vec<TlsAction>)
+    requires { (phase ≡ acc.Connected) × (complete ≡ true) }
+    ensures { actions.new ≡ actions.old ++ [ sp.AppData d ] }
+{
+    actions.push(TlsAction::AppData(d));
+}
+
+/// The only place that emits the client's `HandshakeComplete`: its precondition ties the facts
+/// to the client's state, whose invariant in `Connected` (`specs.DoneOk`) is I3 (1)(c), (1)(d)
+/// and (2): the facts' CertificateVerify index and the validated peer's leaf key are the ones
+/// that the state's invariant speaks of.
+fn complete_client(phase: Phase, cv_index: usize, peer_key: &[u8], f: HandshakeFacts, actions: &mut Vec<TlsAction>)
+    requires {
+        (phase ≡ acc.Connected) × (f.cv_index ≡ cv_index) × (f.role ≡ sp.Client)
+        × elim f.peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ peer_key.now ]
+    }
+    ensures { actions.new ≡ actions.old ++ [ sp.HandshakeComplete f ] }
+{
+    actions.push(TlsAction::HandshakeComplete(f));
+}
+
+/// The only place that emits the server's `HandshakeComplete`: its precondition ties the facts
+/// to the server's state, whose invariant in `Connected` (`specs.SignOk`, `specs.ClientFinOk`)
+/// is the server mirror of I3: the CertificateVerify sent is this connection's own `sign_tls_cv`
+/// entry, and the client Finished verified.
+fn complete_server(phase: Phase, cv_index: usize, f: HandshakeFacts, actions: &mut Vec<TlsAction>)
+    requires { (phase ≡ acc.Connected) × (f.cv_index ≡ cv_index) × (f.role ≡ sp.Server) }
+    ensures { actions.new ≡ actions.old ++ [ sp.HandshakeComplete f ] }
+{
+    actions.push(TlsAction::HandshakeComplete(f));
+}
+
+/// The client's handshake (§4.3–§4.5, §4.7), one message at a time.
+#[partial]
+fn client_message(
+    c: &mut ClientState,
+    conn: &mut Conn,
+    typ: u8,
+    msg: &[u8],
+    body: &[u8],
+    now: u64,
+    actions: &mut Vec<TlsAction>,
+) -> Handled {
+    match c.phase {
+        Phase::AwaitServerHello => {
+            if typ != 2 {
+                return Handled::Fatal(10);
+            }
+            let sh = match tls_msg::parse_server_hello(body) {
+                Ok(m) => m,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let share = match tls_accept::client_accept_sh(&sh, &[]) {
+                Ok(s) => s,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let shared = match tls_hscrypto::client_finish(&c.private, &share) {
+                Ok(s) => s,
+                Err(a) => return Handled::Fatal(a),
+            };
+            c.th.absorb(msg);
+            let s = tls_hscrypto::handshake_secrets(&shared, &c.th);
+            conn.read = Some(protection(&s.server_key, &s.server_iv));
+            conn.write = Some(protection(&s.client_key, &s.client_iv));
+            let (version, group) = match sh_selection(&sh) {
+                Ok(vg) => vg,
+                Err(a) => return Handled::Fatal(a),
+            };
+            c.hs = Some(s);
+            c.version = version;
+            c.group = group;
+            c.suite = sh.cipher_suite;
+            c.phase = Phase::AwaitEncryptedExtensions;
+            return Handled::Go;
+        }
+        Phase::AwaitEncryptedExtensions => {
+            if typ != 8 {
+                return Handled::Fatal(10);
+            }
+            let ee = match tls_msg::parse_encrypted_extensions(body) {
+                Ok(m) => m,
+                Err(a) => return Handled::Fatal(a),
+            };
+            match tls_accept::client_accept_ee(ee.as_slice()) {
+                Ok(()) => {}
+                Err(a) => return Handled::Fatal(a),
+            }
+            let alpn = match ee_alpn(ee.as_slice()) {
+                Ok(n) => n,
+                Err(a) => return Handled::Fatal(a),
+            };
+            c.alpn = alpn;
+            c.th.absorb(msg);
+            c.phase = Phase::AwaitCertificate;
+            return Handled::Go;
+        }
+        Phase::AwaitCertificate => {
+            if typ != 11 {
+                return Handled::Fatal(10);
+            }
+            let cert = match tls_msg::parse_certificate(body) {
+                Ok(m) => m,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let chain = match tls_accept::client_accept_cert(&cert) {
+                Ok(ch) => ch,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let peer = match tls_hscrypto::validate_peer(&mut c.log, &c.cfg.anchor, &chain, c.cfg.expected.as_slice(), now) {
+                Ok(p) => p,
+                Err(e) => return Handled::Fatal(tls_accept::validation_alert(e)),
+            };
+            c.th.absorb(msg);
+            c.peer = Some(peer);
+            c.phase = Phase::AwaitCertificateVerify;
+            return Handled::Go;
+        }
+        Phase::AwaitCertificateVerify => {
+            if typ != 15 {
+                return Handled::Fatal(10);
+            }
+            let cv = match tls_msg::parse_certificate_verify(body) {
+                Ok(m) => m,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let signature = match tls_accept::client_accept_cv(&cv) {
+                Ok(s) => Sig65::from_bytes(s),
+                Err(a) => return Handled::Fatal(a),
+            };
+            let (index, key) = match &c.peer {
+                None => return Handled::Fatal(80),
+                Some(p) => match tls_hscrypto::verify_server_cv(&mut c.log, p, &mut c.th, msg, &signature) {
+                    Ok(i) => (i, p.leaf_public().to_vec()),
+                    Err(a) => return Handled::Fatal(a),
+                },
+            };
+            c.cv_index = index;
+            c.peer_key = key;
+            c.cv_scheme = cv.0;
+            c.phase = Phase::AwaitFinished;
+            return Handled::Go;
+        }
+        Phase::AwaitFinished => {
+            if typ != 20 {
+                return Handled::Fatal(10);
+            }
+            let hs = match &c.hs {
+                None => return Handled::Fatal(80),
+                Some(h) => h,
+            };
+            match tls_hscrypto::verify_finished_message(&hs.server_finished, &mut c.th, msg) {
+                Ok(()) => {}
+                Err(a) => return Handled::Fatal(a),
+            }
+            let app = tls_hscrypto::app_secrets(hs, &c.th);
+            let fin = tls_hscrypto::finished_message(&hs.client_finished, &mut c.th);
+            if !conn.accept(22, 3, fin.as_slice()) {
+                // A local failure (the queue refused our Finished): the connection fails; the
+                // state leaves the handshake's phases (AwaitClientHello is no client phase and
+                // permits nothing), so no invariant of AwaitFinished is claimed for it.
+                c.phase = Phase::AwaitClientHello;
+                return Handled::Fatal(80);
+            }
+            conn.write = Some(protection(&app.client_key, &app.client_iv));
+            conn.read = Some(protection(&app.server_key, &app.server_iv));
+            c.phase = Phase::Connected;
+            conn.complete = true;
+            let peer = c.peer.take();
+            let facts = HandshakeFacts {
+                role: TlsRole::Client,
+                version: c.version,
+                suite: c.suite,
+                group: c.group,
+                cv_scheme: c.cv_scheme,
+                cert_scheme: 0x0906,
+                alpn: copy(c.alpn.as_slice()),
+                sni: copy(c.cfg.expected.as_slice()),
+                peer,
+                cv_index: c.cv_index,
+            };
+            complete_client(c.phase, c.cv_index, c.peer_key.as_slice(), facts, actions);
+            return Handled::Go;
+        }
+        Phase::Connected => {
+            if typ != 4 {
+                return Handled::Fatal(10);
+            }
+            match tls_msg::parse_new_session_ticket(body) {
+                Ok(()) => return Handled::Go,
+                Err(a) => return Handled::Fatal(a),
+            }
+        }
+        _ => return Handled::Fatal(10),
+    }
+}
+
+/// The server's handshake (§4.2, §4.5, §4.9), one message at a time.
+#[partial]
+fn server_message(
+    s: &mut ServerState,
+    conn: &mut Conn,
+    typ: u8,
+    msg: &[u8],
+    body: &[u8],
+    actions: &mut Vec<TlsAction>,
+) -> Handled {
+    match s.phase {
+        Phase::AwaitClientHello => {
+            if typ != 1 {
+                return Handled::Fatal(10);
+            }
+            let ch = match tls_msg::parse_client_hello(body) {
+                Ok(m) => m,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let sel = match tls_accept::server_accept(&ch, s.cfg.name.as_slice()) {
+                Ok(x) => x,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let e = match s.entropy.take() {
+                None => return Handled::Fatal(80),
+                Some(e) => e,
+            };
+            let ServerEntropy { random, mlkem_m, x25519, cv_rnd } = e;
+            // The whole flight is computed and signed before any of it is queued (§4.5).
+            s.th.absorb(msg);
+            let hello = match tls_hscrypto::server_hello(&mut s.th, &random, sel.session_id.as_slice(), &sel.share, &mlkem_m, &x25519) {
+                Ok(o) => o,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let auth = match tls_hscrypto::server_auth(&mut s.log, &mut s.th, &hello.secrets, &s.cfg.key, s.cfg.leaf.as_slice(), s.cfg.intermediate.as_slice(), cv_rnd) {
+                Ok(o) => o,
+                Err(a) => return Handled::Fatal(a),
+            };
+            let app = tls_hscrypto::app_secrets(&hello.secrets, &s.th);
+            // Queue: ServerHello (plaintext), the dummy CCS iff the session id is non-empty,
+            // then EE, Certificate, CV and Finished under the server handshake key.
+            if !conn.accept(22, 3, hello.message.as_slice()) {
+                return Handled::Fatal(80);
+            }
+            if sel.session_id.len() > 0 {
+                let ccs = [1u8];
+                if !conn.accept(20, 3, &ccs) {
+                    return Handled::Fatal(80);
+                }
+            }
+            conn.write = Some(protection(&hello.secrets.server_key, &hello.secrets.server_iv));
+            if !conn.accept(22, 3, auth.encrypted_extensions.as_slice())
+                || !conn.accept(22, 3, auth.certificate.as_slice())
+                || !conn.accept(22, 3, auth.certificate_verify.as_slice())
+                || !conn.accept(22, 3, auth.finished.as_slice())
+            {
+                return Handled::Fatal(80);
+            }
+            conn.write = Some(protection(&app.server_key, &app.server_iv));
+            conn.read = Some(protection(&hello.secrets.client_key, &hello.secrets.client_iv));
+            s.secrets = Some(hello.secrets);
+            s.app = Some(app);
+            s.sni = sel.name;
+            s.session_id = sel.session_id;
+            s.cv_index = auth.cv_index;
+            s.phase = Phase::AwaitClientFinished;
+            return Handled::Go;
+        }
+        Phase::AwaitClientFinished => {
+            if typ != 20 {
+                return Handled::Fatal(10);
+            }
+            let secrets = match &s.secrets {
+                None => return Handled::Fatal(80),
+                Some(x) => x,
+            };
+            let app = match &s.app {
+                None => return Handled::Fatal(80),
+                Some(a) => a,
+            };
+            match tls_hscrypto::verify_finished_message(&secrets.client_finished, &mut s.th, msg) {
+                Ok(()) => {}
+                Err(a) => return Handled::Fatal(a),
+            }
+            conn.read = Some(protection(&app.client_key, &app.client_iv));
+            s.phase = Phase::Connected;
+            conn.complete = true;
+            let facts = HandshakeFacts {
+                role: TlsRole::Server,
+                version: 0x0304,
+                suite: 0x1302,
+                group: 0x11EC,
+                cv_scheme: 0x0905,
+                cert_scheme: 0x0906,
+                alpn: copy(b"http/1.1"),
+                sni: copy(s.sni.as_slice()),
+                peer: None,
+                cv_index: s.cv_index,
+            };
+            complete_server(s.phase, s.cv_index, facts, actions);
+            return Handled::Go;
+        }
+        _ => return Handled::Fatal(10),
+    }
+}
+
+/// The client engine.
+#[derive(Drop)]
+pub struct Client {
+    e: Engine,
+}
+
+impl Client {
+    /// A client under `cfg`, owning `log`; its ClientHello (§4.9) is queued.
+    #[partial]
+    pub fn new(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy) -> Client {
+        let kex = tls_hscrypto::client_share(&e.mlkem_seed, &e.x25519);
+        let mut th = Transcript::new();
+        let mut conn = new_conn();
+        match hs_message(1, tls_msg::client_hello(&e.random, &kex.share, cfg.expected.as_slice())) {
+            None => conn.fail(80, true, &mut Vec::new()),
+            Some(ch) => {
+                th.absorb(ch.as_slice());
+                if !conn.accept(22, 1, ch.as_slice()) {
+                    conn.fail(80, true, &mut Vec::new());
+                }
+            }
+        }
+        Client {
+            e: Engine {
+                conn,
+                reasm: Reassembler::new(),
+                m: Machine::C(ClientState {
+                    phase: Phase::AwaitServerHello,
+                    log,
+                    th,
+                    cfg,
+                    private: kex.private,
+                    hs: None,
+                    peer: None,
+                    peer_key: Vec::new(),
+                    cv_index: 0,
+                    version: 0,
+                    suite: 0,
+                    group: 0,
+                    cv_scheme: 0,
+                    alpn: Vec::new(),
+                }),
+            },
+        }
+    }
+
+    #[partial]
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+        self.e.step(ev, now)
+    }
+
+    /// The queue: generated bytes not yet completed; `NetWrite(n)` exposes its first n.
+    pub fn output(&self) -> &[u8] {
+        self.e.conn.queue.as_slice()
+    }
+
+    pub fn log(&self) -> &CryptoLog {
+        self.e.log()
+    }
+}
+
+/// The server engine.
+#[derive(Drop)]
+pub struct Server {
+    e: Engine,
+}
+
+impl Server {
+    /// A server under `cfg`, owning `log`, awaiting a ClientHello.
+    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server {
+        Server {
+            e: Engine {
+                conn: new_conn(),
+                reasm: Reassembler::new(),
+                m: Machine::S(ServerState {
+                    phase: Phase::AwaitClientHello,
+                    log,
+                    th: Transcript::new(),
+                    cfg,
+                    entropy: Some(e),
+                    secrets: None,
+                    app: None,
+                    sni: Vec::new(),
+                    session_id: Vec::new(),
+                    cv_index: 0,
+                }),
+            },
+        }
+    }
+
+    #[partial]
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step {
+        self.e.step(ev, now)
+    }
+
+    pub fn output(&self) -> &[u8] {
+        self.e.conn.queue.as_slice()
+    }
+
+    pub fn log(&self) -> &CryptoLog {
+        self.e.log()
+    }
+}

@@ -39,6 +39,21 @@
 //!   `overflow`;
 //! - `fragment N STREAM`: `fragment`, the pieces split by `,` (`-` for none), or `refused`.
 //!
+//! D2's engines, as persistent sessions numbered from 0 in order of creation:
+//! - `client-new ROOT NAME RANDOM MLKEM-SEED X25519` (the root certificate's DER, the expected
+//!   DNS name as ASCII hex, 32, 64 and 32 bytes of entropy supplied by the caller): a
+//!   `tls_engine::Client` with a fresh `CryptoLog`; its id, or `refused`;
+//! - `server-new LEAF INTERMEDIATE NAME KEY-SEED RANDOM MLKEM-M X25519 CV-SEED`: a
+//!   `tls_engine::Server` whose TLS leaf key is `generate_tls_leaf` from the fixture seed named
+//!   KEY-SEED (a separate log) and whose CertificateVerify randomness is the first draw of the
+//!   fixture seed CV-SEED; its id, or `refused`. Fixture entropy only: this is a test driver;
+//! - `event ID NOW net-input BYTES | net-eof | write-completed K | app-send BYTES | app-close`:
+//!   one `step`, answered with the consumed length and the actions, split by spaces: `need`,
+//!   `write:BYTES` (the queue's first n bytes, which the caller writes and then reports with
+//!   `write-completed n`), `complete:ROLE:VERSION:SUITE:GROUP:CV:CERT:ALPN:SNI:CVINDEX`,
+//!   `data:BYTES`, `eof:0|1`, `close`, `fail:ALERT`;
+//! - `log-len ID`: the number of entries in that session's `CryptoLog`.
+//!
 //! Empty lines are skipped. At a malformed line it stops, with exit status 2. The input is UTF-8
 //! text: a line that is not valid UTF-8 is an input error, like any other, and gives status 1,
 //! as does an output error.
@@ -174,6 +189,21 @@ mod text {
                 return None;
             }
             n = n * 10 + (c - b'0') as usize;
+        }
+        Some(n)
+    }
+
+    /// A decimal number below 10^18 (a time in seconds).
+    pub fn number64(text: &[u8]) -> Option<u64> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut n: u64 = 0;
+        for &c in text {
+            if c < b'0' || c > b'9' || n >= 100_000_000_000_000_000 {
+                return None;
+            }
+            n = n * 10 + (c - b'0') as u64;
         }
         Some(n)
     }
@@ -423,6 +453,229 @@ mod records {
     }
 }
 
+/// D2's engines as persistent sessions (one per connection), driven one event per request.
+mod sessions {
+    use super::text;
+    use rattle_http_shared::keys::{Entropy, FixtureEntropy};
+    use rattle_http_shared::sig::{generate_tls_leaf, new_log, LogIds};
+    use tls_engine::{Client, ClientConfig, ClientEntropy, Server, ServerConfig, ServerEntropy, Step, TlsAction, TlsEvent, TlsRole};
+
+    #[derive(Drop)]
+    pub enum Session {
+        C(Client),
+        S(Server),
+    }
+
+    #[derive(Drop)]
+    pub struct Sessions {
+        pub ids: LogIds,
+        pub list: Vec<Session>,
+    }
+
+    /// A new client session; its id, or None if the anchor or the name is refused.
+    #[partial]
+    pub fn client_new(st: &mut Sessions, root: &[u8], name: &[u8], random: [u8; 32], mlkem_seed: [u8; 64], x25519: [u8; 32]) -> Option<usize> {
+        let anchor = pki_validate::anchor_from_root(root)?;
+        let cfg = ClientConfig::new(anchor, name)?;
+        let log = new_log(&mut st.ids);
+        let e = ClientEntropy { random, mlkem_seed, x25519 };
+        let c = Client::new(cfg, log, e);
+        st.list.push(Session::C(c));
+        Some(st.list.len() - 1)
+    }
+
+    /// A new server session for the chain [leaf, intermediate], whose key is the TLS leaf key
+    /// generated from the fixture seed named `key_seed` (as rattle-pki's fixtures make theirs),
+    /// and whose CertificateVerify randomness is the first draw of the fixture seed `cv_seed`.
+    #[partial]
+    pub fn server_new(st: &mut Sessions, leaf: &[u8], intermediate: &[u8], name: &[u8], key_seed: &[u8], random: [u8; 32], mlkem_m: [u8; 32], x25519: [u8; 32], cv_seed: &[u8]) -> Option<usize> {
+        let mut klog = new_log(&mut st.ids);
+        let mut fe = FixtureEntropy::new(key_seed);
+        let key = generate_tls_leaf(&mut klog, &mut fe)?;
+        let cfg = ServerConfig::new(leaf, intermediate, key, name)?;
+        let mut ce = FixtureEntropy::new(cv_seed);
+        let cv_rnd = ce.draw()?;
+        let log = new_log(&mut st.ids);
+        let e = ServerEntropy { random, mlkem_m, x25519, cv_rnd };
+        let srv = Server::new(cfg, log, e);
+        st.list.push(Session::S(srv));
+        Some(st.list.len() - 1)
+    }
+
+    fn push_u16(out: &mut Vec<u8>, v: u16) {
+        text::push_number(out, v as u64);
+    }
+
+    /// The step's answer: the consumed length, then each action; a `NetWrite(n)` is printed
+    /// with the first n bytes of the queue, which the caller then writes.
+    fn render(out: &mut Vec<u8>, step: &Step, queue: &[u8]) {
+        text::push_number(out, step.consumed as u64);
+        for a in step.actions.as_slice() {
+            out.push(b' ');
+            match a {
+                TlsAction::NeedInput => out.extend_from_slice(b"need"),
+                TlsAction::NetWrite(n) => {
+                    out.extend_from_slice(b"write:");
+                    if *n <= queue.len() {
+                        text::push_field(out, &queue[..*n]);
+                    } else {
+                        out.extend_from_slice(b"?");
+                    }
+                }
+                TlsAction::HandshakeComplete(f) => {
+                    out.extend_from_slice(b"complete:");
+                    match f.role() {
+                        TlsRole::Client => out.extend_from_slice(b"client"),
+                        TlsRole::Server => out.extend_from_slice(b"server"),
+                    }
+                    out.push(b':');
+                    push_u16(out, f.version());
+                    out.push(b':');
+                    push_u16(out, f.suite());
+                    out.push(b':');
+                    push_u16(out, f.group());
+                    out.push(b':');
+                    push_u16(out, f.cv_scheme());
+                    out.push(b':');
+                    push_u16(out, f.cert_scheme());
+                    out.push(b':');
+                    text::push_field(out, f.alpn());
+                    out.push(b':');
+                    text::push_field(out, f.sni());
+                    out.push(b':');
+                    text::push_number(out, f.cv_index() as u64);
+                }
+                TlsAction::AppData(d) => {
+                    out.extend_from_slice(b"data:");
+                    text::push_field(out, d.as_slice());
+                }
+                TlsAction::AppEof { close_notify } => {
+                    if *close_notify {
+                        out.extend_from_slice(b"eof:1");
+                    } else {
+                        out.extend_from_slice(b"eof:0");
+                    }
+                }
+                TlsAction::Close => out.extend_from_slice(b"close"),
+                TlsAction::Fail(alert) => {
+                    out.extend_from_slice(b"fail:");
+                    text::push_number(out, *alert as u64);
+                }
+            }
+        }
+    }
+
+    /// The event that `kind` names (0 net-input `bytes`, 1 net-eof, 2 write-completed `k`,
+    /// 3 app-send `bytes`, 4 app-close).
+    fn make(kind: u8, bytes: &[u8], k: usize) -> TlsEvent {
+        if kind == 0 {
+            TlsEvent::NetInput(bytes)
+        } else if kind == 1 {
+            TlsEvent::NetEof
+        } else if kind == 2 {
+            TlsEvent::NetWriteCompleted(k)
+        } else if kind == 3 {
+            TlsEvent::AppSend(bytes)
+        } else {
+            TlsEvent::AppClose
+        }
+    }
+
+    /// One event to session `id`; None if there is no such session.
+    #[partial]
+    pub fn event(st: &mut Sessions, id: usize, now: u64, kind: u8, bytes: &[u8], k: usize) -> Option<Vec<u8>> {
+        if id >= st.list.len() {
+            return None;
+        }
+        let mut out = Vec::new();
+        match &mut st.list[id] {
+            Session::C(c) => {
+                let step = c.step(make(kind, bytes, k), now);
+                render(&mut out, &step, c.output());
+            }
+            Session::S(srv) => {
+                let step = srv.step(make(kind, bytes, k), now);
+                render(&mut out, &step, srv.output());
+            }
+        }
+        Some(out)
+    }
+
+    /// The number of entries in session `id`'s CryptoLog.
+    pub fn log_len(st: &Sessions, id: usize) -> Option<usize> {
+        if id >= st.list.len() {
+            return None;
+        }
+        match &st.list[id] {
+            Session::C(c) => Some(c.log().len()),
+            Session::S(srv) => Some(srv.log().len()),
+        }
+    }
+}
+
+/// The D2 session commands, or None if the request is not one of them or is malformed.
+#[partial]
+fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Vec<u8>> {
+    if fields.is_empty() {
+        return None;
+    }
+    let name = fields[0].as_slice();
+    let n = fields.len();
+    let mut out = Vec::new();
+    if n == 6 && text::same(name, b"client-new") {
+        let root = text::field(fields[1].as_slice())?;
+        let host = text::field(fields[2].as_slice())?;
+        let random = text::unhex_array::<32>(fields[3].as_slice())?;
+        let seed = text::unhex_array::<64>(fields[4].as_slice())?;
+        let x = text::unhex_array::<32>(fields[5].as_slice())?;
+        match sessions::client_new(st, root.as_slice(), host.as_slice(), random, seed, x) {
+            Some(id) => text::push_number(&mut out, id as u64),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 9 && text::same(name, b"server-new") {
+        let leaf = text::field(fields[1].as_slice())?;
+        let int = text::field(fields[2].as_slice())?;
+        let host = text::field(fields[3].as_slice())?;
+        let key_seed = text::field(fields[4].as_slice())?;
+        let random = text::unhex_array::<32>(fields[5].as_slice())?;
+        let m = text::unhex_array::<32>(fields[6].as_slice())?;
+        let x = text::unhex_array::<32>(fields[7].as_slice())?;
+        let cv_seed = text::field(fields[8].as_slice())?;
+        match sessions::server_new(st, leaf.as_slice(), int.as_slice(), host.as_slice(), key_seed.as_slice(), random, m, x, cv_seed.as_slice()) {
+            Some(id) => text::push_number(&mut out, id as u64),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n >= 4 && text::same(name, b"event") {
+        let id = text::number(fields[1].as_slice())?;
+        let now = text::number64(fields[2].as_slice())?;
+        let kind = fields[3].as_slice();
+        let empty: [u8; 0] = [];
+        if n == 5 && text::same(kind, b"net-input") {
+            let b = text::field(fields[4].as_slice())?;
+            out = sessions::event(st, id, now, 0, b.as_slice(), 0)?;
+        } else if n == 4 && text::same(kind, b"net-eof") {
+            out = sessions::event(st, id, now, 1, &empty, 0)?;
+        } else if n == 5 && text::same(kind, b"write-completed") {
+            let k = text::number(fields[4].as_slice())?;
+            out = sessions::event(st, id, now, 2, &empty, k)?;
+        } else if n == 5 && text::same(kind, b"app-send") {
+            let b = text::field(fields[4].as_slice())?;
+            out = sessions::event(st, id, now, 3, b.as_slice(), 0)?;
+        } else if n == 4 && text::same(kind, b"app-close") {
+            out = sessions::event(st, id, now, 4, &empty, 0)?;
+        } else {
+            return None;
+        }
+    } else if n == 2 && text::same(name, b"log-len") {
+        let id = text::number(fields[1].as_slice())?;
+        let len = sessions::log_len(st, id)?;
+        text::push_number(&mut out, len as u64);
+    } else {
+        return None;
+    }
+    Some(out)
+}
+
 /// The answer to one request, or None if it is malformed.
 fn command(fields: &[Vec<u8>]) -> Option<Vec<u8>> {
     if fields.is_empty() {
@@ -556,7 +809,8 @@ fn command(fields: &[Vec<u8>]) -> Option<Vec<u8>> {
 }
 
 /// The line to print for one line of input, or None if it is malformed.
-fn answer(line: &[u8]) -> Option<Vec<u8>> {
+#[partial]
+fn answer(st: &mut sessions::Sessions, line: &[u8]) -> Option<Vec<u8>> {
     let mut text = line;
     if !text.is_empty() && text[text.len() - 1] == b'\n' {
         text = text.split_at(text.len() - 1).0;
@@ -565,7 +819,10 @@ fn answer(line: &[u8]) -> Option<Vec<u8>> {
         return Some(Vec::new());
     }
     let fields = text::split(text, b' ');
-    let mut out = command(fields.as_slice())?;
+    let mut out = match command(fields.as_slice()) {
+        Some(o) => o,
+        None => session_command(st, fields.as_slice())?,
+    };
     out.push(b'\n');
     Some(out)
 }
@@ -577,7 +834,7 @@ mod serving {
     /// Answers each line until the input ends. Ok(false) if a line was malformed.
     #[unconfined]
     #[partial]
-    pub fn serve() -> io::Result<bool> {
+    pub fn serve(st: &mut super::sessions::Sessions) -> io::Result<bool> {
         let input = io::stdin();
         let mut output = BufWriter::new(io::stdout());
         let mut line = String::new();
@@ -586,7 +843,7 @@ mod serving {
             if input.read_line(&mut line)? == 0 {
                 break;
             }
-            match super::answer(line.as_bytes()) {
+            match super::answer(st, line.as_bytes()) {
                 Some(text) => output.write_all(text.as_slice())?,
                 None => {
                     output.flush()?;
@@ -603,7 +860,12 @@ mod serving {
 #[unconfined]
 #[partial]
 fn main() -> u8 {
-    match serving::serve() {
+    let ids = match rattle_http_shared::sig::LogIds::take() {
+        Some(i) => i,
+        None => return 1,
+    };
+    let mut st = sessions::Sessions { ids, list: Vec::new() };
+    match serving::serve(&mut st) {
         Ok(true) => 0,
         Ok(false) => 2,
         Err(_) => 1,

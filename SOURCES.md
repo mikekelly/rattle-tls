@@ -81,3 +81,39 @@ e8f8f74aafe7a2073afac9b89af1f5da64e6e1efa645600e2f40be74976d224f  third_party/ve
 fd9060c16815f684c38c077728bd88bfa640ce26df987fc64d53fc108f62f3f0  third_party/verilith/aes-tests-vectors.rs
 8b5e17c9c8ace36a8ee33acd35597c2b968a1348330a6dca2849203a4d6e3b37  third_party/verilith/simd-aes.rs
 ```
+
+## D2 (20 December 2026)
+
+- `third_party/ietf/rfc6066.txt` (server_name, §3) and `rfc7301.txt` (ALPN, §3.1), from
+  https://www.rfc-editor.org/rfc/rfcNNNN.txt, read by `tls/msg/spec/specs/Msg.antt`.
+- `testdata/pki/`: rattle-pki's fixtures at rattle-pki `d582498` (MIT, Mike Kelly), copied
+  unchanged: `chain2/` (B's ML-DSA-87/87/65 chain for `example.test` made through I1, with keys
+  from the public fixture seeds `FixtureEntropy("rattle-pki fixture {root,int,leaf,boot}")`) and
+  `chain1/` (OpenSSL-signed chains from the same project); `SOURCES-rattle-pki.md` is rattle-pki's
+  own provenance note for them. The Rattle server rebuilds the `example.test` leaf key from its
+  public seed with the shared crate's `generate_tls_leaf`, and the OpenSSL peers with
+  `openssl genpkey -pkeyopt hexseed:` (tests/peers.py); both give the leaf's SPKI key.
+- `tls/msg/spec/testdata/openssl-pq.hex`: a live OpenSSL 3.5.5 X25519MLKEM768 / ML-DSA session
+  captured by `capture_openssl.py` (in memory, no socket), the source of `tls_msg_spec`'s PQ KATs.
+- Built against the unpublished siblings by `local_path_override`: rattle-http `shared/` at
+  `fbe939b` (F-I1-GATE `e8a359b` plus the additive F-R1 fixes) and rattle-pki `d582498`.
+
+```
+    61d14d150a64ba60cdd462fe8bc309bcebf273b9d49f680b01b0fa582b6581f6  testdata/pki/chain1/boot.der
+    5007083c4ca8c5552fce76123b83500eab44db976d80f28c28962ed5d6784a2b  testdata/pki/chain1/csr.der
+    b3240a6133660ea18bf0eebbf1b77612cff4e73ed2aafed50ab810553f3633a7  testdata/pki/chain1/int.der
+    b633770c6574c312ea5dc2cd2090d610ca4a60fd204b2c4dd5dfed3393ae028d  testdata/pki/chain1/leaf.der
+    51f9765da72700cf65b87fc74133b14139c4eacb137c46337c3dbd98ffcb8ed3  testdata/pki/chain1/o-csr.der
+    f8463c3d71b38b411fff17bc1dfc8b26b3088b8bd108e7483526ff6b2e5b69f8  testdata/pki/chain1/o-int.der
+    b060dba12502a2ef367f7ea6455a39df4069685a7e3967194f95261457b124c0  testdata/pki/chain1/o-leaf.der
+    b6e1bb935b0a33474dbdfe5e2735a7be62400eeeb4da95865f264f1b9ce7edc7  testdata/pki/chain1/o-root.der
+    3f9549e2a9a7127d3cd6c56f446df86338ed1b80c0b74fafcc79f11a7ed1f639  testdata/pki/chain1/root.der
+    a82f094ed3de85ca6cc017038c70c56181d1d9b347191067f5855e0fd85dc0c1  testdata/pki/chain2/boot.der
+    868d7013cf6e15e2cb1a8f79857d274ce22ad9680f1d631d6aa82ac48e6b3983  testdata/pki/chain2/csr.der
+    547eda9537d9870b0e06e19938c9a5c5023b740520b9c62ca25813dbaccf6a83  testdata/pki/chain2/int.der
+    319ad761809beabc714276ac6b1c0500964bce3bdbc879c9f7483f9a92fd2f89  testdata/pki/chain2/leaf.der
+    055ed0b6206989c76692124c8f6ad57d5651e59b1cdbffe154df263f9f8bdb3d  testdata/pki/chain2/root.der
+    ea7fe2162948e238ba5bdacfe4e1d1a8eb3e01cf6b7df02e7eb2126e3ccfcc8d  tls/msg/spec/testdata/openssl-pq.hex
+    6a33cceaa5e1b6518923d9d04ffaa738bad0417806b3c94a995484e140f5cbc0  third_party/ietf/rfc6066.txt
+    ba122aee58871c604c9e98e2c9f81d5042e4056bd497cd41e23ad80fe3123222  third_party/ietf/rfc7301.txt
+```
