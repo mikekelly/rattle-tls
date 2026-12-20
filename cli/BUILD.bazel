@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The test driver, as a proved whole program with every D1 library it calls: its verdict says
+# that the executable refines the program's MIR. It reads requests on stdin and prints answers.
+rattle_binary(
+    name = "tlscli",
+    deps = [
+        "//aes:aes256",
+        "//gcm:aesgcm",
+        "//keys:tls13keys",
+        "//record:tls13record",
+        "@rattle//library/std",
+    ],
+    o3 = True,
+    whole_program = True,
+)

@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tlscli.crate.given use text-push_number-given, text-unhex-given
+from RattleGenerated.Prelude use length, ⊤, ◌%◌, ◌-◌, ◌≡◌, ◌≤◌
+
+-- From rattle-sha2's cli/proofs/Invariants.antt (MIT, Copyright (c) 2026 Mike Kelly).
+-- Pairs of digits: i stays even, and so does the length, so i < length gives i + 1 < length.
+abbrev pub text-unhex {𝓁} : text-unhex-given {𝓁, _}
+text-unhex = record {
+  loop-i = λ now. (now.i % 2 ≡ 0) × (length now.text.now % 2 ≡ 0) × (now.i ≤ length now.text.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+-- Decimal digits, least significant first: `rest` falls to 0; then `k` walks back down the
+-- digits, staying within them.
+abbrev pub text-push_number {𝓁} : text-push_number-given {𝓁, _}
+text-push_number = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. now.rest;
+  loop-k = λ now. now.k ≤ length now.digits;
+  loop-k-measure = λ now. now.k;
+}

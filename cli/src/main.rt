@@ -1,0 +1,610 @@
+//! A test driver for D1 (`aes256`, `aesgcm`, `tls13keys`, `tls13record`), as a proved program.
+//! It links the libraries into a whole program, whose executable Rattle's verdict proves to
+//! refine its MIR. Its own parsing and printing have no functional contract; the tests check
+//! them.
+//!
+//! The `text` module and the serving loop are taken from rattle-sha2's and
+//! rattle-x25519mlkem768's `cli/src/main.rt` (MIT, Copyright (c) 2026 Mike Kelly).
+//!
+//! Each line of input is one request, and gets one line of output. Fields are split by single
+//! spaces. Bytes are hex (an even number of digits, either case), or `-` for no bytes, and are
+//! printed in lowercase hex, `-` for none. N is a decimal below 10^9.
+//! - `aes KEY BLOCK` (32 and 16 bytes): `expand_key`, then `encrypt_block`;
+//! - `aesmct KEY PT`: AESAVS's ECB Monte Carlo test (encrypt), its 100 checkpoints split by
+//!   spaces: 1,000 encryptions per checkpoint, each of the last ciphertext, then the key XOR
+//!   the last 32 bytes of the last two ciphertexts;
+//! - `seal KEY IV AAD PT` (32 and 12 bytes): `aesgcm::seal`, or `refused`;
+//! - `open KEY IV AAD SEALED`: `aesgcm::open`, `ok PT` or `fail`;
+//! - `extract SALT IKM`: `hkdf_extract`;
+//! - `label SECRET LABEL CONTEXT N` (SECRET 48 bytes, N at most 65535): `expand_label` into N
+//!   bytes, or `refused`;
+//! - `derive SECRET LABEL HASH` (48, any, 48 bytes): `derive_secret`, or `refused`;
+//! - `schedule SHARED HELLO FIN` (HELLO and FIN 48-byte transcript hashes): eight secrets, split
+//!   by spaces: early, handshake, client and server handshake traffic, main, client and server
+//!   application traffic, exporter;
+//! - `traffic SECRET`: `traffic_key` and `traffic_iv`, split by a space;
+//! - `finished BASE HASH`: `finished_key` and `verify_data`, split by a space;
+//! - `verify-finished KEY HASH RECEIVED`: `verify_finished`, `true` or `false`;
+//! - `update SECRET`: `next_traffic_secret`;
+//! - `seal-records KEY IV ITEMS` and `open-records KEY IV ITEMS`: a new `Protection`, then each
+//!   item of ITEMS (split by `,`) in turn, each answer split by spaces. For `seal-records` an item
+//!   is `TYPE:CONTENT:PADDING` (TYPE and PADDING decimal; PADDING at most 65535) and its answer
+//!   the record, or `closed`, `invalid_record` or `key_limit`; for `open-records` an item is a
+//!   record (at least the 5 bytes of its header; the rest is the body) and its answer
+//!   `TYPE:CONTENT`, or `alert:unexpected_message`, `alert:bad_record_mac`,
+//!   `alert:record_overflow`, `alert:decode_error`, `closed` or `exhausted`. In both, the item
+//!   `?` answers `SEQUENCE/SEALS_LEFT`, and `x` calls `close` and answers `x`;
+//! - `frame PROTECTED BUFFER` (PROTECTED `0` or `1`): `split_record`, `need`, `record N` or
+//!   `overflow`;
+//! - `fragment N STREAM`: `fragment`, the pieces split by `,` (`-` for none), or `refused`.
+//!
+//! Empty lines are skipped. At a malformed line it stops, with exit status 2. The input is UTF-8
+//! text: a line that is not valid UTF-8 is an input error, like any other, and gives status 1,
+//! as does an output error.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// Reading and writing the protocol's text. None of it makes a system call.
+mod text {
+    /// The value of a hex digit.
+    pub fn hex_value(c: u8) -> Option<u8>
+        ensures { elim result [ Some v ↦ v < 16 | None ↦ ⊤ ] }
+    {
+        if c >= b'0' && c <= b'9' {
+            Some(c - b'0')
+        } else if c >= b'a' && c <= b'f' {
+            Some(c - b'a' + 10)
+        } else if c >= b'A' && c <= b'F' {
+            Some(c - b'A' + 10)
+        } else {
+            None
+        }
+    }
+
+    /// Bytes from hex digits, or `-` for no bytes.
+    pub fn field(text: &[u8]) -> Option<Vec<u8>> {
+        if same(text, b"-") {
+            return Some(Vec::new());
+        }
+        unhex(text)
+    }
+
+    /// Bytes from hex digits, two to a byte.
+    pub fn unhex(text: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        if text.len() % 2 != 0 {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < text.len() {
+            let high = match hex_value(text[i]) {
+                Some(v) => v,
+                None => return None,
+            };
+            let low = match hex_value(text[i + 1]) {
+                Some(v) => v,
+                None => return None,
+            };
+            out.push(high * 16 + low);
+            i += 2;
+        }
+        Some(out)
+    }
+
+    /// Exactly `N` bytes, from 2N hex digits.
+    pub fn unhex_array<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
+        let bytes = unhex(text)?;
+        if bytes.len() != N {
+            return None;
+        }
+        let mut out = [0u8; N];
+        out.copy_from_slice(bytes.as_slice());
+        Some(out)
+    }
+
+    fn digit(n: u8) -> u8
+        requires { n < 16 }
+    {
+        if n < 10 {
+            b'0' + n
+        } else {
+            b'a' + (n - 10)
+        }
+    }
+
+    /// Appends the bytes in hex.
+    pub fn push_hex(out: &mut Vec<u8>, bytes: &[u8]) {
+        for &b in bytes {
+            out.push(digit(b / 16));
+            out.push(digit(b % 16));
+        }
+    }
+
+    /// Appends the bytes in hex, or `-` for none.
+    pub fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
+        if bytes.is_empty() {
+            out.push(b'-');
+        } else {
+            push_hex(out, bytes);
+        }
+    }
+
+    /// Appends a number in decimal.
+    pub fn push_number(out: &mut Vec<u8>, n: u64) {
+        let mut digits: Vec<u8> = Vec::new();
+        digits.push(b'0' + (n % 10) as u8);
+        let mut rest = n / 10;
+        while rest > 0 {
+            digits.push(b'0' + (rest % 10) as u8);
+            rest = rest / 10;
+        }
+        let mut k = digits.len();
+        while k > 0 {
+            k -= 1;
+            out.push(digits[k]);
+        }
+    }
+
+    /// The pieces of `text` between each `sep`: one more than there are separators.
+    pub fn split(text: &[u8], sep: u8) -> Vec<Vec<u8>> {
+        let mut parts = Vec::new();
+        let mut part = Vec::new();
+        for &c in text {
+            if c == sep {
+                parts.push(part);
+                part = Vec::new();
+            } else {
+                part.push(c);
+            }
+        }
+        parts.push(part);
+        parts
+    }
+
+    /// A decimal number below 10^9.
+    pub fn number(text: &[u8]) -> Option<usize> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut n: usize = 0;
+        for &c in text {
+            if c < b'0' || c > b'9' || n >= 100_000_000 {
+                return None;
+            }
+            n = n * 10 + (c - b'0') as usize;
+        }
+        Some(n)
+    }
+
+    pub fn same(a: &[u8], b: &[u8]) -> bool {
+        a == b
+    }
+
+    pub fn copied(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(bytes);
+        out
+    }
+}
+
+/// AES-256 and AES-256-GCM requests.
+mod cipher {
+    use super::text;
+
+    /// One block, by `expand_key` and `encrypt_block`.
+    pub fn block(key: &[u8; 32], input: &[u8; 16]) -> [u8; 16] {
+        let mut rk = [0u8; 240];
+        aes256::expand_key(key, &mut rk);
+        let mut out = [0u8; 16];
+        aes256::encrypt_block(&rk, input, &mut out);
+        out
+    }
+
+    /// AESAVS's Monte Carlo test for ECB encryption with a 256-bit key: 100 checkpoints.
+    pub fn monte(key: &[u8; 32], pt: &[u8; 16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut k = *key;
+        let mut p = *pt;
+        for j in 0usize..100 {
+            let mut rk = [0u8; 240];
+            aes256::expand_key(&k, &mut rk);
+            let mut previous = [0u8; 16];
+            let mut current = p;
+            for _i in 0usize..1000 {
+                let mut next = [0u8; 16];
+                aes256::encrypt_block(&rk, &current, &mut next);
+                previous = current;
+                current = next;
+            }
+            if j > 0 {
+                out.push(b' ');
+            }
+            text::push_hex(&mut out, &current);
+            // The key for the next checkpoint: KEY XOR (the last 16 bytes of CT[998] ‖ CT[999]).
+            for i in 0usize..16 {
+                k[i] = k[i] ^ previous[i];
+                k[16 + i] = k[16 + i] ^ current[i];
+            }
+            p = current;
+        }
+        out
+    }
+}
+
+/// Key schedule requests.
+mod schedule {
+    use super::text;
+
+    /// Expand-Label into `n` bytes, or None if it refuses.
+    pub fn label(secret: &[u8; 48], label: &[u8], context: &[u8], n: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        for _i in 0usize..n {
+            out.push(0u8);
+        }
+        if tls13keys::expand_label(secret, label, context, out.as_mut_slice()) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    /// The eight secrets of the 1-RTT schedule, in hex, split by spaces.
+    pub fn all(shared: &[u8], hello: &[u8; 48], fin: &[u8; 48]) -> Vec<u8> {
+        let mut early = [0u8; 48];
+        tls13keys::early_secret(&mut early);
+        let mut hs = [0u8; 48];
+        tls13keys::handshake_secret(shared, &mut hs);
+        let mut c_hs = [0u8; 48];
+        tls13keys::client_handshake_traffic_secret(&hs, hello, &mut c_hs);
+        let mut s_hs = [0u8; 48];
+        tls13keys::server_handshake_traffic_secret(&hs, hello, &mut s_hs);
+        let mut main = [0u8; 48];
+        tls13keys::main_secret(&hs, &mut main);
+        let mut c_ap = [0u8; 48];
+        tls13keys::client_application_traffic_secret(&main, fin, &mut c_ap);
+        let mut s_ap = [0u8; 48];
+        tls13keys::server_application_traffic_secret(&main, fin, &mut s_ap);
+        let mut exp = [0u8; 48];
+        tls13keys::exporter_secret(&main, fin, &mut exp);
+        let mut out = Vec::new();
+        text::push_hex(&mut out, &early);
+        out.push(b' ');
+        text::push_hex(&mut out, &hs);
+        out.push(b' ');
+        text::push_hex(&mut out, &c_hs);
+        out.push(b' ');
+        text::push_hex(&mut out, &s_hs);
+        out.push(b' ');
+        text::push_hex(&mut out, &main);
+        out.push(b' ');
+        text::push_hex(&mut out, &c_ap);
+        out.push(b' ');
+        text::push_hex(&mut out, &s_ap);
+        out.push(b' ');
+        text::push_hex(&mut out, &exp);
+        out
+    }
+}
+
+/// Record protection requests.
+mod records {
+    use super::text;
+    use tls13record::{Alert, Framing, OpenError, Protection, SealError};
+
+    fn push_state(out: &mut Vec<u8>, p: &Protection) {
+        text::push_number(out, p.sequence());
+        out.push(b'/');
+        text::push_number(out, p.seals_left());
+    }
+
+    /// Seals each item in turn; None if an item is malformed.
+    pub fn seal_all(key: &[u8; 32], iv: &[u8; 12], items: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let mut p = Protection::new(key, iv);
+        let mut out = Vec::new();
+        let mut first = true;
+        for item in items {
+            if !first {
+                out.push(b' ');
+            }
+            first = false;
+            let it = item.as_slice();
+            if text::same(it, b"?") {
+                push_state(&mut out, &p);
+                continue;
+            }
+            if text::same(it, b"x") {
+                p.close();
+                out.push(b'x');
+                continue;
+            }
+            let parts = text::split(it, b':');
+            if parts.len() != 3 {
+                return None;
+            }
+            let ctype = match text::number(parts[0].as_slice()) {
+                Some(n) if n < 256 => n as u8,
+                _ => return None,
+            };
+            let content = text::field(parts[1].as_slice())?;
+            let padding = match text::number(parts[2].as_slice()) {
+                Some(n) if n <= 65535 => n,
+                _ => return None,
+            };
+            match p.seal(ctype, content.as_slice(), padding) {
+                Ok(record) => text::push_hex(&mut out, record.as_slice()),
+                Err(SealError::Closed) => out.extend_from_slice(b"closed"),
+                Err(SealError::InvalidRecord) => out.extend_from_slice(b"invalid_record"),
+                Err(SealError::KeyLimit) => out.extend_from_slice(b"key_limit"),
+            }
+        }
+        Some(out)
+    }
+
+    /// Opens each item in turn; None if an item is malformed.
+    pub fn open_all(key: &[u8; 32], iv: &[u8; 12], items: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let mut p = Protection::new(key, iv);
+        let mut out = Vec::new();
+        let mut first = true;
+        for item in items {
+            if !first {
+                out.push(b' ');
+            }
+            first = false;
+            let it = item.as_slice();
+            if text::same(it, b"?") {
+                push_state(&mut out, &p);
+                continue;
+            }
+            if text::same(it, b"x") {
+                p.close();
+                out.push(b'x');
+                continue;
+            }
+            let record = text::unhex(it)?;
+            if record.len() < 5 {
+                return None;
+            }
+            let (head, body) = record.as_slice().split_at(5);
+            let mut header = [0u8; 5];
+            header.copy_from_slice(head);
+            match p.open(&header, body) {
+                Ok((ctype, content)) => {
+                    text::push_number(&mut out, ctype as u64);
+                    out.push(b':');
+                    text::push_field(&mut out, content.as_slice());
+                }
+                Err(OpenError::Alert(Alert::UnexpectedMessage)) => out.extend_from_slice(b"alert:unexpected_message"),
+                Err(OpenError::Alert(Alert::BadRecordMac)) => out.extend_from_slice(b"alert:bad_record_mac"),
+                Err(OpenError::Alert(Alert::RecordOverflow)) => out.extend_from_slice(b"alert:record_overflow"),
+                Err(OpenError::Alert(Alert::DecodeError)) => out.extend_from_slice(b"alert:decode_error"),
+                Err(OpenError::Closed) => out.extend_from_slice(b"closed"),
+                Err(OpenError::Exhausted) => out.extend_from_slice(b"exhausted"),
+            }
+        }
+        Some(out)
+    }
+
+    /// `split_record`'s answer.
+    pub fn frame(buffer: &[u8], protected: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        match tls13record::split_record(buffer, protected) {
+            Framing::NeedMore => out.extend_from_slice(b"need"),
+            Framing::Record(n) => {
+                out.extend_from_slice(b"record ");
+                text::push_number(&mut out, n as u64);
+            }
+            Framing::Overflow => out.extend_from_slice(b"overflow"),
+        }
+        out
+    }
+
+    /// `fragment`'s answer.
+    pub fn fragment(stream: &[u8], max: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        match tls13record::fragment(stream, max) {
+            Some(pieces) => {
+                if pieces.is_empty() {
+                    out.push(b'-');
+                }
+                let mut first = true;
+                for piece in pieces.iter() {
+                    if !first {
+                        out.push(b',');
+                    }
+                    first = false;
+                    text::push_hex(&mut out, piece.as_slice());
+                }
+            }
+            None => out.extend_from_slice(b"refused"),
+        }
+        out
+    }
+}
+
+/// The answer to one request, or None if it is malformed.
+fn command(fields: &[Vec<u8>]) -> Option<Vec<u8>> {
+    if fields.is_empty() {
+        return None;
+    }
+    let name = fields[0].as_slice();
+    let n = fields.len();
+    let mut out = Vec::new();
+    if n == 3 && text::same(name, b"aes") {
+        let key = text::unhex_array::<32>(fields[1].as_slice())?;
+        let input = text::unhex_array::<16>(fields[2].as_slice())?;
+        text::push_hex(&mut out, &cipher::block(&key, &input));
+    } else if n == 3 && text::same(name, b"aesmct") {
+        let key = text::unhex_array::<32>(fields[1].as_slice())?;
+        let input = text::unhex_array::<16>(fields[2].as_slice())?;
+        out = cipher::monte(&key, &input);
+    } else if n == 5 && text::same(name, b"seal") {
+        let key = text::unhex_array::<32>(fields[1].as_slice())?;
+        let iv = text::unhex_array::<12>(fields[2].as_slice())?;
+        let aad = text::field(fields[3].as_slice())?;
+        let pt = text::field(fields[4].as_slice())?;
+        match aesgcm::seal(&key, &iv, aad.as_slice(), pt.as_slice()) {
+            Some(sealed) => text::push_hex(&mut out, sealed.as_slice()),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 5 && text::same(name, b"open") {
+        let key = text::unhex_array::<32>(fields[1].as_slice())?;
+        let iv = text::unhex_array::<12>(fields[2].as_slice())?;
+        let aad = text::field(fields[3].as_slice())?;
+        let sealed = text::field(fields[4].as_slice())?;
+        match aesgcm::open(&key, &iv, aad.as_slice(), sealed.as_slice()) {
+            Some(pt) => {
+                out.extend_from_slice(b"ok ");
+                text::push_field(&mut out, pt.as_slice());
+            }
+            None => out.extend_from_slice(b"fail"),
+        }
+    } else if n == 3 && text::same(name, b"extract") {
+        let salt = text::field(fields[1].as_slice())?;
+        let ikm = text::field(fields[2].as_slice())?;
+        let mut prk = [0u8; 48];
+        tls13keys::hkdf_extract(salt.as_slice(), ikm.as_slice(), &mut prk);
+        text::push_hex(&mut out, &prk);
+    } else if n == 5 && text::same(name, b"label") {
+        let secret = text::unhex_array::<48>(fields[1].as_slice())?;
+        let label = text::field(fields[2].as_slice())?;
+        let context = text::field(fields[3].as_slice())?;
+        let len = match text::number(fields[4].as_slice()) {
+            Some(v) if v <= 65535 => v,
+            _ => return None,
+        };
+        match schedule::label(&secret, label.as_slice(), context.as_slice(), len) {
+            Some(bytes) => text::push_field(&mut out, bytes.as_slice()),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 4 && text::same(name, b"derive") {
+        let secret = text::unhex_array::<48>(fields[1].as_slice())?;
+        let label = text::field(fields[2].as_slice())?;
+        let hash = text::unhex_array::<48>(fields[3].as_slice())?;
+        let mut secret_out = [0u8; 48];
+        if tls13keys::derive_secret(&secret, label.as_slice(), &hash, &mut secret_out) {
+            text::push_hex(&mut out, &secret_out);
+        } else {
+            out.extend_from_slice(b"refused");
+        }
+    } else if n == 4 && text::same(name, b"schedule") {
+        let shared = text::field(fields[1].as_slice())?;
+        let hello = text::unhex_array::<48>(fields[2].as_slice())?;
+        let fin = text::unhex_array::<48>(fields[3].as_slice())?;
+        out = schedule::all(shared.as_slice(), &hello, &fin);
+    } else if n == 2 && text::same(name, b"traffic") {
+        let secret = text::unhex_array::<48>(fields[1].as_slice())?;
+        let mut key = [0u8; 32];
+        tls13keys::traffic_key(&secret, &mut key);
+        let mut iv = [0u8; 12];
+        tls13keys::traffic_iv(&secret, &mut iv);
+        text::push_hex(&mut out, &key);
+        out.push(b' ');
+        text::push_hex(&mut out, &iv);
+    } else if n == 3 && text::same(name, b"finished") {
+        let base = text::unhex_array::<48>(fields[1].as_slice())?;
+        let hash = text::unhex_array::<48>(fields[2].as_slice())?;
+        let mut key = [0u8; 48];
+        tls13keys::finished_key(&base, &mut key);
+        let mut mac = [0u8; 48];
+        tls13keys::verify_data(&key, &hash, &mut mac);
+        text::push_hex(&mut out, &key);
+        out.push(b' ');
+        text::push_hex(&mut out, &mac);
+    } else if n == 4 && text::same(name, b"verify-finished") {
+        let key = text::unhex_array::<48>(fields[1].as_slice())?;
+        let hash = text::unhex_array::<48>(fields[2].as_slice())?;
+        let received = text::field(fields[3].as_slice())?;
+        if tls13keys::verify_finished(&key, &hash, received.as_slice()) {
+            out.extend_from_slice(b"true");
+        } else {
+            out.extend_from_slice(b"false");
+        }
+    } else if n == 2 && text::same(name, b"update") {
+        let secret = text::unhex_array::<48>(fields[1].as_slice())?;
+        let mut next = [0u8; 48];
+        tls13keys::next_traffic_secret(&secret, &mut next);
+        text::push_hex(&mut out, &next);
+    } else if n == 4 && (text::same(name, b"seal-records") || text::same(name, b"open-records")) {
+        let key = text::unhex_array::<32>(fields[1].as_slice())?;
+        let iv = text::unhex_array::<12>(fields[2].as_slice())?;
+        let items = text::split(fields[3].as_slice(), b',');
+        out = if text::same(name, b"seal-records") {
+            records::seal_all(&key, &iv, items.as_slice())?
+        } else {
+            records::open_all(&key, &iv, items.as_slice())?
+        };
+    } else if n == 3 && text::same(name, b"frame") {
+        let protected = if text::same(fields[1].as_slice(), b"1") {
+            true
+        } else if text::same(fields[1].as_slice(), b"0") {
+            false
+        } else {
+            return None;
+        };
+        let buffer = text::field(fields[2].as_slice())?;
+        out = records::frame(buffer.as_slice(), protected);
+    } else if n == 3 && text::same(name, b"fragment") {
+        let max = text::number(fields[1].as_slice())?;
+        let stream = text::field(fields[2].as_slice())?;
+        out = records::fragment(stream.as_slice(), max);
+    } else {
+        return None;
+    }
+    Some(out)
+}
+
+/// The line to print for one line of input, or None if it is malformed.
+fn answer(line: &[u8]) -> Option<Vec<u8>> {
+    let mut text = line;
+    if !text.is_empty() && text[text.len() - 1] == b'\n' {
+        text = text.split_at(text.len() - 1).0;
+    }
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields = text::split(text, b' ');
+    let mut out = command(fields.as_slice())?;
+    out.push(b'\n');
+    Some(out)
+}
+
+/// Standard input and output.
+mod serving {
+    use std::io::{self, BufWriter, Write};
+
+    /// Answers each line until the input ends. Ok(false) if a line was malformed.
+    #[unconfined]
+    #[partial]
+    pub fn serve() -> io::Result<bool> {
+        let input = io::stdin();
+        let mut output = BufWriter::new(io::stdout());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                break;
+            }
+            match super::answer(line.as_bytes()) {
+                Some(text) => output.write_all(text.as_slice())?,
+                None => {
+                    output.flush()?;
+                    return Ok(false);
+                }
+            }
+            output.flush()?;
+        }
+        output.flush()?;
+        Ok(true)
+    }
+}
+
+#[unconfined]
+#[partial]
+fn main() -> u8 {
+    match serving::serve() {
+        Ok(true) => 0,
+        Ok(false) => 2,
+        Err(_) => 1,
+    }
+}
