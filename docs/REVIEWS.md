@@ -68,3 +68,16 @@ evidence).
 | 9 | Scope the live OpenSSL claim; the `"?"` SPKI escape; inner types not asserted | should-fix | **Fixed**: no escape, inner type 22 asserted, wording scoped to the profile's algorithms and record layer |
 | 10 | PLAN §9 still mentioned KeyUpdate; queued output and sequence gaps on failure; `Overflow`; key disposal | should-fix | PLAN §9 corrected to the programme's no-KeyUpdate profile; the queue/sequence obligation is carried into PLAN-D2 with that plan's review |
 | 11–14 | Twins conform; frozen findings addressed; verify-before-decrypt meets its three claims; proof hygiene and theorem statements satisfactory (with a wording refinement for `Machine.antt`) | note | Wording refined in the README claims row for M4 |
+
+## 3. Programme changes acknowledged (rattle-http WORKSTREAMS.md)
+
+- **W0-1** (Wave 0 freeze): records (padding 0, fragments ≤ 2^14, `KeyLimit` at 2^24, no
+  KeyUpdate in phase 1, receive limits), the pin set and D1's crate names, as already in
+  PLAN.md and the code. Acknowledged; no change needed. `split_record(protected = false)`
+  passes every content type up, type 20 included.
+- **W0-2** (Wave 0 revision 2): exactly 2^24 seals per key with the last reserved by D2 for
+  `close_notify` (D1's contract already allows sequence 0 to 2^24 − 1; `seals_left()` exposes
+  it); no KeyUpdate (PLAN §9 corrected); twin names `rfc9846keys` and `rfc9846record` (as
+  built); the nonce-offset and padding-scan plants are mandatory: both done, the padding scan
+  three ways (from the front; content off by one; scan stopping one byte early, which only the
+  proof of `unpad` catches); D2 items carried into docs/PLAN-D2.md.

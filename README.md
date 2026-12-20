@@ -231,8 +231,10 @@ rounds of seed 1), to show that the tests bite independently of the proofs:
 | `verify_finished` comparing 47 bytes | `verify_finished`'s ↔ clause | not run |
 | In the twin, the label "derived" misspelt | 3 key-schedule KATs | — |
 | A successful open not incrementing the sequence number | `open`'s goal | illustrated, records, differential |
-| The nonce's IV byte 0 flipped (executable run) / the sequence number XORed into IV bytes 0–7 (proof run) | `nonce-returns` | illustrated, records, differential |
+| The sequence number XORed into IV bytes 0–7 instead of 4–11 (the nonce at the wrong offset; for the executable run, IV byte 0 flipped) | `nonce-returns` | illustrated, records, differential |
 | The padding scan from the front | `unpad`'s goals | not run |
+| The padding scan's content off by one (the type byte kept in the content) | `unpad`'s goal | records (163 of 181), illustrated (11 of 15), differential |
+| The padding scan stopping one byte early (byte 0 never examined) | `unpad`'s goal | none: an all-zero inner plaintext then yields type 0, refused with the same `unexpected_message`, so `open`'s results are unchanged and only `unpad`'s own contract sees it |
 | `>=` for `>` at 2^14 + 256 | `open`'s goal | records only: the body of exactly 16,640 unauthenticated bytes gave `record_overflow` instead of `bad_record_mac` |
 | In the twin, the padded sequence number with its zeros last | 3 nonce KATs (at sequence numbers 1, 3 and 0x0102030405060708; at 0 both encodings are twelve zero bytes) and the lemma `nonce-elems` | — |
 
