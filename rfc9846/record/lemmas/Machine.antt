@@ -1,0 +1,113 @@
+-- The transition table of docs/PLAN.md §4 as theorems about the twin, the padding scan of an
+-- inner plaintext that this twin builds, and framing's independence of what follows a record.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, true, ℕ,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, inl, inr
+from native.Bool use eqb-eq-true_iff
+from native.List use
+    get_or, get_or-append, get_or-append_right, get_or-replicate, get_or-take, length-append,
+    length-replicate, length-take_of_le, replicate, take, take-append_of_le, take_left
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9846record.specs.Record use
+    Exhausted, Frame, OpenAlert, OpenClosed, OpenError, SealClosed, SealError, State, advance, declared,
+    frame_limit, inner, split, terminal, unpad, unpad_from
+from Rattle.rfc9846record.specs.Protect use open_step, seal_step
+from Rattle.rfc9846record.specs.Lemmas.Facts use unpad_from-hit, unpad_from-skip
+
+-- ── PLAN §4's transitions ─────────────────────────────────────────────────────────────────
+
+abbrev pub seal_moves : State → State → Result (List ℕ) SealError → Type 0
+seal_moves s s2 (Ok _) = s2 ≡ advance s
+seal_moves s s2 (Err _) = s2 ≡ s
+
+-- A seal either succeeds and advances the sequence number by one, or is refused and changes
+-- nothing.
+pub seal_step-moves :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) → seal_moves s (seal_step s t c p).0 (seal_step s t c p).1
+seal_step-moves s t c p = grind_qf
+
+abbrev pub open_moves : State → State → Result (ℕ × List ℕ) OpenError → Type 0
+open_moves s s2 (Ok _) = s2 ≡ advance s
+open_moves s s2 (Err (OpenAlert _)) = s2 ≡ terminal s
+open_moves s s2 (Err OpenClosed) = s2 ≡ s
+open_moves s s2 (Err Exhausted) = s2 ≡ s
+
+-- An open either succeeds and advances the sequence number by one; or is a receive failure,
+-- after which the direction is terminal with its sequence number kept; or is refused as
+-- `OpenClosed` or `Exhausted`, changing nothing.
+pub open_step-moves :
+    (s : State) (h body : List ℕ) → open_moves s (open_step s h body).0 (open_step s h body).1
+open_step-moves s h body = grind_qf
+
+-- A terminal direction refuses everything, unchanged.
+pub seal_step-closed :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) → s.closed ≡ true → seal_step s t c p ≡ (s, Err SealClosed)
+seal_step-closed s t c p closed = grind_qf
+
+pub open_step-closed :
+    (s : State) (h body : List ℕ) → s.closed ≡ true → open_step s h body ≡ (s, Err OpenClosed)
+open_step-closed s h body closed = grind_qf
+
+-- ── §5.4: the scan finds what §5.2 put there ──────────────────────────────────────────────
+
+scan-zeros :
+    (c : List ℕ) (t p : ℕ) → t ≢ 0 → (j : ℕ) → j ≤ p →
+    unpad_from (inner c t p) (length c + 1 + j) ≡ Some (t, c)
+scan-zeros c t p nz zero _ =
+    let e1 : length c + 1 + 0 - 1 ≡ length c = omega in
+    let e2 : length c - length c ≡ 0 = omega in
+    let at : get_or (inner c t p) (length c + 1 + 0 - 1) 0 ≡ t =
+        ap (λ k. get_or (inner c t p) k 0) e1
+          ∙ get_or-append_right c (t ∷ replicate p 0) 0 (length c) (omega)
+          ∙ ap (λ k. get_or (t ∷ replicate p 0) k 0) e2 in
+    let before : take (length c + 1 + 0 - 1) (inner c t p) ≡ c =
+        ap (λ k. take k (inner c t p)) e1 ∙ take_left c (t ∷ replicate p 0) in
+    unpad_from-hit (inner c t p) (length c + 1 + 0) omega (λ e. nz (sym at ∙ e))
+      ∙ ap (λ k. Some (k, take (length c + 1 + 0 - 1) (inner c t p))) at
+      ∙ ap (λ l. Some (t, l)) before
+scan-zeros c t p nz (suc j) le =
+    let e1 : length c + 1 + suc j - 1 - length c ≡ suc j = omega in
+    let e2 : length c + 1 + suc j - 1 ≡ length c + 1 + j = omega in
+    let zero_here : get_or (inner c t p) (length c + 1 + suc j - 1) 0 ≡ 0 =
+        get_or-append_right c (t ∷ replicate p 0) 0 (length c + 1 + suc j - 1) (omega)
+          ∙ ap (λ k. get_or (t ∷ replicate p 0) k 0) e1
+          ∙ get_or-replicate 0 0 {i = j} p (omega) in
+    unpad_from-skip (inner c t p) (length c + 1 + suc j) omega zero_here
+      ∙ ap (λ k. unpad_from (inner c t p) k) e2
+      ∙ scan-zeros c t p nz j (omega)
+
+-- The inner plaintext of a record whose type is not 0 parses back to its type and content.
+pub unpad-inner : (c : List ℕ) (t p : ℕ) → t ≢ 0 → unpad (inner c t p) ≡ Some (t, c)
+unpad-inner c t p nz =
+    let len : length (inner c t p) ≡ length c + 1 + p =
+        length-append c (t ∷ replicate p 0) ∙ ap (λ k. length c + suc k) (length-replicate p 0) ∙ omega in
+    ap (λ k. unpad_from (inner c t p) k) len ∙ scan-zeros c t p nz p omega
+
+-- ── Framing (§5.1, §5.2) ──────────────────────────────────────────────────────────────────
+
+split-whole : (buffer : List ℕ) (protected : Bool) (n : ℕ) → split buffer protected ≡ Frame n → 5 + declared buffer ≤ length buffer
+split-whole buffer protected n framed = grind_qf
+
+split-fits : (buffer : List ℕ) (protected : Bool) (n : ℕ) → split buffer protected ≡ Frame n → declared buffer ≤ frame_limit protected
+split-fits buffer protected n framed = grind_qf
+
+split-size : (buffer : List ℕ) (protected : Bool) (n : ℕ) → split buffer protected ≡ Frame n → n ≡ 5 + declared buffer
+split-size buffer protected n framed = grind_qf
+
+-- Once `split` finds a whole record, the bytes after it do not change the outcome.
+pub split-prefix :
+    (buffer rest : List ℕ) (protected : Bool) (n : ℕ) → split buffer protected ≡ Frame n →
+    split (take n buffer ++ rest) protected ≡ Frame n
+split-prefix buffer rest protected n framed =
+    let whole : 5 + declared buffer ≤ length buffer = split-whole buffer protected n framed in
+    let fits : declared buffer ≤ frame_limit protected = split-fits buffer protected n framed in
+    let is_n : n ≡ 5 + declared buffer = split-size buffer protected n framed in
+    let tlen : length (take n buffer) ≡ n = length-take_of_le n buffer (omega) in
+    let b3 : get_or (take n buffer ++ rest) 3 0 ≡ get_or buffer 3 0 =
+        get_or-append (take n buffer) rest 0 3 (omega) ∙ get_or-take n buffer 3 0 (omega) in
+    let b4 : get_or (take n buffer ++ rest) 4 0 ≡ get_or buffer 4 0 =
+        get_or-append (take n buffer) rest 0 4 (omega) ∙ get_or-take n buffer 4 0 (omega) in
+    let longer : length (take n buffer ++ rest) ≡ n + length rest = length-append (take n buffer) rest ∙ ap (λ k. k + length rest) tlen in
+    grind_qf (b3, b4, longer, is_n, fits, whole)

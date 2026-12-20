@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Record-level known answers for the record twin (//rfc9846/record), which evaluate AES-256-GCM
+# in AnTT's kernel. They are a crate of their own so that checking the contracts of crates that
+# cite the twin does not run them.
+rattle_library(
+    name = "rfc9846recordkats",
+    deps = [
+        "//fips197",
+        "//rfc9846/record:rfc9846record",
+        "//sp80038d",
+        "@rattle//library/std",
+    ],
+)

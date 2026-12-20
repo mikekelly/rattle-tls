@@ -1,0 +1,196 @@
+-- RFC 9846 §5 (TLS 1.3 record protocol): the parts of record protection that need no AEAD.
+--
+-- Written from RFC 9846 (third_party/ietf/rfc9846.txt) §5–§5.5, §6 and Appendix E, for the
+-- one cipher suite of this profile, TLS_AES_256_GCM_SHA384 (a 32-byte key, a 12-byte IV and a
+-- 16-byte tag). Section numbers are RFC 9846's. docs/PLAN.md §4 fixes the order in which the
+-- checks of Protect.antt are made, where the RFC leaves it open.
+--
+-- Byte strings are `List ℕ` of numbers below 256, byte 0 first. It imports only AnTT's own
+-- libraries and Rattle's prelude.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_xor, cond, eqb, false, length, ltb, true, ℕ, ◌%◌, ◌-◌,
+    ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌^◌, ◌||◌, ◌∷◌
+from native.List use drop, get_or, replicate, take
+
+-- §5.1: TLSPlaintext.length MUST NOT exceed 2^14 bytes.
+abbrev pub MAX_PLAIN : ℕ
+MAX_PLAIN = 16384
+
+-- §5.4: the full encoded TLSInnerPlaintext MUST NOT exceed 2^14 + 1 octets.
+abbrev pub MAX_INNER : ℕ
+MAX_INNER = 16385
+
+-- §5.2: TLSCiphertext.length MUST NOT exceed 2^14 + 256 bytes.
+abbrev pub MAX_CIPHER : ℕ
+MAX_CIPHER = 16640
+
+-- The expansion of AES-256-GCM: its 16-byte tag (RFC 5116 §5.1, as §5.2 uses it).
+abbrev pub TAG_LEN : ℕ
+TAG_LEN = 16
+
+-- §5.5: "up to 2^24.5 full-size records … may be encrypted under a given set of keys" for
+-- AES-GCM. This profile seals at most 2^24 records under one key (PLAN §4), below that limit.
+abbrev pub SEAL_LIMIT : ℕ
+SEAL_LIMIT = 16777216
+
+-- §5.3: the sequence number is 64 bits and MUST NOT wrap. A direction whose sequence number
+-- is 2^64 − 1 receives nothing more (PLAN §4).
+abbrev pub SEQ_LAST : ℕ
+SEQ_LAST = 18446744073709551615
+
+-- §5.1, ContentType: alert(21), handshake(22), application_data(23).
+abbrev pub ALERT : ℕ
+ALERT = 21
+
+abbrev pub HANDSHAKE : ℕ
+HANDSHAKE = 22
+
+abbrev pub APPLICATION_DATA : ℕ
+APPLICATION_DATA = 23
+
+-- §5: the content types that this profile sends and accepts inside a protected record
+-- (change_cipher_spec is never protected: §5, Appendix E.4).
+abbrev pub known_type : ℕ → Bool
+known_type t = eqb t ALERT || (eqb t HANDSHAKE || eqb t APPLICATION_DATA)
+
+-- §5.3, step 1: "The 64-bit record sequence number is encoded in network byte order and
+-- padded to the left with zeros to iv_length" (12 bytes for AES-256-GCM, §7.3).
+abbrev pub padded_seq : ℕ → List ℕ
+padded_seq seq =
+    [ 0, 0, 0, 0,
+      seq / 2 ^ 56 % 256, seq / 2 ^ 48 % 256, seq / 2 ^ 40 % 256, seq / 2 ^ 32 % 256,
+      seq / 2 ^ 24 % 256, seq / 2 ^ 16 % 256, seq / 2 ^ 8 % 256, seq % 256 ]
+
+-- Bytewise exclusive-or, as long as the shorter list.
+abbrev pub xor_bytes : List ℕ → List ℕ → List ℕ
+xor_bytes [] _ = []
+xor_bytes (_ ∷ _) [] = []
+xor_bytes (a ∷ xs) (b ∷ ys) = bit_xor a b ∷ xor_bytes xs ys
+
+-- §5.3, step 2: "The padded sequence number is XORed with either the static client_write_iv
+-- or server_write_iv".
+abbrev pub nonce : List ℕ → ℕ → List ℕ
+nonce iv seq = xor_bytes iv (padded_seq seq)
+
+-- §5.2, TLSInnerPlaintext: content ‖ type ‖ zeros[length_of_padding]; §5.4: "Padding is a
+-- string of zero-valued bytes appended to the ContentType field".
+abbrev pub inner : List ℕ → ℕ → ℕ → List ℕ
+inner content ctype padding = content ++ (ctype ∷ replicate padding 0)
+
+-- §5.2, TLSCiphertext's header, which is also the AEAD's additional_data:
+-- opaque_type = application_data (23) ‖ legacy_record_version = 0x0303 ‖ uint16 length.
+abbrev pub header : ℕ → List ℕ
+header len = [ 23, 3, 3, len / 256, len % 256 ]
+
+-- The uint16 length field of a record header (bytes 3 and 4, network byte order, §3.3).
+abbrev pub declared : List ℕ → ℕ
+declared h = get_or h 3 0 * 256 + get_or h 4 0
+
+-- §5.4: "the receiving implementation scans the field from the end toward the beginning
+-- until it finds a non-zero octet. This non-zero octet is the content type of the message."
+-- `unpad_from inner k` scans the first k bytes from byte k − 1 down; `None` if they are all
+-- zero ("If a receiving implementation does not find a non-zero octet in the cleartext"),
+-- else the type and the content before it.
+abbrev pub unpad_from : List ℕ → ℕ → Option (ℕ × List ℕ)
+unpad_from _ zero = None
+unpad_from text (suc k) =
+    cond (eqb (get_or text k 0) 0) (unpad_from text k) (Some (get_or text k 0, take k text))
+
+abbrev pub unpad : List ℕ → Option (ℕ × List ℕ)
+unpad text = unpad_from text (length text)
+
+-- The state of one direction of a connection (§5.3: "A 64-bit sequence number is maintained
+-- separately for reading and writing records"): its write key and IV, its sequence number,
+-- and whether it is terminal (after a failure to receive, or closed by its owner).
+pub record State : Type 0 where
+  pub key : List ℕ
+  pub iv : List ℕ
+  pub seq : ℕ
+  pub closed : Bool
+
+abbrev pub state : List ℕ → List ℕ → ℕ → Bool → State
+state k i n c = record { key = k; iv = i; seq = n; closed = c }
+
+-- §5.3: "Each sequence number is set to zero at the beginning of a connection and whenever
+-- the key is changed".
+abbrev pub fresh : List ℕ → List ℕ → State
+fresh k i = state k i 0 false
+
+-- The same direction with its sequence number advanced by one (§5.3: "incremented by one
+-- after reading or writing each record").
+abbrev pub advance : State → State
+advance s = state s.key s.iv (s.seq + 1) s.closed
+
+-- The same direction, terminal.
+abbrev pub terminal : State → State
+terminal s = state s.key s.iv s.seq true
+
+-- The send budget left under this key (§5.5), 0 once terminal.
+abbrev pub seals_left : State → ℕ
+seals_left s = cond s.closed 0 (SEAL_LIMIT - s.seq)
+
+-- Why a seal is refused: the direction is terminal; the request is not a record that §5
+-- allows to be sent; or the send budget of §5.5 is spent. None of them changes the state.
+pub data SealError : Type 0 where
+  SealClosed : SealError
+  InvalidRecord : SealError
+  KeyLimit : SealError
+
+-- The alerts that a receive failure calls for (§6.2), with their codes.
+pub data Alert : Type 0 where
+  UnexpectedMessage : Alert
+  BadRecordMac : Alert
+  RecordOverflow : Alert
+  DecodeError : Alert
+
+abbrev pub alert_code : Alert → ℕ
+alert_code UnexpectedMessage = 10
+alert_code BadRecordMac = 20
+alert_code RecordOverflow = 22
+alert_code DecodeError = 50
+
+-- Why an open is refused: a receive failure, which makes the direction terminal and calls for
+-- the alert; the direction was already terminal; or its sequence number would wrap (§5.3),
+-- which changes nothing.
+pub data OpenError : Type 0 where
+  OpenAlert : Alert → OpenError
+  OpenClosed : OpenError
+  Exhausted : OpenError
+
+-- Record framing (§5.1, §5.2): how many bytes the first record of a buffer takes.
+pub data Framing : Type 0 where
+  NeedMore : Framing
+  Frame : ℕ → Framing
+  Overflow : Framing
+
+-- The largest length a record header may declare: 2^14 + 256 for a protected record
+-- (TLSCiphertext, §5.2), 2^14 otherwise (TLSPlaintext, §5.1).
+abbrev pub frame_limit : Bool → ℕ
+frame_limit protected = cond protected MAX_CIPHER MAX_PLAIN
+
+-- The first record of a buffer: `NeedMore` while the five header bytes are incomplete;
+-- `Overflow` as soon as the header declares more than the limit (§5.1, §5.2: "MUST terminate
+-- the connection with a record_overflow alert"), from the header alone; `NeedMore` while the
+-- body is incomplete; else `Frame n`, n = 5 + length the bytes that the record takes.
+abbrev pub split : List ℕ → Bool → Framing
+split buffer protected =
+    cond (ltb (length buffer) 5) NeedMore
+      (cond (ltb (frame_limit protected) (declared buffer)) Overflow
+        (cond (ltb (length buffer) (5 + declared buffer)) NeedMore (Frame (5 + declared buffer))))
+
+-- §5.1: "The record layer fragments information blocks into TLSPlaintext records carrying
+-- data in chunks of 2^14 bytes or less." `chunks fuel size s` cuts s into pieces of `size`
+-- bytes, the last one shorter, and none for an empty s; the fuel (the length of s suffices
+-- when size ≥ 1) only makes the recursion structural.
+abbrev pub chunks : ℕ → ℕ → List ℕ → List (List ℕ)
+chunks zero _ _ = []
+chunks (suc _) _ [] = []
+chunks (suc fuel) size (b ∷ bs) = take size (b ∷ bs) ∷ chunks fuel size (drop size (b ∷ bs))
+
+-- A stream cut into records of at most `size` bytes: `None` exactly when size is 0 or above
+-- 2^14 (§5.1).
+abbrev pub fragments : List ℕ → ℕ → Option (List (List ℕ))
+fragments stream size =
+    cond (eqb size 0 || ltb MAX_PLAIN size) None (Some (chunks (length stream) size stream))

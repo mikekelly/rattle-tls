@@ -1,0 +1,223 @@
+-- Known answers for the record twin, each proved by `refl`: AnTT's kernel computes the twin.
+--
+-- Nonces: the server handshake IV of the Illustrated TLS 1.3 trace (tests/illustrated.py,
+-- syncsynchalt/illustrated-tls13 67adca0), 9563bc8b590f671f488d2da3, at sequence numbers 0,
+-- 1 and 3 as the trace uses them, and at 0x0102030405060708, which touches every byte of the
+-- sequence number (computed independently with Python's int.to_bytes and XOR). The other
+-- answers are worked by hand from RFC 9846 §5.1–§5.4.
+
+from RattleGenerated.Prelude use None, Some, []
+from RattleGenerated.Prelude use Err, List, ℕ
+from Rattle.rfc9846record.specs.Record use
+    BadRecordMac, DecodeError, Exhausted, Frame, InvalidRecord, KeyLimit, NeedMore, OpenAlert,
+    OpenClosed, Overflow, RecordOverflow, SealClosed, UnexpectedMessage, alert_code, fragments,
+    fresh, header, inner, nonce, seals_left, split, state, terminal, unpad
+from Rattle.rfc9846record.specs.Protect use open_step, seal_step
+from native.List use replicate
+from std.Bool use false, true
+from std.List use ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- §5.3, the Illustrated TLS 1.3 server handshake IV.
+pub kat-nonce-0 : nonce [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ] 0
+    ≡ [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ]
+kat-nonce-0 = refl
+
+pub kat-nonce-1 : nonce [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ] 1
+    ≡ [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 162 ]
+kat-nonce-1 = refl
+
+pub kat-nonce-3 : nonce [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ] 3
+    ≡ [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 160 ]
+kat-nonce-3 = refl
+
+pub kat-nonce-wide : nonce [ 149, 99, 188, 139, 89, 15, 103, 31, 72, 141, 45, 163 ] 72623859790382856
+    ≡ [ 149, 99, 188, 139, 88, 13, 100, 27, 77, 139, 42, 171 ]
+kat-nonce-wide = refl
+
+-- §5.2: content ‖ type ‖ zeros.
+pub kat-inner-padded : inner [ 1, 2 ] 23 3 ≡ [ 1, 2, 23, 0, 0, 0 ]
+unfolding replicate
+kat-inner-padded = refl
+
+pub kat-inner-empty : inner [] 23 0 ≡ [ 23 ]
+unfolding replicate
+kat-inner-empty = refl
+
+-- §5.2: the header of the largest record of this suite (2^14 + 1 + 16 = 16,401 = 0x4011).
+pub kat-header-16401 : header 16401 ≡ [ 23, 3, 3, 64, 17 ]
+kat-header-16401 = refl
+
+pub kat-header-17 : header 17 ≡ [ 23, 3, 3, 0, 17 ]
+kat-header-17 = refl
+
+-- §5.4: the scan from the end.
+pub kat-unpad-padded : unpad [ 1, 2, 23, 0, 0 ] ≡ Some (23, [ 1, 2 ])
+kat-unpad-padded = refl
+
+pub kat-unpad-inner-zero : unpad [ 0, 22, 0 ] ≡ Some (22, [ 0 ])
+kat-unpad-inner-zero = refl
+
+pub kat-unpad-all-zero : unpad [ 0, 0, 0 ] ≡ None
+kat-unpad-all-zero = refl
+
+pub kat-unpad-empty : unpad [] ≡ None
+kat-unpad-empty = refl
+
+-- A 3-byte alert inner plaintext: close_notify (warning 1, code 0) and its type.
+pub kat-unpad-alert : unpad [ 1, 0, 21 ] ≡ Some (21, [ 1, 0 ])
+kat-unpad-alert = refl
+
+pub kat-unpad-type-only : unpad [ 23 ] ≡ Some (23, [])
+kat-unpad-type-only = refl
+
+-- §5.1, §5.2: framing.
+pub kat-split-short : split [ 23, 3, 3, 0 ] true ≡ NeedMore
+kat-split-short = refl
+
+pub kat-split-frame : split [ 23, 3, 3, 0, 2, 9, 9, 7 ] true ≡ Frame 7
+kat-split-frame = refl
+
+pub kat-split-body-short : split [ 23, 3, 3, 0, 3, 9, 9 ] true ≡ NeedMore
+kat-split-body-short = refl
+
+-- 0x4100 = 16,640 is the largest protected length: incomplete, not an overflow.
+pub kat-split-limit : split [ 23, 3, 3, 65, 0 ] true ≡ NeedMore
+kat-split-limit = refl
+
+-- 0x4101 = 16,641, from the header alone.
+pub kat-split-overflow : split [ 23, 3, 3, 65, 1 ] true ≡ Overflow
+kat-split-overflow = refl
+
+-- 0x4001 = 16,385 is above the limit of an unprotected record, and within a protected one.
+pub kat-split-plain-overflow : split [ 22, 3, 3, 64, 1 ] false ≡ Overflow
+kat-split-plain-overflow = refl
+
+pub kat-split-plain-limit : split [ 22, 3, 3, 64, 0 ] false ≡ NeedMore
+kat-split-plain-limit = refl
+
+-- §5.1: fragmentation.
+pub kat-fragments-2 : fragments [ 1, 2, 3, 4, 5 ] 2 ≡ Some ([ 1, 2 ] ∷ [ 3, 4 ] ∷ [ 5 ] ∷ [])
+kat-fragments-2 = refl
+
+pub kat-fragments-exact : fragments [ 1, 2, 3, 4 ] 2 ≡ Some ([ 1, 2 ] ∷ [ 3, 4 ] ∷ [])
+kat-fragments-exact = refl
+
+pub kat-fragments-empty : fragments [] 7 ≡ Some []
+kat-fragments-empty = refl
+
+pub kat-fragments-zero : fragments [ 1 ] 0 ≡ None
+kat-fragments-zero = refl
+
+pub kat-fragments-too-large : fragments [ 1 ] 16385 ≡ None
+kat-fragments-too-large = refl
+
+pub kat-fragments-max : fragments [ 1, 2 ] 16384 ≡ Some ([ 1, 2 ] ∷ [])
+kat-fragments-max = refl
+
+-- The state machine's refusals (PLAN §4), which run no AEAD, for any key and IV: each local
+-- refusal leaves the state as it was; each receive failure makes it terminal, keeping its
+-- sequence number; the first failing check decides.
+pub kat-seal-closed : (k iv : List ℕ) →
+    seal_step (terminal (fresh k iv)) 23 [ 1 ] 0 ≡ (terminal (fresh k iv), Err SealClosed)
+kat-seal-closed k iv = refl
+
+-- change_cipher_spec (20) is never protected (§5, Appendix E.4).
+pub kat-seal-ccs : (k iv : List ℕ) → seal_step (fresh k iv) 20 [ 1 ] 0 ≡ (fresh k iv, Err InvalidRecord)
+kat-seal-ccs k iv = refl
+
+pub kat-seal-invalid-type : (k iv : List ℕ) → seal_step (fresh k iv) 0 [ 1 ] 0 ≡ (fresh k iv, Err InvalidRecord)
+kat-seal-invalid-type k iv = refl
+
+pub kat-seal-empty-handshake : (k iv : List ℕ) →
+    seal_step (fresh k iv) 22 [] 5 ≡ (fresh k iv, Err InvalidRecord)
+kat-seal-empty-handshake k iv = refl
+
+pub kat-seal-alert-1 : (k iv : List ℕ) → seal_step (fresh k iv) 21 [ 2 ] 0 ≡ (fresh k iv, Err InvalidRecord)
+kat-seal-alert-1 k iv = refl
+
+pub kat-seal-alert-3 : (k iv : List ℕ) →
+    seal_step (fresh k iv) 21 [ 2, 10, 0 ] 0 ≡ (fresh k iv, Err InvalidRecord)
+kat-seal-alert-3 k iv = refl
+
+-- 16,384 bytes of content, the type and 1 byte of padding: 16,386 > 2^14 + 1.
+pub kat-seal-too-long : (k iv : List ℕ) →
+    seal_step (fresh k iv) 23 (replicate 16384 0) 1 ≡ (fresh k iv, Err InvalidRecord)
+unfolding replicate
+kat-seal-too-long k iv = refl
+
+pub kat-seal-key-limit : (k iv : List ℕ) →
+    seal_step (state k iv 16777216 false) 23 [] 0 ≡ (state k iv 16777216 false, Err KeyLimit)
+kat-seal-key-limit k iv = refl
+
+-- Terminal is checked before the budget.
+pub kat-seal-closed-first : (k iv : List ℕ) →
+    seal_step (state k iv 16777216 true) 23 [] 0 ≡ (state k iv 16777216 true, Err SealClosed)
+kat-seal-closed-first k iv = refl
+
+pub kat-open-closed : (k iv : List ℕ) →
+    open_step (terminal (fresh k iv)) [ 23, 3, 3, 0, 17 ] (replicate 17 0) ≡ (terminal (fresh k iv), Err OpenClosed)
+unfolding replicate
+kat-open-closed k iv = refl
+
+pub kat-open-outer-type : (k iv : List ℕ) →
+    open_step (state k iv 7 false) [ 22, 3, 3, 0, 17 ] (replicate 17 0)
+      ≡ (state k iv 7 true, Err (OpenAlert UnexpectedMessage))
+unfolding replicate
+kat-open-outer-type k iv = refl
+
+pub kat-open-length-mismatch : (k iv : List ℕ) →
+    open_step (state k iv 7 false) [ 23, 3, 3, 0, 17 ] (replicate 16 0)
+      ≡ (state k iv 7 true, Err (OpenAlert DecodeError))
+unfolding replicate
+kat-open-length-mismatch k iv = refl
+
+-- The outer type is checked before the length.
+pub kat-open-type-first : (k iv : List ℕ) →
+    open_step (state k iv 7 false) [ 21, 3, 3, 0, 17 ] (replicate 3 0)
+      ≡ (state k iv 7 true, Err (OpenAlert UnexpectedMessage))
+unfolding replicate
+kat-open-type-first k iv = refl
+
+-- 16,641 = 0x4101 bytes: record_overflow before decryption.
+pub kat-open-overflow : (k iv : List ℕ) →
+    open_step (state k iv 7 false) [ 23, 3, 3, 65, 1 ] (replicate 16641 0)
+      ≡ (state k iv 7 true, Err (OpenAlert RecordOverflow))
+unfolding replicate
+kat-open-overflow k iv = refl
+
+-- At sequence number 2^64 − 1 nothing more is received, and nothing changes.
+pub kat-open-exhausted : (k iv : List ℕ) →
+    open_step (state k iv 18446744073709551615 false) [ 23, 3, 3, 0, 17 ] (replicate 17 0)
+      ≡ (state k iv 18446744073709551615 false, Err Exhausted)
+unfolding replicate
+kat-open-exhausted k iv = refl
+
+-- record_overflow is checked before the sequence number.
+pub kat-open-overflow-first : (k iv : List ℕ) →
+    open_step (state k iv 18446744073709551615 false) [ 23, 3, 3, 65, 1 ] (replicate 16641 0)
+      ≡ (state k iv 18446744073709551615 true, Err (OpenAlert RecordOverflow))
+unfolding replicate
+kat-open-overflow-first k iv = refl
+
+pub kat-seals-left-fresh : (k iv : List ℕ) → seals_left (fresh k iv) ≡ 16777216
+kat-seals-left-fresh k iv = refl
+
+pub kat-seals-left-closed : (k iv : List ℕ) → seals_left (state k iv 5 true) ≡ 0
+kat-seals-left-closed k iv = refl
+
+pub kat-seals-left-receiver : (k iv : List ℕ) → seals_left (state k iv 20000000 false) ≡ 0
+kat-seals-left-receiver k iv = refl
+
+-- §6: the AlertDescription codes.
+pub kat-alert-unexpected : alert_code UnexpectedMessage ≡ 10
+kat-alert-unexpected = refl
+
+pub kat-alert-bad-mac : alert_code BadRecordMac ≡ 20
+kat-alert-bad-mac = refl
+
+pub kat-alert-overflow : alert_code RecordOverflow ≡ 22
+kat-alert-overflow = refl
+
+pub kat-alert-decode : alert_code DecodeError ≡ 50
+kat-alert-decode = refl

@@ -1,0 +1,119 @@
+-- RFC 9846 §5.2–§5.5: sealing and opening one record of one direction, with its sequence
+-- number, its refusals and its terminal state.
+--
+-- The checks are made in the order that docs/PLAN.md §4 fixes (the RFC names each check, but
+-- not their order). The AEAD is SP 800-38D's AES-256-GCM, the twin of //sp80038d
+-- (`Rattle.sp80038d.specs.Gcm`: `seal` and `open`).
+--
+-- Transitions (PLAN §4): a successful seal or open advances the sequence number by one; a
+-- local refusal (`SealClosed`, `InvalidRecord`, `KeyLimit`, `OpenClosed`, `Exhausted`)
+-- changes nothing; a receive failure (`OpenAlert a`) makes the direction terminal and keeps
+-- its sequence number.
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, leb, length, ltb, not, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌
+from native.List use get_or
+from Rattle.sp80038d.specs.Gcm use seal as gcm_seal, «open» as gcm_open
+from Rattle.rfc9846record.specs.Record use
+    ALERT, Alert, BadRecordMac, DecodeError, Exhausted, HANDSHAKE, InvalidRecord, KeyLimit,
+    MAX_CIPHER, MAX_INNER, OpenAlert, OpenClosed, OpenError, RecordOverflow, SEAL_LIMIT,
+    SEQ_LAST, SealClosed, SealError, State, TAG_LEN, UnexpectedMessage, advance, declared,
+    header, inner, known_type, nonce, terminal, unpad
+
+-- §5.2: AEAD-Encrypt(write_key, nonce, additional_data, plaintext), AES-256-GCM's GCM-AE as
+-- C ‖ T. It is kept shut (`unfoldable`), so that proofs about the state machine never open
+-- the cipher; `aead_seal-is` (lemmas/Facts.antt) states what it is.
+unfoldable pub aead_seal : List ℕ → List ℕ → List ℕ → List ℕ → Option (List ℕ)
+aead_seal key n aad p = gcm_seal key n aad p
+
+-- §5.2: AEAD-Decrypt(peer_write_key, nonce, additional_data, AEADEncrypted), GCM-AD on C ‖ T;
+-- `None` when decryption fails.
+unfoldable pub aead_open : List ℕ → List ℕ → List ℕ → List ℕ → Option (List ℕ)
+aead_open key n aad c = gcm_open key n aad c
+
+-- ── Sealing ───────────────────────────────────────────────────────────────────────────────
+
+-- The outcome once the AEAD has run: the record header(L) ‖ AEADEncrypted, and the sequence
+-- number advanced (§5.3). The AEAD refuses only beyond SP 800-38D's limits, which no record
+-- reaches; the twin still gives that case an outcome, a refusal that changes nothing.
+abbrev pub sealed : State → List ℕ → Option (List ℕ) → State × Result (List ℕ) SealError
+sealed s _ None = (s, Err InvalidRecord)
+sealed s h (Some body) = (advance s, Ok (h ++ body))
+
+-- The record of an admissible request: TLSInnerPlaintext under the nonce of this sequence
+-- number, with the header of its length (|inner| + 16) as the additional data (§5.2).
+abbrev pub protect : State → ℕ → List ℕ → ℕ → State × Result (List ℕ) SealError
+protect s ctype content padding =
+    sealed s (header (length (inner content ctype padding) + TAG_LEN))
+      (aead_seal s.key (nonce s.iv s.seq) (header (length (inner content ctype padding) + TAG_LEN))
+        (inner content ctype padding))
+
+-- One seal, the checks in PLAN §4's order:
+-- 1. a terminal direction seals nothing;
+-- 2. only alert, handshake and application_data are sent protected (§5, §5.1);
+-- 3. "Implementations MUST NOT send zero-length fragments of Handshake types" (§5.1, §5.4);
+-- 4. "a record with an Alert type MUST contain exactly one message" (§5.1), and an Alert is
+--    2 bytes (§6);
+-- 5. "the full encoded TLSInnerPlaintext MUST NOT exceed 2^14 + 1 octets" (§5.4);
+-- 6. the key-usage budget (§5.5): at most 2^24 records under one key.
+abbrev pub seal_step : State → ℕ → List ℕ → ℕ → State × Result (List ℕ) SealError
+seal_step s ctype content padding =
+    cond s.closed (s, Err SealClosed)
+      (cond (not (known_type ctype)) (s, Err InvalidRecord)
+        (cond (eqb ctype HANDSHAKE && eqb (length content) 0) (s, Err InvalidRecord)
+          (cond (eqb ctype ALERT && not (eqb (length content) 2)) (s, Err InvalidRecord)
+            (cond (ltb MAX_INNER (length content + 1 + padding)) (s, Err InvalidRecord)
+              (cond (leb SEAL_LIMIT s.seq) (s, Err KeyLimit)
+                (protect s ctype content padding))))))
+
+-- ── Opening ───────────────────────────────────────────────────────────────────────────────
+
+-- A receive failure: the direction becomes terminal, and the alert is the one to send.
+abbrev pub fail : State → Alert → State × Result (ℕ × List ℕ) OpenError
+fail s a = (terminal s, Err (OpenAlert a))
+
+-- After the padding scan (§5.4, §5.1, §6): no non-zero byte is an unexpected_message; so is
+-- a type that is not alert, handshake or application_data (§5: "If a TLS implementation
+-- receives an unexpected record type, it MUST terminate the connection with an
+-- unexpected_message alert"), and an empty handshake or alert record (§5.4); an alert record
+-- whose content is not one 2-byte Alert is a decode_error (§5.1, §6). Else the record is
+-- delivered and the sequence number advances.
+abbrev pub accept : State → Option (ℕ × List ℕ) → State × Result (ℕ × List ℕ) OpenError
+accept s None = fail s UnexpectedMessage
+accept s (Some tc) =
+    cond (not (known_type tc.0)) (fail s UnexpectedMessage)
+      (cond ((eqb tc.0 ALERT || eqb tc.0 HANDSHAKE) && eqb (length tc.1) 0) (fail s UnexpectedMessage)
+        (cond (eqb tc.0 ALERT && not (eqb (length tc.1) 2)) (fail s DecodeError)
+          (advance s, Ok tc)))
+
+-- After the AEAD: "If the decryption fails, the receiver MUST terminate the connection with
+-- a bad_record_mac alert" (§5.2); an inner plaintext above 2^14 + 1 bytes is a
+-- record_overflow (§5.4); else the scan of the cleartext that the AEAD returned (§5.4:
+-- "Implementations MUST limit their scanning to the cleartext returned from the AEAD
+-- decryption").
+abbrev pub opened : State → Option (List ℕ) → State × Result (ℕ × List ℕ) OpenError
+opened s None = fail s BadRecordMac
+opened s (Some text) = cond (ltb MAX_INNER (length text)) (fail s RecordOverflow) (accept s (unpad text))
+
+-- One open of a record given as its five header bytes and its body, the checks in PLAN §4's
+-- order:
+-- 1. a terminal direction opens nothing;
+-- 2. the outer opaque_type is application_data (§5.2; any other type is unexpected, §5);
+-- 3. the declared length is the body's (the caller frames records with `split`; a mismatch is
+--    a malformed record, decode_error);
+-- 4. "An endpoint that receives a record from its peer with TLSCiphertext.length larger than
+--    2^14 + 256 octets MUST terminate the connection with a record_overflow alert" (§5.2),
+--    before decryption;
+-- 5. the sequence number must not wrap (§5.3): at 2^64 − 1 nothing more is received;
+-- 6. AEAD-Decrypt under the nonce of this sequence number, with the five header bytes as
+--    received as the additional data (§5.2). The legacy_record_version is not checked: Appendix E
+--    allows an encrypted record's version to be ignored, and it is authenticated.
+abbrev pub open_step : State → List ℕ → List ℕ → State × Result (ℕ × List ℕ) OpenError
+open_step s h body =
+    cond s.closed (s, Err OpenClosed)
+      (cond (not (eqb (get_or h 0 0) 23)) (fail s UnexpectedMessage)
+        (cond (not (eqb (declared h) (length body))) (fail s DecodeError)
+          (cond (ltb MAX_CIPHER (declared h)) (fail s RecordOverflow)
+            (cond (eqb s.seq SEQ_LAST) (s, Err Exhausted)
+              (opened s (aead_open s.key (nonce s.iv s.seq) h body))))))

@@ -1,0 +1,7 @@
+//! RFC 9846 §5's record protection for TLS_AES_256_GCM_SHA384, as a specification. This crate
+//! has no code: its `specs/` hold the twin that the contracts of `tls13record` cite, as
+//! `Rattle.rfc9846record.specs.Record` (nonce, inner plaintext, header, framing,
+//! fragmentation) and `Rattle.rfc9846record.specs.Protect` (the seal and open steps of one
+//! direction), and its `lemmas/` facts about the twin and its known answers.
+
+#![targets("x86_64-linux")]

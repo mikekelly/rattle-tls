@@ -1,0 +1,213 @@
+-- Fragmentation (§5.1) and M5: the pieces of a stream are what PLAN §4 says (each but the
+-- last of `size` bytes, the last of 1 to `size`, their concatenation the stream), and a
+-- flight cut at 2^14, sealed as handshake records in sequence and opened in sequence, gives
+-- the pieces back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌,
+    ◌≤◌, ◌⊎◌, false, inl, inr, min, ⊤
+from native.List use
+    drop, length-append, length-drop, length-eq-zero_iff, length-replicate, length-take, replicate, take,
+    take-append-drop
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rfc9846record.specs.Record use
+    OpenError, SEAL_LIMIT, SealError, State, TAG_LEN, advance, chunks, fragments, header, inner, nonce
+from Rattle.rfc9846record.specs.Protect use open_step, protect, seal_step, sealed
+from Rattle.rfc9846record.specs.Lemmas.RoundTrip use round-trip
+from Rattle.rfc9846record.specs.Lemmas.Facts use aead_seal-some, chunks-nil
+from Rattle.rfc9846record.specs.Lemmas.Machine use seal_moves, seal_step-moves
+
+-- The concatenation of a list of pieces.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (x ∷ xs) = x ++ joined xs
+
+-- PLAN §4's shape of the pieces: each but the last has `size` bytes; the last has 1 to `size`.
+abbrev pub Pieces : ℕ → List (List ℕ) → Type 0
+Pieces _ [] = ⊤
+Pieces size (x ∷ []) = (1 ≤ length x) × (length x ≤ size)
+Pieces size (x ∷ (y ∷ rest)) = (length x ≡ size) × Pieces size (y ∷ rest)
+
+-- The pieces put back together are the stream.
+pub chunks-joined :
+    (f size : ℕ) (s : List ℕ) → 0 < size → length s ≤ f → joined (chunks f size s) ≡ s
+chunks-joined zero _ [] _ _ = refl
+chunks-joined zero _ (b ∷ bs) _ le = absurd omega
+chunks-joined (suc _) _ [] _ _ = refl
+chunks-joined (suc f) size (b ∷ bs) pos le =
+    let shorter : length (drop size (b ∷ bs)) ≡ length (b ∷ bs) - size = length-drop size (b ∷ bs) in
+    ap (λ r. take size (b ∷ bs) ++ r) (chunks-joined f size (drop size (b ∷ bs)) pos (omega (shorter)))
+      ∙ take-append-drop size (b ∷ bs)
+
+-- A non-empty stream has a first piece, and no piece follows an empty rest.
+chunks-empty : (f size : ℕ) (d : List ℕ) → length d ≤ f → chunks f size d ≡ [] → d ≡ []
+chunks-empty zero _ [] _ _ = refl
+chunks-empty zero _ (b ∷ bs) le _ = absurd omega
+chunks-empty (suc _) _ [] _ _ = refl
+chunks-empty (suc f) size (b ∷ bs) _ e = absurd (cc e)
+
+pieces-cons :
+    (size : ℕ) (x : List ℕ) (rest : List (List ℕ)) →
+    (rest ≡ [] → (1 ≤ length x) × (length x ≤ size)) → ((rest ≡ [] → ⊥) → length x ≡ size) →
+    Pieces size rest → Pieces size (x ∷ rest)
+pieces-cons size x [] last _ _ = last refl
+pieces-cons size x (y ∷ ys) _ full p = (full (λ e. cc e), p)
+
+-- Each piece but the last has `size` bytes, and the last has 1 to `size`.
+pub chunks-pieces :
+    (f size : ℕ) (s : List ℕ) → 0 < size → length s ≤ f → Pieces size (chunks f size s)
+chunks-pieces zero _ _ _ _ = tt
+chunks-pieces (suc _) _ [] _ _ = tt
+chunks-pieces (suc f) size (b ∷ bs) pos le =
+    let s = b ∷ bs in
+    let d = drop size s in
+    let dlen : length d ≡ length s - size = length-drop size s in
+    let tlen : length (take size s) ≡ min size (length s) = length-take size s in
+    pieces-cons size (take size s) (chunks f size d)
+      (λ e. let gone : d ≡ [] = chunks-empty f size d (omega (dlen)) e in
+            let dz : length d ≡ 0 = ap length gone in
+            (omega (tlen), omega (tlen)))
+      (λ ne.
+          let some : length d ≡ 0 → ⊥ =
+              λ dz. ne (ap (λ l. chunks f size l) ((length-eq-zero_iff d).0 dz) ∙ chunks-nil f size) in
+          let cases : (length d ≡ 0) ⊎ (0 < length d) = omega in
+          let pos_d : 0 < length d = elim cases [ inl z ↦ absurd (some z) | inr q ↦ q ] in
+          grind (tlen, dlen, pos_d))
+      (chunks-pieces f size d pos (omega (dlen)))
+
+-- ── M5: a flight sealed and opened in sequence ─────────────────────────────────────────────
+
+abbrev push_front : {A : Type 0} → A → Option (State × List A) → Option (State × List A)
+push_front _ None = None
+push_front a (Some sr) = Some (sr.0, a ∷ sr.1)
+
+abbrev after_seal :
+    State → Result (List ℕ) SealError → (State → Option (State × List (List ℕ))) → Option (State × List (List ℕ))
+after_seal _ (Err _) _ = None
+after_seal s2 (Ok r) k = push_front r (k s2)
+
+-- Each piece sealed in turn as a handshake record (22) without padding: the final state and
+-- the records, or `None` at the first refusal.
+abbrev pub seal_each : State → List (List ℕ) → Option (State × List (List ℕ))
+seal_each s [] = Some (s, [])
+seal_each s (c ∷ cs) = after_seal (seal_step s 22 c 0).0 (seal_step s 22 c 0).1 (λ s2. seal_each s2 cs)
+
+abbrev after_open :
+    State → Result (ℕ × List ℕ) OpenError → (State → Option (State × List (ℕ × List ℕ))) →
+    Option (State × List (ℕ × List ℕ))
+after_open _ (Err _) _ = None
+after_open r2 (Ok tc) k = push_front tc (k r2)
+
+-- Each record opened in turn (its first five bytes the header, the rest the body): the final
+-- state and the (type, content) of each, or `None` at the first refusal.
+abbrev pub open_each : State → List (List ℕ) → Option (State × List (ℕ × List ℕ))
+open_each r [] = Some (r, [])
+open_each r (x ∷ xs) =
+    after_open (open_step r (take 5 x) (drop 5 x)).0 (open_step r (take 5 x) (drop 5 x)).1 (λ r2. open_each r2 xs)
+
+-- The pieces as handshake records' (type, content).
+abbrev pub handshakes : List (List ℕ) → List (ℕ × List ℕ)
+handshakes [] = []
+handshakes (c ∷ cs) = (22, c) ∷ handshakes cs
+
+abbrev seal_out : State → Result (List ℕ) SealError → State × Result (List ℕ) SealError
+seal_out a b = (a, b)
+
+push_front-some :
+    {A : Type 0} (a : A) (o : Option (State × List A)) (s3 : State) (out : List A) →
+    push_front a o ≡ Some (s3, out) → (rest : List A) × (out ≡ a ∷ rest) × (o ≡ Some (s3, rest))
+push_front-some a None s3 out h = absurd (grind_qf (h))
+push_front-some a (Some sr) s3 out h = (sr.1, cc h, cc h)
+
+after_seal-some :
+    (s2 : State) (res : Result (List ℕ) SealError) (k : State → Option (State × List (List ℕ)))
+    (s3 : State) (recs : List (List ℕ)) → after_seal s2 res k ≡ Some (s3, recs) →
+    (rec : List ℕ) × (rest : List (List ℕ)) × (res ≡ Ok rec) × (recs ≡ rec ∷ rest) × (k s2 ≡ Some (s3, rest))
+after_seal-some s2 (Err e) k s3 recs h = absurd (grind_qf (h))
+after_seal-some s2 (Ok rec) k s3 recs h =
+    let p = push_front-some rec (k s2) s3 recs h in (rec, p.0, refl, p.1, p.2)
+
+-- M5 (twin): for an active receiving direction with the sending direction's key, IV and
+-- sequence number, whatever flight of pieces seals as handshake records in sequence opens in
+-- sequence to the same pieces, each as a handshake record.
+pub flight-round-trip :
+    (pieces : List (List ℕ)) (s r s2 : State) (recs : List (List ℕ)) →
+    r.key ≡ s.key → r.iv ≡ s.iv → r.seq ≡ s.seq → r.closed ≡ false →
+    seal_each s pieces ≡ Some (s2, recs) →
+    (r2 : State) × (open_each r recs ≡ Some (r2, handshakes pieces))
+flight-round-trip [] s r s2 recs k i n a sealed =
+    let none_left : recs ≡ [] = cc sealed in
+    (r, ap (λ l. open_each r l) none_left)
+flight-round-trip (c ∷ cs) s r s2 recs k i n a sealed =
+    let step = after_seal-some (seal_step s 22 c 0).0 (seal_step s 22 c 0).1 (λ s3. seal_each s3 cs) s2 recs sealed in
+    let rec = step.0 in
+    let rest = step.1 in
+    let moved : (seal_step s 22 c 0).0 ≡ advance s =
+        subst (λ res. seal_moves s (seal_step s 22 c 0).0 res) step.2 (seal_step-moves s 22 c 0) in
+    let ok : seal_step s 22 c 0 ≡ (advance s, Ok rec) =
+        ap (λ x. seal_out x (seal_step s 22 c 0).1) moved ∙ ap (λ y. seal_out (advance s) y) step.2 in
+    let opened : open_step r (take 5 rec) (drop 5 rec) ≡ (advance r, Ok (22, c)) =
+        round-trip s r 22 c 0 rec k i n a ok in
+    let more = flight-round-trip cs (advance s) (advance r) s2 rest k i (ap (λ q. q + 1) n) a
+        (ap (λ x. seal_each x cs) (sym moved) ∙ step.4) in
+    (more.0,
+     ap (λ l. open_each r l) step.3
+       ∙ ap (λ o. after_open o.0 o.1 (λ r2. open_each r2 rest)) opened
+       ∙ ap (λ o. push_front {A = ℕ × List ℕ} (22, c) o) more.1)
+
+-- Pieces that fit one handshake record each: 1 to 2^14 bytes.
+abbrev pub Fits : List (List ℕ) → Type 0
+Fits [] = ⊤
+Fits (x ∷ xs) = (1 ≤ length x) × (length x ≤ 16384) × Fits xs
+
+pieces-fit : (size : ℕ) (l : List (List ℕ)) → 0 < size → size ≤ 16384 → Pieces size l → Fits l
+pieces-fit size [] _ _ _ = tt
+pieces-fit size (x ∷ []) pos le p = (p.0, omega (p.1, le), tt)
+pieces-fit size (x ∷ (y ∷ rest)) pos le p =
+    let next : Fits (y ∷ rest) = pieces-fit size (y ∷ rest) pos le p.1 in
+    (omega (p.0, pos), omega (p.0, le), next)
+
+-- An active direction with budget left seals any piece that fits as a handshake record.
+seal-one :
+    (s : State) (c : List ℕ) → s.closed ≡ false → s.seq < SEAL_LIMIT → 1 ≤ length c → length c ≤ 16384 →
+    (rec : List ℕ) × (seal_step s 22 c 0 ≡ (advance s, Ok rec))
+seal-one s c active budget nonempty fits =
+    let text = inner c 22 0 in
+    let h = header (length text + TAG_LEN) in
+    let tlen : length text ≡ length c + 1 =
+        length-append c (22 ∷ replicate 0 0) ∙ ap (λ k. length c + suc k) (length-replicate 0 0) ∙ omega in
+    let body = aead_seal-some s.key (nonce s.iv s.seq) h text (omega (tlen, fits)) omega in
+    let checks : seal_step s 22 c 0 ≡ protect s 22 c 0 = grind_qf (active, budget, nonempty, fits) in
+    (h ++ body.0, checks ∙ ap (λ o. sealed s h o) body.1)
+
+seal-each-ok :
+    (pieces : List (List ℕ)) (s : State) → Fits pieces → s.closed ≡ false → s.seq + length pieces ≤ SEAL_LIMIT →
+    (s2 : State) × (recs : List (List ℕ)) × (seal_each s pieces ≡ Some (s2, recs))
+seal-each-ok [] s _ _ _ = (s, [], refl)
+seal-each-ok (c ∷ cs) s fits active budget =
+    let one = seal-one s c active (omega (budget)) fits.0 fits.1 in
+    let more = seal-each-ok cs (advance s) fits.2 active (omega (budget)) in
+    (more.0, one.0 ∷ more.1,
+     ap (λ o. after_seal o.0 o.1 (λ s3. seal_each s3 cs)) one.1
+       ∙ ap (λ o. push_front {A = List ℕ} one.0 o) more.2)
+
+-- M5 (twin), as PLAN §5 states it: a flight cut at 2^14 by `fragments`, sealed as handshake
+-- records in sequence by an active direction with budget left for every piece, opened in
+-- sequence by an active direction with the same key, IV and sequence number, gives back the
+-- pieces, as handshake records, whose concatenation is the flight.
+pub flight :
+    (stream : List ℕ) (s r : State) →
+    r.key ≡ s.key → r.iv ≡ s.iv → r.seq ≡ s.seq → s.closed ≡ false → r.closed ≡ false →
+    s.seq + length (chunks (length stream) 16384 stream) ≤ SEAL_LIMIT →
+    (fragments stream 16384 ≡ Some (chunks (length stream) 16384 stream))
+    × ((s2 : State) × (recs : List (List ℕ)) × (seal_each s (chunks (length stream) 16384 stream) ≡ Some (s2, recs))
+        × ((r2 : State) × (open_each r recs ≡ Some (r2, handshakes (chunks (length stream) 16384 stream))))) 
+    × (joined (chunks (length stream) 16384 stream) ≡ stream)
+flight stream s r k i n sa ra budget =
+    let pieces = chunks (length stream) 16384 stream in
+    let fits = pieces-fit 16384 pieces omega omega (chunks-pieces (length stream) 16384 stream omega omega) in
+    let sealed = seal-each-ok pieces s fits sa budget in
+    (refl,
+     (sealed.0, sealed.1, sealed.2, flight-round-trip pieces s r sealed.0 sealed.1 k i n ra sealed.2),
+     chunks-joined (length stream) 16384 stream omega omega)

@@ -1,0 +1,4 @@
+//! Record-level known answers for the twin of RFC 9846 §5 (`rfc9846record`), computed by
+//! AnTT's kernel through AES-256-GCM. This crate has no code.
+
+#![targets("x86_64-linux")]

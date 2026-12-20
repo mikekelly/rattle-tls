@@ -1,0 +1,30 @@
+-- Facts on lists that the answers of Lib.antt cite; they cite no goal.
+
+from RattleGenerated.Prelude use List, length, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌⊎◌, [], inl, inr
+from native.List use drop, drop-length, take, take-length, drop_of_length-le, take_of_length-le
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9846record.specs.Record use chunks
+from Rattle.rfc9846record.specs.Lemmas.Facts use chunks-step
+
+-- One turn of `fragment`'s loop: the piece it cuts is the twin's first chunk.
+pub cut-step :
+    (pieces : List (List ℕ)) (piece R R2 S : List ℕ) (max n : ℕ) → 0 < max → 0 < length R →
+    ((n ≡ max) ⊎ ((n ≡ length R) × (length R < max))) → piece ≡ take n R → R2 ≡ drop n R →
+    pieces ++ chunks (length R) max R ≡ chunks (length S) max S →
+    (pieces ++ [ piece ]) ++ chunks (length R2) max R2 ≡ chunks (length S) max S
+cut-step pieces piece R R2 S max n pos nonempty which is_piece is_rest inv =
+    let same : (take n R ≡ take max R) × (drop n R ≡ drop max R) =
+        elim which [
+          | inl e ↦ (ap (λ k. take k R) e, ap (λ k. drop k R) e)
+          | inr short ↦
+              (ap (λ k. take k R) short.0 ∙ take-length R ∙ sym (take_of_length-le R (omega (short.1))),
+               ap (λ k. drop k R) short.0 ∙ drop-length R ∙ sym (drop_of_length-le R (omega (short.1))))
+        ] in
+    let p2 : piece ≡ take max R = is_piece ∙ same.0 in
+    let r2 : R2 ≡ drop max R = is_rest ∙ same.1 in
+    append_assoc pieces [ piece ] (chunks (length R2) max R2)
+      ∙ ap (λ c. pieces ++ (piece ∷ chunks (length c) max c)) r2
+      ∙ ap (λ p. pieces ++ (p ∷ chunks (length (drop max R)) max (drop max R))) p2
+      ∙ ap (λ c. pieces ++ c) (sym (chunks-step max R pos nonempty))
+      ∙ inv

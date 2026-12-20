@@ -1,0 +1,399 @@
+//! TLS 1.3 record protection (RFC 9846 §5) for TLS_AES_256_GCM_SHA384: the per-record nonce,
+//! the inner plaintext and its padding scan, the record header as additional data, one
+//! direction's seal/open state machine with its sequence number, every refusal and terminal
+//! transition, the key-usage budget, record framing and fragmentation.
+//!
+//! - `Protection::new(key, iv)`: one direction under a traffic key and IV, at sequence 0.
+//! - `seal(content_type, content, padding)`: the next protected record, or a local refusal
+//!   that changes nothing.
+//! - `open(header, body)`: the type and content of the next record, or a refusal; a receive
+//!   failure makes the direction terminal and names the alert that D2 must send.
+//! - `sequence()`, `seals_left()`, `close()`.
+//! - `split_record(buffer, protected)`: how many bytes the first record of a buffer takes.
+//! - `fragment(stream, max)`: a stream cut into records of at most `max` bytes.
+//!
+//! Each is proved to compute the twin of RFC 9846 §5, `rfc9846/record/specs/`: the contracts
+//! are equalities with it, the new state included. The AEAD is `aesgcm`'s.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Model;
+
+ghost { use Rattle.rfc9846record.specs.Record as rec };
+ghost { use Rattle.rfc9846record.specs.Protect as prot };
+
+/// §5.1: the largest TLSPlaintext.length, 2^14.
+pub const MAX_PLAIN: usize = 16384;
+/// §5.4: the largest encoded TLSInnerPlaintext, 2^14 + 1.
+pub const MAX_INNER: usize = 16385;
+/// §5.2: the largest TLSCiphertext.length, 2^14 + 256.
+pub const MAX_CIPHER: usize = 16640;
+/// §5.5: the records sealed under one key, at most 2^24 (below AES-GCM's 2^24.5).
+pub const SEAL_LIMIT: u64 = 16777216;
+
+/// Why `seal` refused. Nothing changed.
+#[derive(Clone, Copy)]
+pub enum SealError {
+    /// The direction is terminal.
+    Closed,
+    /// §5 forbids sending this record: an unknown type, an empty handshake record, an alert
+    /// that is not exactly 2 bytes, or an inner plaintext above 2^14 + 1 bytes.
+    InvalidRecord,
+    /// 2^24 records have been sealed under this key (§5.5): update the key or close.
+    KeyLimit,
+}
+
+impl Model for SealError {
+    ghost Value = { rec.SealError };
+    ghost Closed = { rec.SealClosed };
+    ghost InvalidRecord = { rec.InvalidRecord };
+    ghost KeyLimit = { rec.KeyLimit };
+}
+
+/// The alert that a receive failure calls for (§6.2).
+#[derive(Clone, Copy)]
+pub enum Alert {
+    UnexpectedMessage,
+    BadRecordMac,
+    RecordOverflow,
+    DecodeError,
+}
+
+impl Model for Alert {
+    ghost Value = { rec.Alert };
+    ghost UnexpectedMessage = { rec.UnexpectedMessage };
+    ghost BadRecordMac = { rec.BadRecordMac };
+    ghost RecordOverflow = { rec.RecordOverflow };
+    ghost DecodeError = { rec.DecodeError };
+}
+
+impl Alert {
+    /// The AlertDescription (§6): 10, 20, 22 or 50.
+    pub fn code(self) -> u8
+        ensures { result ≡ rec.alert_code self }
+    {
+        match self {
+            Alert::UnexpectedMessage => 10,
+            Alert::BadRecordMac => 20,
+            Alert::RecordOverflow => 22,
+            Alert::DecodeError => 50,
+        }
+    }
+}
+
+/// Why `open` refused.
+#[derive(Clone, Copy)]
+pub enum OpenError {
+    /// A receive failure: the direction is now terminal, and D2 must send this fatal alert and
+    /// close both directions.
+    Alert(Alert),
+    /// The direction was already terminal. Nothing changed.
+    Closed,
+    /// The sequence number is 2^64 − 1 and must not wrap (§5.3). Nothing changed.
+    Exhausted,
+}
+
+impl Model for OpenError {
+    ghost Value = { rec.OpenError };
+    ghost Alert = { λ a. rec.OpenAlert a };
+    ghost Closed = { rec.OpenClosed };
+    ghost Exhausted = { rec.Exhausted };
+}
+
+/// The first record of a buffer (§5.1, §5.2).
+#[derive(Clone, Copy)]
+pub enum Framing {
+    /// Too few bytes for the header, or for the body that it declares.
+    NeedMore,
+    /// The record takes this many bytes, its five header bytes included.
+    Record(usize),
+    /// The header declares a length above the limit: a `record_overflow`.
+    Overflow,
+}
+
+impl Model for Framing {
+    ghost Value = { rec.Framing };
+    ghost NeedMore = { rec.NeedMore };
+    ghost Record = { λ n. rec.Frame n };
+    ghost Overflow = { rec.Overflow };
+}
+
+/// One direction of a connection under one traffic key: its key and IV, its sequence number,
+/// and whether it is terminal. Contracts see it as the twin's `rec.State`.
+#[derive(Drop)]
+pub struct Protection {
+    key: [u8; 32],
+    iv: [u8; 12],
+    seq: u64,
+    closed: bool,
+}
+
+impl Model for Protection {
+    ghost Value = { rec.State };
+    ghost Protection = { λ key iv seq closed. rec.state key iv seq closed };
+}
+
+impl Protection {
+    /// A direction under `key` and `iv`, at sequence number 0 (§5.3), active.
+    pub fn new(key: &[u8; 32], iv: &[u8; 12]) -> Protection
+        ensures { result ≡ rec.fresh key.now iv.now }
+    {
+        Protection { key: *key, iv: *iv, seq: 0, closed: false }
+    }
+
+    /// The sequence number of the next record.
+    pub fn sequence(&self) -> u64
+        ensures { result ≡ self.now.seq }
+    {
+        self.seq
+    }
+
+    /// How many more records `seal` will protect under this key: 2^24 − seq, or 0 when the
+    /// direction is terminal.
+    pub fn seals_left(&self) -> u64
+        ensures { result ≡ rec.seals_left self.now }
+    {
+        if self.closed {
+            return 0;
+        }
+        if self.seq >= SEAL_LIMIT {
+            return 0;
+        }
+        SEAL_LIMIT - self.seq
+    }
+
+    /// Seals one record of type `content_type` (alert 21, handshake 22 or application_data 23)
+    /// with `padding` zero bytes of padding (§5.2–§5.5): the record header(L) ‖
+    /// AES-256-GCM(key, nonce(iv, seq), header(L), content ‖ type ‖ zeros), L = |inner| + 16,
+    /// and the sequence number advances. Refused, changing nothing: a terminal direction
+    /// (`Closed`); an unknown type, an empty handshake record, an alert whose content is not
+    /// exactly 2 bytes, or an inner plaintext above 2^14 + 1 bytes (`InvalidRecord`); 2^24
+    /// records already sealed under this key (`KeyLimit`).
+    pub fn seal(&mut self, content_type: u8, content: &[u8], padding: usize) -> Result<Vec<u8>, SealError>
+        ensures { (self.new, result) ≡ prot.seal_step self.old content_type content.now padding }
+    {
+        if self.closed {
+            return Err(SealError::Closed);
+        }
+        if !(content_type == 21 || content_type == 22 || content_type == 23) {
+            return Err(SealError::InvalidRecord);
+        }
+        if content_type == 22 && content.len() == 0 {
+            return Err(SealError::InvalidRecord);
+        }
+        if content_type == 21 && content.len() != 2 {
+            return Err(SealError::InvalidRecord);
+        }
+        if content.len() > MAX_INNER || padding > MAX_INNER || content.len() + 1 + padding > MAX_INNER {
+            return Err(SealError::InvalidRecord);
+        }
+        if self.seq >= SEAL_LIMIT {
+            return Err(SealError::KeyLimit);
+        }
+        let text = inner(content, content_type, padding);
+        let head = header(text.len() + 16);
+        let n = nonce(&self.iv, self.seq);
+        match aead_seal(&self.key, &n, &head, &text) {
+            None => Err(SealError::InvalidRecord),
+            Some(body) => {
+                let mut record = Vec::new();
+                record.extend_from_slice(&head);
+                record.extend_from_slice(&body);
+                self.seq += 1;
+                Ok(record)
+            }
+        }
+    }
+
+    /// Opens one record, given as its five header bytes and its body (§5.2–§5.4): its content
+    /// type and content, and the sequence number advances. A receive failure makes the
+    /// direction terminal, keeps its sequence number, and names the alert to send:
+    /// `unexpected_message` for an outer type other than 23, a cleartext with no non-zero
+    /// byte, an inner type other than 21–23 or an empty handshake or alert record;
+    /// `decode_error` for a declared length that is not the body's, or an alert whose content
+    /// is not 2 bytes; `record_overflow` for a length above 2^14 + 256 (before decryption) or
+    /// an inner plaintext above 2^14 + 1 bytes; `bad_record_mac` when AES-256-GCM refuses.
+    /// Refused, changing nothing: a terminal direction (`Closed`), and a sequence number of
+    /// 2^64 − 1, which must not wrap (`Exhausted`).
+    pub fn open(&mut self, header: &[u8; 5], body: &[u8]) -> Result<(u8, Vec<u8>), OpenError>
+        ensures { (self.new, result) ≡ prot.open_step self.old header.now body.now }
+    {
+        if self.closed {
+            return Err(OpenError::Closed);
+        }
+        if header[0] != 23 {
+            self.closed = true;
+            return Err(OpenError::Alert(Alert::UnexpectedMessage));
+        }
+        let len = (header[3] as usize) * 256 + (header[4] as usize);
+        if len != body.len() {
+            self.closed = true;
+            return Err(OpenError::Alert(Alert::DecodeError));
+        }
+        if len > MAX_CIPHER {
+            self.closed = true;
+            return Err(OpenError::Alert(Alert::RecordOverflow));
+        }
+        if self.seq == 18446744073709551615 {
+            return Err(OpenError::Exhausted);
+        }
+        let n = nonce(&self.iv, self.seq);
+        let text = match aead_open(&self.key, &n, header, body) {
+            None => {
+                self.closed = true;
+                return Err(OpenError::Alert(Alert::BadRecordMac));
+            }
+            Some(text) => text,
+        };
+        if text.len() > MAX_INNER {
+            self.closed = true;
+            return Err(OpenError::Alert(Alert::RecordOverflow));
+        }
+        match unpad(&text) {
+            None => {
+                self.closed = true;
+                Err(OpenError::Alert(Alert::UnexpectedMessage))
+            }
+            Some((content_type, content)) => {
+                if !(content_type == 21 || content_type == 22 || content_type == 23) {
+                    self.closed = true;
+                    return Err(OpenError::Alert(Alert::UnexpectedMessage));
+                }
+                if (content_type == 21 || content_type == 22) && content.len() == 0 {
+                    self.closed = true;
+                    return Err(OpenError::Alert(Alert::UnexpectedMessage));
+                }
+                if content_type == 21 && content.len() != 2 {
+                    self.closed = true;
+                    return Err(OpenError::Alert(Alert::DecodeError));
+                }
+                self.seq += 1;
+                Ok((content_type, content))
+            }
+        }
+    }
+
+    /// Makes the direction terminal; its sequence number is kept.
+    pub fn close(&mut self)
+        ensures { self.new ≡ rec.terminal self.old }
+    {
+        self.closed = true;
+    }
+}
+
+/// The per-record nonce (§5.3): the sequence number in 8 big-endian bytes, left-padded with
+/// zeros to 12, XOR the IV.
+fn nonce(iv: &[u8; 12], seq: u64) -> [u8; 12]
+    ensures { result ≡ rec.nonce iv.now seq }
+{
+    [
+        iv[0],
+        iv[1],
+        iv[2],
+        iv[3],
+        iv[4] ^ ((seq >> 56) as u8),
+        iv[5] ^ (((seq >> 48) % 256) as u8),
+        iv[6] ^ (((seq >> 40) % 256) as u8),
+        iv[7] ^ (((seq >> 32) % 256) as u8),
+        iv[8] ^ (((seq >> 24) % 256) as u8),
+        iv[9] ^ (((seq >> 16) % 256) as u8),
+        iv[10] ^ (((seq >> 8) % 256) as u8),
+        iv[11] ^ ((seq % 256) as u8),
+    ]
+}
+
+/// AES-256-GCM's seal (SP 800-38D GCM-AE, C ‖ T), as the twin names it.
+fn aead_seal(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ prot.aead_seal key.now iv.now aad.now plaintext.now }
+{
+    aesgcm::seal(key, iv, aad, plaintext)
+}
+
+/// AES-256-GCM's authenticated open (SP 800-38D GCM-AD on C ‖ T), as the twin names it.
+fn aead_open(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ prot.aead_open key.now iv.now aad.now sealed.now }
+{
+    aesgcm::open(key, iv, aad, sealed)
+}
+
+/// The record header (§5.2) of a body of `len` bytes, also the AEAD's additional data.
+fn header(len: usize) -> [u8; 5]
+    requires { len < 65536 }
+    ensures { result ≡ rec.header len }
+{
+    [23, 3, 3, (len / 256) as u8, (len % 256) as u8]
+}
+
+/// TLSInnerPlaintext (§5.2): content ‖ type ‖ `padding` zero bytes.
+fn inner(content: &[u8], content_type: u8, padding: usize) -> Vec<u8>
+    ensures { result ≡ rec.inner content.now content_type padding }
+{
+    let mut text = Vec::new();
+    text.extend_from_slice(content);
+    text.push(content_type);
+    let mut i: usize = 0;
+    'zeros: while i < padding {
+        text.push(0);
+        i += 1;
+    }
+    text
+}
+
+/// §5.4: the scan from the end of a decrypted inner plaintext for its last non-zero byte, the
+/// content type; `None` if every byte is zero. It reads only `text`.
+fn unpad(text: &[u8]) -> Option<(u8, Vec<u8>)>
+    ensures { result ≡ rec.unpad text.now }
+{
+    let mut end = text.len();
+    'scan: while end > 0 && text[end - 1] == 0 {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let content_type = text[end - 1];
+    let mut content = Vec::new();
+    content.extend_from_slice(&text[..end - 1]);
+    Some((content_type, content))
+}
+
+/// How many bytes the first record of `buffer` takes (§5.1, §5.2), from its header: at most
+/// 2^14 + 256 bytes of body when `protected`, 2^14 otherwise. No byte after that record
+/// changes the outcome once it is `Record`.
+pub fn split_record(buffer: &[u8], protected: bool) -> Framing
+    ensures { result ≡ rec.split buffer.now protected }
+{
+    if buffer.len() < 5 {
+        return Framing::NeedMore;
+    }
+    let len = (buffer[3] as usize) * 256 + (buffer[4] as usize);
+    let limit = if protected { MAX_CIPHER } else { MAX_PLAIN };
+    if len > limit {
+        return Framing::Overflow;
+    }
+    if buffer.len() < 5 + len {
+        return Framing::NeedMore;
+    }
+    Framing::Record(5 + len)
+}
+
+/// `stream` cut into pieces of `max` bytes, the last one shorter, and none for an empty
+/// stream (§5.1). `None` exactly when `max` is 0 or above 2^14.
+pub fn fragment(stream: &[u8], max: usize) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ rec.fragments stream.now max }
+{
+    if max == 0 || max > MAX_PLAIN {
+        return None;
+    }
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut rest: &[u8] = stream;
+    'cut: while rest.len() > 0 {
+        let n = if rest.len() < max { rest.len() } else { max };
+        let mut piece = Vec::new();
+        piece.extend_from_slice(&rest[..n]);
+        pieces.push(piece);
+        rest = &rest[n..];
+    }
+    Some(pieces)
+}

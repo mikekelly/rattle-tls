@@ -1,0 +1,108 @@
+-- M4's round trip on the twin: whatever one direction seals, a direction with the same key, IV
+-- and sequence number opens to the same type and content, and both advance.
+--
+-- It rests on SP 800-38D's round trip, through `aead-round-trip` (lemmas/Facts.antt), which
+-- //sp80038d's `open-seal` (M2d) and the lengths of GCTR and the tag discharge: no hypothesis.
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌||◌
+from Prim.Native.Nat use suc
+from native.List use drop, drop_left, get_or, length-append, length-replicate, replicate, take, take_left
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9846record.specs.Record use
+    ALERT, HANDSHAKE, MAX_CIPHER, MAX_INNER, SEAL_LIMIT, State, TAG_LEN, advance, declared, header,
+    inner, known_type, nonce, unpad
+from Rattle.rfc9846record.specs.Protect use
+    accept, aead_open, aead_seal, open_step, opened, protect, seal_step, sealed
+from Rattle.rfc9846record.specs.Lemmas.Machine use unpad-inner
+from Rattle.rfc9846record.specs.Lemmas.Facts use aead-round-trip
+
+-- What a successful seal says about its request (PLAN §4's checks, each passed).
+seal-ok-active :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → s.closed ≡ false
+seal-ok-active s t c p rec ok = grind_qf
+
+seal-ok-type :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → known_type t ≡ true
+seal-ok-type s t c p rec ok = grind_qf
+
+seal-ok-handshake :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → (eqb t HANDSHAKE && eqb (length c) 0) ≡ false
+seal-ok-handshake s t c p rec ok = grind_qf
+
+seal-ok-alert :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → (eqb t ALERT && not (eqb (length c) 2)) ≡ false
+seal-ok-alert s t c p rec ok = grind_qf
+
+seal-ok-size :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → length c + 1 + p ≤ MAX_INNER
+seal-ok-size s t c p rec ok = grind_qf
+
+seal-ok-budget :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → s.seq < SEAL_LIMIT
+seal-ok-budget s t c p rec ok = grind_qf
+
+seal-ok-protect :
+    (s : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    seal_step s t c p ≡ (advance s, Ok rec) → protect s t c p ≡ (advance s, Ok rec)
+seal-ok-protect s t c p rec ok = grind_qf
+
+sealed-ok :
+    (s : State) (h : List ℕ) (o : Option (List ℕ)) (rec : List ℕ) →
+    sealed s h o ≡ (advance s, Ok rec) → (body : List ℕ) × (o ≡ Some body) × (rec ≡ h ++ body)
+sealed-ok s h None rec e = let e1 = ap (λ x. x.1) e in absurd (cc e1)
+sealed-ok s h (Some body) rec e = let e1 = ap (λ x. x.1) e in (body, refl, sym (cc e1))
+
+-- M4 (twin): a record that an active direction seals, a direction with the same key, IV and
+-- sequence number, active, opens to the type and content that were sealed; it advances.
+pub round-trip :
+    (s r : State) (t : ℕ) (c : List ℕ) (p : ℕ) (rec : List ℕ) →
+    r.key ≡ s.key → r.iv ≡ s.iv → r.seq ≡ s.seq → r.closed ≡ false →
+    seal_step s t c p ≡ (advance s, Ok rec) →
+    open_step r (take 5 rec) (drop 5 rec) ≡ (advance r, Ok (t, c))
+round-trip s r t c p rec same_key same_iv same_seq active ok =
+    let text = inner c t p in
+    let L = length text + TAG_LEN in
+    let h = header L in
+    let n = nonce s.iv s.seq in
+    let parts = sealed-ok s h (aead_seal s.key n h text) rec (seal-ok-protect s t c p rec ok) in
+    let body = parts.0 in
+    let size : length c + 1 + p ≤ MAX_INNER = seal-ok-size s t c p rec ok in
+    let budget : s.seq < SEAL_LIMIT = seal-ok-budget s t c p rec ok in
+    let typed : known_type t ≡ true = seal-ok-type s t c p rec ok in
+    let hs = seal-ok-handshake s t c p rec ok in
+    let al = seal-ok-alert s t c p rec ok in
+    let tlen : length text ≡ length c + 1 + p =
+        length-append c (t ∷ replicate p 0) ∙ ap (λ k. length c + suc k) (length-replicate p 0) ∙ omega in
+    let props = aead-round-trip s.key n h text body (omega (tlen, size)) omega parts.1 in
+    let nz : t ≢ 0 = λ z. absurd (grind_qf (typed, z)) in
+    let parsed = unpad-inner c t p nz in
+    let hd : take 5 rec ≡ h = ap (λ x. take 5 x) parts.2 ∙ take_left h body in
+    let bd : drop 5 rec ≡ body = ap (λ x. drop 5 x) parts.2 ∙ drop_left h body in
+    let opened_ok : aead_open r.key (nonce r.iv r.seq) h body ≡ Some text =
+        ap (λ k. aead_open k (nonce r.iv r.seq) h body) same_key
+          ∙ ap (λ i. aead_open s.key (nonce i r.seq) h body) same_iv
+          ∙ ap (λ q. aead_open s.key (nonce s.iv q) h body) same_seq
+          ∙ props.1 in
+    let decl : declared h ≡ L = omega in
+    let blen : length body ≡ L = props.0 in
+    let small : L ≤ MAX_CIPHER = omega (tlen, size) in
+    let fresh_seq : r.seq < SEAL_LIMIT = omega (same_seq, budget) in
+    let step1 : open_step r h body ≡ opened r (aead_open r.key (nonce r.iv r.seq) h body) =
+        grind_qf (active, decl, blen, small, fresh_seq) in
+    let step2 : opened r (Some text) ≡ accept r (unpad text) = grind_qf (tlen, size) in
+    let step3 : accept r (Some (t, c)) ≡ (advance r, Ok (t, c)) = grind_qf (typed, hs, al) in
+    ap (λ x. open_step r x (drop 5 rec)) hd
+      ∙ ap (λ x. open_step r h x) bd
+      ∙ step1
+      ∙ ap (λ o. opened r o) opened_ok
+      ∙ step2
+      ∙ ap (λ o. accept r o) parsed
+      ∙ step3

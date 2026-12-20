@@ -1,0 +1,145 @@
+-- Facts about the record twin (specs/Record.antt) that cite no goal: the nonce of a 12-byte
+-- IV byte by byte, one step of the padding scan, one more zero of padding, and the steps of
+-- the chunking.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Some, [], bit_xor, cond, eqb, length, ℕ, ◌%◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.Bits use bit_xor-zero
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_or, length-drop, replicate, replicate-append-replicate,
+    take, take_of_length-le
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9846record.specs.Record use chunks, inner, nonce, unpad_from
+from Rattle.rfc9846record.specs.Protect use aead_open, aead_seal
+from Rattle.sp80038d.specs.Gcm use
+    ciph, ctr_with, gcm_ae, max_aad, max_text, seal as gcm_seal, tag_with, «open» as gcm_open
+from Rattle.sp80038d.specs.Lemmas.Facts use length-cipher_expanded, length-gctr
+from Rattle.sp80038d.specs.Lemmas.RoundTrip use length-tag_with, open-seal
+from native.List use length-append
+
+-- §5.3 on a 12-byte IV, written as the code computes it: the first four bytes unchanged, the
+-- next eight XOR the sequence number's bytes, most significant first.
+pub nonce-elems :
+    (iv : List ℕ) (seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 : ℕ) → length iv ≡ 12 → seq < 2 ^ 64 →
+    get_elem? iv 0 ≡ Some a0 → get_elem? iv 1 ≡ Some a1 → get_elem? iv 2 ≡ Some a2 →
+    get_elem? iv 3 ≡ Some a3 → get_elem? iv 4 ≡ Some a4 → get_elem? iv 5 ≡ Some a5 →
+    get_elem? iv 6 ≡ Some a6 → get_elem? iv 7 ≡ Some a7 → get_elem? iv 8 ≡ Some a8 →
+    get_elem? iv 9 ≡ Some a9 → get_elem? iv 10 ≡ Some a10 → get_elem? iv 11 ≡ Some a11 →
+    [ a0, a1, a2, a3,
+      bit_xor a4 (seq / 2 ^ 56), bit_xor a5 (seq / 2 ^ 48 % 256), bit_xor a6 (seq / 2 ^ 40 % 256),
+      bit_xor a7 (seq / 2 ^ 32 % 256), bit_xor a8 (seq / 2 ^ 24 % 256), bit_xor a9 (seq / 2 ^ 16 % 256),
+      bit_xor a10 (seq / 2 ^ 8 % 256), bit_xor a11 (seq % 256) ]
+    ≡ nonce iv seq
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ b9 ∷ b10 ∷ b11 ∷ []) seq
+    a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 _ fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =
+    let top : seq / 2 ^ 56 % 256 ≡ seq / 2 ^ 56 = omega in
+    grind_qf (bit_xor-zero b0, bit_xor-zero b1, bit_xor-zero b2, bit_xor-zero b3, top)
+
+nonce-elems [] seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ b9 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ b9 ∷ b10 ∷ []) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+nonce-elems (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ b9 ∷ b10 ∷ b11 ∷ b12 ∷ rest) seq a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 len fits h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 = absurd omega
+
+-- One step of §5.4's scan: a zero byte at position e − 1 is padding, and the scan goes on.
+pub unpad_from-skip :
+    (text : List ℕ) (e : ℕ) → 0 < e → get_or text (e - 1) 0 ≡ 0 → unpad_from text e ≡ unpad_from text (e - 1)
+unpad_from-skip text zero lt _ = absurd omega
+unpad_from-skip text (suc k) _ z =
+    let back : suc k - 1 ≡ k = omega in
+    let z2 : get_or text k 0 ≡ 0 = ap (λ j. get_or text j 0) (sym back) ∙ z in
+    grind_qf (z2, back)
+
+-- The last step of §5.4's scan: a non-zero byte at position e − 1 is the content type, and
+-- the content is what comes before it.
+pub unpad_from-hit :
+    (text : List ℕ) (e : ℕ) → 0 < e → get_or text (e - 1) 0 ≢ 0 →
+    unpad_from text e ≡ Some (get_or text (e - 1) 0, take (e - 1) text)
+unpad_from-hit text zero lt _ = absurd omega
+unpad_from-hit text (suc k) _ nz =
+    let back : suc k - 1 ≡ k = omega in
+    grind_qf (back)
+
+-- One more zero byte of padding (§5.4).
+pub inner-more :
+    (content : List ℕ) (t i : ℕ) → (content ++ (t ∷ replicate i 0)) ++ [ 0 ] ≡ inner content t (i + 1)
+inner-more content t i =
+    let one : replicate 1 0 ≡ [ 0 ] = unfold replicate in refl in
+    append_assoc content (t ∷ replicate i 0) [ 0 ]
+      ∙ ap (λ r. content ++ (t ∷ r)) (ap (λ r. replicate i 0 ++ r) (sym one) ∙ replicate-append-replicate i 1 0)
+
+-- The chunking does not depend on its fuel, once there is enough.
+pub chunks-fuel :
+    (f g size : ℕ) (s : List ℕ) → 0 < size → length s ≤ f → length s ≤ g → chunks f size s ≡ chunks g size s
+chunks-fuel zero zero _ _ _ _ _ = refl
+chunks-fuel zero (suc _) _ [] _ _ _ = refl
+chunks-fuel zero (suc _) _ (b ∷ bs) _ lf _ = absurd omega
+chunks-fuel (suc _) zero _ [] _ _ _ = refl
+chunks-fuel (suc _) zero _ (b ∷ bs) _ _ lg = absurd omega
+chunks-fuel (suc _) (suc _) _ [] _ _ _ = refl
+chunks-fuel (suc f) (suc g) size (b ∷ bs) pos lf lg =
+    let shorter : length (drop size (b ∷ bs)) ≡ length (b ∷ bs) - size = length-drop size (b ∷ bs) in
+    ap (λ r. take size (b ∷ bs) ∷ r)
+      (chunks-fuel f g size (drop size (b ∷ bs)) pos (omega (shorter)) (omega (shorter)))
+
+-- A non-empty stream gives its first piece, then the chunking of the rest.
+pub chunks-step :
+    (size : ℕ) (s : List ℕ) → 0 < size → 0 < length s →
+    chunks (length s) size s ≡ take size s ∷ chunks (length (drop size s)) size (drop size s)
+chunks-step size [] _ lt = absurd omega
+chunks-step size (b ∷ bs) pos _ =
+    let shorter : length (drop size (b ∷ bs)) ≡ length (b ∷ bs) - size = length-drop size (b ∷ bs) in
+    ap (λ r. take size (b ∷ bs) ∷ r)
+      (chunks-fuel (length bs) (length (drop size (b ∷ bs))) size (drop size (b ∷ bs)) pos
+        (omega (shorter)) (omega (shorter)))
+
+-- The empty stream has no pieces.
+pub chunks-nil : (f size : ℕ) → chunks f size [] ≡ []
+chunks-nil zero _ = refl
+chunks-nil (suc _) _ = refl
+
+-- The AEAD of Protect.antt is SP 800-38D's AES-256-GCM.
+pub aead_seal-is : (key n aad p : List ℕ) → aead_seal key n aad p ≡ gcm_seal key n aad p
+unfolding aead_seal
+aead_seal-is key n aad p = refl
+
+pub aead_open-is : (key n aad c : List ℕ) → aead_open key n aad c ≡ gcm_open key n aad c
+unfolding aead_open
+aead_open-is key n aad c = refl
+
+-- Within SP 800-38D's limits, the AEAD seals.
+pub aead_seal-some :
+    (key n aad p : List ℕ) → length p ≤ 68719476704 → length aad ≤ 2305843009213693951 →
+    (body : List ℕ) × (aead_seal key n aad p ≡ Some body)
+unfolding aead_seal
+aead_seal-some key n aad p lp la = (gcm_ae (ciph key) n aad p, grind_qf (lp, la))
+
+-- What the record layer needs of its AEAD, from SP 800-38D's round trip (//sp80038d's
+-- `open-seal`, M2d) and the lengths of GCTR's output and the tag: within the limits, a sealed
+-- body is the plaintext's length plus the 16-byte tag, and it opens to the plaintext under the
+-- same key, nonce and additional data.
+pub aead-round-trip :
+    (k n a p body : List ℕ) → length p ≤ max_text → length a ≤ max_aad → aead_seal k n a p ≡ Some body →
+    (length body ≡ length p + 16) × (aead_open k n a body ≡ Some p)
+aead-round-trip k n a p body hp ha sealed =
+    let rt = open-seal k n a p hp ha in
+    let e = ciph k in
+    let he : (b : List ℕ) → length (e b) ≡ 16 = λ b. length-cipher_expanded _ b in
+    let same : gcm_ae e n a p ≡ body = cc (sym rt.0 ∙ sym (aead_seal-is k n a p) ∙ sealed) in
+    let lc : length (ctr_with e n p) ≡ length p = length-gctr e he _ p in
+    let lt : length (tag_with e n a (ctr_with e n p)) ≡ 16 = length-tag_with e he n a (ctr_with e n p) in
+    (ap length (sym same)
+       ∙ length-append (ctr_with e n p) (tag_with e n a (ctr_with e n p))
+       ∙ omega (lc, lt),
+     aead_open-is k n a body ∙ ap (λ b. gcm_open k n a b) (sym same) ∙ rt.1)

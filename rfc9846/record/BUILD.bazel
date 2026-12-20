@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin: RFC 9846 §5's record protection for TLS_AES_256_GCM_SHA384 (nonce, inner
+# plaintext and its padding scan, header, the per-direction seal/open state machine, framing
+# and fragmentation), in AnTT (specs/), over the GCM twin of //sp80038d. The contracts of
+# //record cite it. lemmas/ holds facts about the twin that cite no goal, and its known answers.
+rattle_library(
+    name = "rfc9846record",
+    deps = [
+        "//sp80038d",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

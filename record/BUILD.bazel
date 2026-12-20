@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# TLS 1.3 record protection (RFC 9846 §5) for TLS_AES_256_GCM_SHA384 over //gcm:aesgcm, with
+# its contracts proved against the twin in //rfc9846/record.
+rattle_library(
+    name = "tls13record",
+    deps = [
+        "//gcm:aesgcm",
+        "//rfc9846/record:rfc9846record",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

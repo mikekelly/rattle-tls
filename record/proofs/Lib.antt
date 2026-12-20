@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from Rattle.tls13record.crate.needs use
+    aead_open-returns-goal, aead_seal-returns-goal, fragment-cut-preserved-goal, inner-zeros-preserved-goal,
+    nonce-returns-goal
+from Rattle.rfc9846record.specs.Lemmas.Facts use aead_open-is, aead_seal-is, inner-more, nonce-elems
+from Rattle.rfc9846record.specs.Record use chunks
+from RattleGenerated.Prelude use List, length, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr
+from native.List use drop, elements, lengths, take
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub mod Steps
+from Rattle.tls13record.crate.proofs.Steps use cut-step
+
+pub ruleset default_tactic = (with_elements, elements, append-nil, append_assoc, equal_appends, equal_clones)
+
+pub nonce-returns {𝓁} : nonce-returns-goal {𝓁}
+nonce-returns known =
+    nonce-elems known.args.iv.now known.args.seq
+      known.element-iv.value known.element-iv-2.value known.element-iv-3.value known.element-iv-4.value
+      known.element-iv-5.value known.element-iv-6.value known.element-iv-7.value known.element-iv-8.value
+      known.element-iv-9.value known.element-iv-10.value known.element-iv-11.value known.element-iv-12.value
+      known.ranges.iv-length known.ranges.seq
+      known.element-iv.is known.element-iv-2.is known.element-iv-3.is known.element-iv-4.is
+      known.element-iv-5.is known.element-iv-6.is known.element-iv-7.is known.element-iv-8.is
+      known.element-iv-9.is known.element-iv-10.is known.element-iv-11.is known.element-iv-12.is
+
+pub inner-zeros-preserved {𝓁} : inner-zeros-preserved-goal {𝓁}
+inner-zeros-preserved known =
+    (grind (inner-more known.args.content.now known.args.content_type known.zeros.i, known.push-2.ensures.value, known.zeros.invariant.0, known.i.is),
+     omega (known.zeros-test.is, known.i.is))
+
+pub fragment-cut-preserved {𝓁} : fragment-cut-preserved-goal {𝓁}
+fragment-cut-preserved known =
+    let R = known.cut.rest.now in
+    let n = known.if-len-max.n in
+    let which : (n ≡ known.args.max) ⊎ ((n ≡ length R) × (length R < known.args.max)) =
+        elim known.if-len-max.branch [
+          | inl way ↦ inr (grind (way.n-is, way.len-n.ensures.value), grind (way.if-len-max.is, known.len-2.ensures.value))
+          | inr way ↦ inl way.n-is
+        ] in
+    let piece : known.borrow-extend_from_slice.new ≡ take n R = equal_appends known.extend_from_slice.ensures.value ∙ ap (λ p. p ++ known.index.result.now) known.new-piece.ensures.value ∙ known.index.ensures.value in
+    let rest : known.index-rest.result.now ≡ drop n R = known.index-rest.ensures.value in
+    (ap (λ p. p ++ chunks (length known.index-rest.result.now) known.args.max known.index-rest.result.now) known.push.ensures.value
+       ∙ cut-step known.cut.pieces known.borrow-extend_from_slice.new R known.index-rest.result.now known.args.stream.now
+           known.args.max n known.cut.invariant.1 (omega (known.cut-test.is, known.len.ensures.value)) which piece rest known.cut.invariant.0,
+     known.cut.invariant.1, known.cut.invariant.2)
+
+pub aead_seal-returns {𝓁} : aead_seal-returns-goal {𝓁}
+aead_seal-returns known =
+    known.seal.ensures.value
+      ∙ sym (aead_seal-is known.args.key.now known.args.iv.now known.args.aad.now known.args.plaintext.now)
+
+pub aead_open-returns {𝓁} : aead_open-returns-goal {𝓁}
+aead_open-returns known =
+    known.open.ensures.value
+      ∙ sym (aead_open-is known.args.key.now known.args.iv.now known.args.aad.now known.args.sealed.now)

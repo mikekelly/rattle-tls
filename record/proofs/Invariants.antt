@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tls13record.crate.given use fragment-given, inner-given, unpad-given
+from Rattle.rfc9846record.specs.Record use chunks, unpad as unpad_spec, unpad_from
+from RattleGenerated.Prelude use List, length, ℕ, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use replicate
+
+abbrev pub inner {𝓁} : inner-given {𝓁, _}
+inner = record {
+  zeros = λ now. (now.text ≡ now.content.now ++ (now.content_type ∷ replicate now.i 0)) × (now.i ≤ now.padding);
+  zeros-measure = λ now. now.padding - now.i;
+}
+
+abbrev pub unpad {𝓁} : unpad-given {𝓁, _}
+unpad = record {
+  scan = λ now. (unpad_spec now.text.now ≡ unpad_from now.text.now now.end) × (now.end ≤ length now.text.now);
+  scan-measure = λ now. now.end;
+}
+
+abbrev pub fragment {𝓁} : fragment-given {𝓁, _}
+fragment = record {
+  cut = λ now. (now.pieces ++ chunks (length now.rest.now) now.max now.rest.now ≡ chunks (length now.stream.now) now.max now.stream.now)
+    × (0 < now.max) × (now.max ≤ 16384);
+  cut-measure = λ now. length now.rest;
+}
