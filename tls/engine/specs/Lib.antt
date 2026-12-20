@@ -457,3 +457,14 @@ lastc c0 (st ∷ rest) = lastc st.1 rest
 abbrev pub emittedc : List (List Action × Bool) → List Action
 emittedc [] = []
 emittedc (st ∷ rest) = st.0 ++ emittedc rest
+
+-- AppData only once `complete` was already set (within an operation that does not itself set
+-- it): no application data before HandshakeComplete.
+abbrev pub AppOrd : Bool → List Action → List Action → Type 0
+AppOrd was old new = (apps new ≡ apps old) ⊎ (was ≡ true)
+
+-- A run's steps through `complete`, each ordered as every `Client::step` guarantees (its
+-- `order` ensures): AppData only in a step that began with `complete` set.
+abbrev pub AppRun : Bool → List (List Action × Bool) → Type 0
+AppRun c0 [] = ⊤
+AppRun c0 (st ∷ rest) = AppOrd c0 [] st.0 × AppRun st.1 rest

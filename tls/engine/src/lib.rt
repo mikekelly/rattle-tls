@@ -516,6 +516,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.new.m) result.actions }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete [] result.actions }
+        ensures order { specs.AppOrd self.old.conn.complete [] result.actions }
     {
         let mut actions = self.start();
         let consumed = self.event(ev, now, &mut actions);
@@ -528,7 +529,7 @@ impl Engine {
     fn start(&mut self) -> Vec<TlsAction>
         ensures hist { specs.AllDone (specs.Pm self.new.m) result }
         ensures ext { specs.Extends self.old.m self.new.m }
-        ensures once { (self.new.conn.complete ≡ self.old.conn.complete) × (specs.hcs result ≡ 0) }
+        ensures once { (self.new.conn.complete ≡ self.old.conn.complete) × (specs.hcs result ≡ 0) × (specs.apps result ≡ 0) }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
@@ -558,6 +559,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -602,6 +604,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         self.conn.completed(k, actions);
     }
@@ -610,6 +614,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
     {
         let c = self.connected();
         self.conn.app_send(b, c, actions)
@@ -619,6 +624,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         self.conn.queue_close(actions);
     }
@@ -627,6 +634,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         self.conn.finish(actions);
     }
@@ -635,6 +644,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         self.conn.fail(code, send, actions);
     }
@@ -643,6 +654,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         self.conn.apply(v, actions);
     }
@@ -652,6 +665,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         if !self.conn.running() {
             return;
@@ -683,6 +698,8 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -706,9 +723,11 @@ impl Engine {
     /// when this record completed the handshake: the step then ends with it.
     #[partial]
     fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
+        ensures ret { result ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
     {
         match item {
             Item::Handshake(f) => {
@@ -716,7 +735,7 @@ impl Engine {
                 self.handshake(f.as_slice(), now, actions);
                 // A step that completes the handshake ends with that record (so that no step
                 // both completes and fails); the driver presents the rest again.
-                return !was && self.conn.complete && self.conn.running();
+                return !was && self.conn.complete;
             }
             Item::Alert(d) => {
                 self.alert(d, actions);
@@ -752,6 +771,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -815,6 +835,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -837,19 +858,31 @@ impl Engine {
                 return;
             }
             i = i + k;
-            match done {
-                None => {}
-                Some((typ, bytes)) => {
-                    let at_end = i == f.len() && self.reasm.at_record_end_is_empty();
-                    match self.message(typ, bytes.as_slice(), f, i, at_end, now, actions) {
-                        Handled::Go => {}
-                        Handled::Fatal(a) => {
-                            self.fail(a, true, actions);
-                            return;
-                        }
-                    }
-                    if !self.conn.running() {
-                        return;
+            if self.on_message(done, f, i, now, actions) {
+                return;
+            }
+        }
+    }
+
+    /// A message that the reassembler completed (if any), which ended at byte `i` of the
+    /// record content `f`: true when the handshake's processing of this record stops (a
+    /// failure, or the connection no longer running).
+    #[partial]
+    fn on_message(&mut self, done: Option<(u8, Vec<u8>)>, f: &[u8], i: usize, now: u64, actions: &mut Vec<TlsAction>) -> bool
+        ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
+        ensures ext { specs.Extends self.old.m self.new.m }
+        ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+    {
+        match done {
+            None => return false,
+            Some((typ, bytes)) => {
+                let at_end = i == f.len() && self.reasm.at_record_end_is_empty();
+                match self.message(typ, bytes.as_slice(), f, i, at_end, now, actions) {
+                    Handled::Go => return !self.conn.running(),
+                    Handled::Fatal(a) => {
+                        self.fail(a, true, actions);
+                        return true;
                     }
                 }
             }
@@ -866,6 +899,7 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
+        ensures order { specs.apps actions.new ≡ specs.apps actions.old }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -1159,6 +1193,7 @@ fn client_message(
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
     ensures ext { specs.Extends (C c.old) (C c.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
+    ensures order { specs.apps actions.new ≡ specs.apps actions.old }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1363,6 +1398,7 @@ fn server_message(
     ensures hist { specs.AllDone (specs.Pm (S s.old)) actions.old → specs.AllDone (specs.Pm (S s.new)) actions.new }
     ensures ext { specs.Extends (S s.old) (S s.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
+    ensures order { specs.apps actions.new ≡ specs.apps actions.old }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1562,6 +1598,7 @@ impl Client {
         ensures history { specs.AllDone (specs.Pm self.new.e.m) result.actions }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
         ensures once { specs.Once self.old.e.conn.complete self.new.e.conn.complete [] result.actions }
+        ensures order { specs.AppOrd self.old.e.conn.complete [] result.actions }
     {
         self.e.step(ev, now)
     }

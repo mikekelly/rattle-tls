@@ -39,7 +39,7 @@ from RattleGenerated.Prelude use Option, None
 from Rattle.tls_msg_spec.specs.Msg use parse_server_hello, parse_encrypted_extensions
 from Rattle.tls_accept_spec.specs.Accept use client_accept_sh, client_accept_ee
 from RattleGenerated.Prelude use Ok, Bool, ⊤, cond, not, ◌&&◌
-from Rattle.tls_engine.specs use OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from Rattle.tls_engine.specs use AppRun, AppOrd, OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 from Rattle.rattle_http_shared.specs.Sig use Log
@@ -850,4 +850,35 @@ client-at-most-once false (st ∷ rest) h =
     | inr c1 ↦ grind (hcs-app st.0 (emittedc rest), h.0.1, ih, c1)
     ]
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete)
+pub apporder-trans : (a : Bool) (xs ys zs : List Action) → AppOrd a xs ys → AppOrd a ys zs → AppOrd a xs zs
+apporder-trans a xs ys zs o1 o2 =
+    elim o1 [ inl e1 ↦ elim o2 [ inl e2 ↦ inl (grind (e1, e2)) | inr t ↦ inr t ] | inr t ↦ inr t ]
+
+pub apporder-refl : (a : Bool) (xs : List Action) → AppOrd a xs xs
+apporder-refl a xs = inl refl
+
+-- ── No AppData before the completion (CR-6) ───────────────────────────────────────────────
+
+pub oncerun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → OnceRun c0 (pre ++ rest)
+    → OnceRun c0 pre × OnceRun (lastc c0 pre) rest
+oncerun-split c0 [] rest h = (tt, h)
+oncerun-split c0 (st ∷ pre) rest h =
+    let r = oncerun-split st.1 pre rest h.1 in ((h.0, r.0), r.1)
+
+pub apprun-split : (c0 : Bool) (pre rest : List (List Action × Bool)) → AppRun c0 (pre ++ rest) → AppRun (lastc c0 pre) rest
+apprun-split c0 [] rest h = h
+apprun-split c0 (st ∷ pre) rest h = apprun-split st.1 pre rest h.1
+
+-- I3 client (3)'s ordering: in any finite run of a fresh client (complete false), a step that
+-- emits AppData comes after the run's one completion: the steps before it emitted exactly one
+-- HandshakeComplete.
+pub client-no-early-appdata : (pre : List (List Action × Bool)) (st : List Action × Bool) (post : List (List Action × Bool))
+    → OnceRun false (pre ++ (st ∷ post)) → AppRun false (pre ++ (st ∷ post)) → (apps st.0 ≡ 0 → ⊥)
+    → hcs (emittedc pre) ≡ 1
+client-no-early-appdata pre st post ho ha napp =
+    let os = oncerun-split false pre (st ∷ post) ho in
+    let ord = (apprun-split false pre (st ∷ post) ha).0 in
+    let lt : lastc false pre ≡ true = elim ord [ inl e ↦ absurd (napp (grind (e))) | inr t ↦ t ] in
+    grind (client-at-most-once false pre os.0, lt)
+
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl)
