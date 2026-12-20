@@ -191,31 +191,34 @@ What no test reaches: the 2^24-record send budget and the sequence number 2^64 �
 lengths near SP 800-38D's limits (2^36 bytes); the proofs cover them.
 
 Planted bugs, by hand, one at a time in the code or the twin (the patches are not in this
-repository), each refused by the proofs or the kernel's known answers, then reverted:
+repository), each refused by the proofs or the kernel's known answers, then reverted. For the
+first nine code bugs, the tests were also run on an executable built without proofs (a
+temporary `proved = False` driver in a disposable worktree, not kept; differential with 300
+rounds of seed 1), to show that the tests bite independently of the proofs:
 
-| Bug | Refused in |
-|---|---|
-| AES-256's extra SubWord at i mod 8 = 4 dropped | `key_temp`'s goal (`aes/src/lib.rt`) |
-| One S-box table byte (SBOX[0x53] 0xed → 0xee) | `sbox-returns` (`aes/proofs/Lib.antt`), by computation |
-| ShiftRows of row 3 rotated by 1 | `shift_rows`'s goal |
-| XTIMES's reduction 0x1b → 0x1a | `xtimes`'s goal |
-| In the twin, the affine constant 0x63 → 0x62 | all 6 AES KATs and `table_agrees-256` |
-| The GHASH reduction constant R changed (0xe1 → 0xe0) | `gf_mul`'s loop invariant (`loop-i-preserved`) |
-| The data counter starting at J0 instead of J0 + 1 | `seal`'s goals |
-| Only 15 tag bytes compared | `open`'s loop |
-| The guarded decryption called before the tag comparison | `decrypt_verified`'s `requires` at the early call; the function's results are unchanged, so no functional test could see it |
-| len(A) and len(C) swapped in the length block | `compute_tag` |
-| In the twin, R = 0xe0 · 2^120 | the GHASH and GCM KATs |
-| "tls13" without its space in HkdfLabel | `label_input`'s goal |
-| `derive_secret` always returning false | `derive_secret`'s `accepts` clause |
-| Expand's counter byte 0 instead of 1 | `label_input`'s goal |
-| `verify_finished` comparing 47 bytes | `verify_finished`'s ↔ clause |
-| In the twin, the label "derived" misspelt | 3 key-schedule KATs |
-| A successful open not incrementing the sequence number | `open`'s goal |
-| The sequence number XORed into IV bytes 0–7 instead of 4–11 | `nonce-returns` |
-| The padding scan from the front | `unpad`'s goals |
-| `>=` for `>` at 2^14 + 256 | `open`'s goal |
-| In the twin, the padded sequence number with its zeros last | 4 nonce KATs |
+| Bug | Refused by the proofs in | Executable tests that failed |
+|---|---|---|
+| AES-256's extra SubWord at i mod 8 = 4 dropped | `key_temp`'s goal (`aes/src/lib.rt`) | all seven (AES KATs 0 of 407 agree) |
+| One S-box table byte (SBOX[0x53] 0xed → 0xee) | `sbox-returns` (`aes/proofs/Lib.antt`), by computation | not run |
+| ShiftRows of row 3 rotated by 1 | `shift_rows`'s goal | not run |
+| XTIMES's reduction 0x1b → 0x1a | `xtimes`'s goal | not run |
+| In the twin, the affine constant 0x63 → 0x62 | all 6 AES KATs and `table_agrees-256` | — |
+| The GHASH reduction constant R changed (0xe1 → 0xe0) | `gf_mul`'s loop invariant (`loop-i-preserved`) | CAVP GCM (215 of 750 agree), Wycheproof, illustrated, records, differential; AES KATs and protocol passed |
+| The data counter starting at J0 instead of J0 + 1 | `seal`'s goals | CAVP GCM (450 of 750), Wycheproof, illustrated, records, differential |
+| Only 15 tag bytes compared | `open`'s loop | Wycheproof (4 modified tags accepted), records (1), differential (2); CAVP GCM passed (its FAIL cases differ in more than the last byte) and so did illustrated |
+| The guarded decryption called before the tag comparison | `decrypt_verified`'s `requires` at the early call | not run: the function's results are unchanged, so no functional test can see it |
+| len(A) and len(C) swapped in the length block | `compute_tag` | not run |
+| In the twin, R = 0xe0 · 2^120 | the GHASH and GCM KATs | — |
+| "tls13" without its space in HkdfLabel (0x20 → 0x00 in the code) | `label_input`'s goal | illustrated (8 of 15), differential; the AEAD and record suites passed |
+| `derive_secret` always returning false | `derive_secret`'s `accepts` clause | differential only (illustrated passes: the driver's `schedule` uses the named-secret functions) |
+| Expand's counter byte 0 instead of 1 | `label_input`'s goal | not run |
+| `verify_finished` comparing 47 bytes | `verify_finished`'s ↔ clause | not run |
+| In the twin, the label "derived" misspelt | 3 key-schedule KATs | — |
+| A successful open not incrementing the sequence number | `open`'s goal | illustrated, records, differential |
+| The nonce's IV byte 0 flipped (executable run) / the sequence number XORed into IV bytes 0–7 (proof run) | `nonce-returns` | illustrated, records, differential |
+| The padding scan from the front | `unpad`'s goals | not run |
+| `>=` for `>` at 2^14 + 256 | `open`'s goal | records only: the body of exactly 16,640 unauthenticated bytes gave `record_overflow` instead of `bad_record_mac` |
+| In the twin, the padded sequence number with its zeros last | 4 nonce KATs | — |
 
 ## Layout
 
