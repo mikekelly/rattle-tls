@@ -47,6 +47,7 @@ MALFORMED = [
     "reassemble 0b", "reassemble 0b 0b000001aa,", "reassemble 0b 0b0,00",
     f"msg-finished {'00' * 47}", "msg-finished -", "msg-alert 2", "msg-alert 256 0", "msg-alert 2 x",
     "client-new-used 00 6578616d706c652e74657374", "server-new-used 00 00 00 00",
+    "server-config 00 00 00", f"server-from x {'00' * 32} {'00' * 32} {'00' * 32} 00", "server-retire", "state", "state 0",
 ]
 ACCEPTED = [
     (f"aes {K32.upper()} {'00' * 16}", GOOD_ANSWER),
@@ -76,6 +77,8 @@ ACCEPTED = [
     ("msg-alert 255 255", "ffff"),
     (f"client-new-used 00 6578616d706c652e74657374 {'00' * 32} {'00' * 64} {'00' * 32}", "refused"),
     (f"server-new-used 00 00 6578616d706c652e74657374 00 {'00' * 32} {'00' * 32} {'00' * 32} 00", "refused"),
+    ("server-config 00 00 6578616d706c652e74657374 00", "refused"),
+    (f"server-from 0 {'00' * 32} {'00' * 32} {'00' * 32} 00", "refused"), ("server-retire 0", "refused"),
 ]
 
 

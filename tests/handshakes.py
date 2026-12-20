@@ -356,7 +356,7 @@ def server_refuses(binary, files, name, args, alert, servername="example.test", 
            f"{grab(out, 'SSL alert number', 'KeyUpdate')}")
 
 
-def client_refuses(binary, name, root, alert, expected=peers.NAME, srv_name=peers.NAME):
+def client_refuses(binary, name, root, alert, kind, expected=peers.NAME, srv_name=peers.NAME):
     d = peers.Driver(binary)
     c = peers.chain()
     srv = d.server(c["leaf"], c["int"], name=srv_name)
@@ -365,8 +365,12 @@ def client_refuses(binary, name, root, alert, expected=peers.NAME, srv_name=peer
     srv.start()
     peers.relay_pair(cl, srv)
     logs = d.ask(f"log-len {cl.id}")
+    state = d.ask(f"state {cl.id}")
     d.close()
     p = cl.check_history(False, fail=alert, alert_sent=True, closed=True)
+    # The failure category beyond the alert (F-CR9): B's ValidationError, by the projection.
+    if f"validation:{kind}" not in state.split(" ") or "status:closed" not in state.split(" "):
+        p.append(f"state {state!r} (expected validation:{kind})")
     if not protected_alert_last(cl):
         p.append("the client's last record is not a protected alert")
     # The peer fails with the received alert, in a step that consumed input, and sends nothing.
@@ -375,8 +379,9 @@ def client_refuses(binary, name, root, alert, expected=peers.NAME, srv_name=peer
         p.append("application data")
     elif srv.fails and srv.steps[srv.fail_step()][0] != "net-input":
         p.append("the server's failure did not come from received input")
-    record(name, p, f"deciding endpoint: Rattle client, Fail({cl.fail}) (expected {alert}), protected alert written; "
-           f"client log {logs} entries; server received alert {srv.fail} and sent none; no completion, no data")
+    record(name, p, f"deciding endpoint: Rattle client, Fail({cl.fail}) (expected {alert}), ValidationError "
+           f"{kind}, protected alert written; client log {logs} entries; server received alert {srv.fail} and "
+           f"sent none; no completion, no data")
 
 
 def client_vs_keyupdate(binary, files):
@@ -439,10 +444,11 @@ def main():
                    base + ["-ciphersuites", "TLS_AES_256_GCM_SHA384", "-groups", "X25519MLKEM768", "-sigalgs", "mldsa65"], 40)
     server_refuses(binary, files, "wrong SNI (s_client -servername cat.test)", PROFILE_CLIENT, 112, servername="cat.test")
     server_refuses(binary, files, "KeyUpdate from openssl s_client -> Rattle server", PROFILE_CLIENT, 10, keyupdate=True)
-    client_refuses(binary, "wrong anchor, another root's subject", other_root(files), 48)
-    client_refuses(binary, "wrong anchor, same subject, another key (chain1's root)", peers.chain("chain1")["root"], 42)
+    client_refuses(binary, "wrong anchor, another root's subject", other_root(files), 48, "WrongAnchor")
+    client_refuses(binary, "wrong anchor, same subject, another key (chain1's root)", peers.chain("chain1")["root"], 42,
+                   "BadSignature")
     client_refuses(binary, "wrong certificate identity (client expects cat.test; server named cat.test serves example.test's chain)",
-                   peers.chain()["root"], 42, expected=b"cat.test", srv_name=b"cat.test")
+                   peers.chain()["root"], 42, "WrongName", expected=b"cat.test", srv_name=b"cat.test")
     client_vs_keyupdate(binary, files)
     bad = [r for r in RESULTS if not r[1]]
     print(f"handshakes: {len(RESULTS) - len(bad)} of {len(RESULTS)} rows as expected")

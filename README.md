@@ -290,6 +290,9 @@ table overclaimed; the rows below follow its dispositions.
 | At most one completion in any client run (`client-at-most-once`, from the step's `once` ensures); no `AppData` before the completion in any client run (`client-no-early-appdata`, from its `order` ensures) | **Proved, over abstract runs whose step relation is `Client::step`'s contract** | `tls/engine/proofs/Lib.antt` |
 | Still open for the client history (as H4 states them): (1) there is no exact functional step twin — the step postconditions are relational; (2) nothing links the transcript to the consumed input bytes; (3) "no completion in a failing step" is not proved; (4) in (1)(b) the validation time is an existential `t`; (5) the theorems are over abstract runs whose step relation is `Client::step`'s ensures, not over a concrete fold of `new` and `step` | **Open** | — |
 | The server mirror as stated in INTERFACES.md, over runs; the outbound queue's correspondence | **Open** (the server state invariants above are the proved parts) | — |
+| Server configuration reuse (F-CR7, CR-8): `Server::new(cfg, log, e)` ensures the state's configuration is `cfg` (`CfgIs`); `Server::step` ensures `Extends`, whose server case is now configuration equality; `Server::retire(self) -> ServerConfig`, in any state (after a failure included), ensures it returns the state's configuration; `server-config-run`: the configuration given to `new` is the one `retire` returns after any run of steps. A `Server` invariant (`IsServer`) makes `retire`'s client arm unreachable (proved, and load-bearing: removing it is refused). `ConfigOk` (the leaf's SPKI key is the key's public key) is `ServerConfig`'s type invariant. Each connection takes fresh `ServerEntropy` and a log that must be empty; `retire` consumes the server, so none of the connection's secrets, entropy, transcript or log stays reachable | **Proved** | `Server::new`, `Server::step`, `Server::retire`; `tls/engine/specs/Lib.antt` (`CfgIs`, `IsServer`), `tls/engine/proofs/Lib.antt` (`cfgis-ext`, `isserver-ext`, `server-config-run`) |
+| Public observations (F-CR9, in part, CR-8): `HandshakeFacts`' accessors equal their fields; on both roles `log_id` and `log_start` equal the state's recorded log id and starting length (with `ident`/`fresh` above), and `write_side`, `read_side`, `status` and `complete` equal the §5.5 twin's `wside`, `rside`, `status` and `complete`; the client's `validation_error()` is the `ValidationError` recorded when `validate_server` refused the chain (`mrefused`), a category finer than the alert (several refusals share `bad_certificate`) | **Proved** (projections: each `ensures` equality with the model) | `tls/engine/src/lib.rt` |
+| F-CR9's remaining requests: (1) the link from `validation_error() ≡ Some e` to "this connection emitted `Fail(validation_alert e)`" is proved in `client_message`, not at `Client::step`; (2) there is no general failure-stage category; (3) admitted `AppData` and accepted sends have no count or accessor beyond the `AppOrd` ordering | **Open** | — |
 | I3 (4): in `Connected` a running client writes under the client application key and IV of its `AppSecrets`, and the server under its server application key from its flight on (`EngOk`); those secrets are H5's `ApSecrets` of the handshake secret over a prefix of the held transcript (`AppOk`); sealing advances only the sequence number | **Proved** as an engine invariant; which prefix (through the server Finished) is not stated, and the handshake secret's derivation (the `derived` row above) has its stated gaps, so full I3 (4) is **open** | `Engine`'s `epochs` invariant, `tls/engine/spec/lemmas/Keys.antt` |
 | No `AppData` before `HandshakeComplete`: the only emitter requires `Connected` and the completion flag | **Proved** for `deliver`; for the client over runs, see `client-no-early-appdata` above; for the server over runs **open** | `deliver` |
 | After a step that leaves the connection not running, no established connection secrets remain in the role state: no hybrid private state (zeroed), handshake or application secrets, peer or unused entropy (RFC 9846 §6; the §5.5 twin's failure transition also drops both record epochs); the log, transcript and configuration stay as evidence — the configuration keeps the server's long-term `TlsLeafKey`, and an engine built with a non-empty log holds its private state or entropy until its first step. This is unreachability, not wiping | **Proved** (`ensures retired` on both `step`s) | `Client::step`, `Server::step`, `Engine::retire` |
@@ -358,7 +361,8 @@ Every scenario checks the history of each session that took part.
   with pending output, a resumed transport writes nothing more. 32 of 32.
 - `tests/protocol.py` drives the D2 commands `hs-header`, `parse-extensions`, `parse-finished`,
   `hybrid-alert`, `reassemble`, `msg-finished` and `msg-alert` with answers written by hand from
-  the functions' documented contracts, and `client-new-used`/`server-new-used` (138 of 138 cases with D1's). The driver reaches those
+  the functions' documented contracts, `client-new-used`/`server-new-used`, `server-config`, `server-from`,
+  `server-retire` and `state` (146 of 146 cases with D1's). The driver reaches those
   public functions directly, and the engines' public API and every public function the engines
   call through its engine sessions; the facts' `peer` is printed (the validated leaf), and
   `handshakes.py` checks it is the fixture leaf. Public functions of the D2 crates that neither
@@ -382,6 +386,16 @@ Every scenario checks the history of each session that took part.
   share with an invalid ML-KEM key or a zero X25519 part (server: 47, plaintext alert); and the
   fresh-log rule through `client-new-used`/`server-new-used` (each fails at once with 80,
   nothing written, the log holding only the prior entry). 21 of 21.
+- `tests/reuse.py` (F-CR7): one `ServerConfig` (`server-config`) serves five sequential
+  connections — `openssl s_client` over loopback TCP (`Verification: OK`), a Rattle client
+  over loopback TCP, a ClientHello refused for its SNI (112, the failure path), and two Rattle
+  clients in memory — each made by `server-from` with fresh entropy and a fresh log and ended
+  by `server-retire`, which returns the configuration. Every handshake verifies on both sides;
+  each server log ends with its own one signing entry (none after the refusal) under a new log
+  id; a second `server-from` while the configuration is held, and a second retire, are
+  refused; `state` shows each connection's closure and log identity. 6 of 6.
+- `handshakes.py`'s client refusals also check `state`'s `validation:` kind: `WrongAnchor` (48),
+  `BadSignature` (42) and `WrongName` (42), the last two sharing their alert.
 
 Not exercised by any executable test, with what covers them instead:
 - receive exhaustion and the last-seal reservation: D1's proved `Protection` transitions and
@@ -423,6 +437,7 @@ neither refused it:
 | Accepting a matching successful CertificateVerify entry that predates the connection | not demonstrated as a mutation: excluded by the fresh-log rule (`fresh`), and `CryptoLog` exposes only `id()` and `len()`, so a scan for a matching entry cannot be written | — |
 | The log replaced by a fresh `CryptoLog` after validation, before the CertificateVerify | refused (`ident: log.id ≡ log_id`, and `ValOk`'s log prefix) | — |
 | A dropped dummy CCS changing the read state: in the code (the read `Protection` closed; D1 has no call that only advances the sequence number); in the twin (the sequence number advanced) | refused (`open_record` equals its twin) | not run on a planted driver (a closed or advanced read state would fail the later records of `engine_events.py`'s CCS placements; that is a prediction) |
+| CR-8's ensures and invariant (H4's P1–P10): the configuration changed in a step; `retire` returning another configuration; the `IsServer` invariant removed; closure and log accessors returning the wrong field; the validation error recorded from the wrong branch | all refused (H4's hand-back report on `d2-crs`) | — |
 | The client history ensures and run theorems (`history`, `extends`, `once`, `order`; `client-history`, `client-at-most-once`, `client-no-early-appdata`): five plants | all refused (H4's hand-back report on `d2-history`, relayed by the coordinator; the diffs and goals are in that report) | — |
 | `HandshakeFacts.group` from a constant (0x11EC) instead of the ServerHello: in the server's facts; in the server's state; in the client | the server's two: refused (`complete_server`'s precondition; the `negotiated` invariant); the client's: ***neither*** — provably the received group under the singleton profile (row 8 accepts only 0x11EC); a control plant with 0x001D was refused | the client's: ***neither*** (`handshakes.py` 12/12, `matrix.py` 35/35 on the planted driver) |
 | The server's ALPN fact from the constant `HTTP11`; its state's ALPN from the constant; its state's CertificateVerify scheme from the constant 0x0905 | the facts' ALPN: refused (`complete_server`'s precondition); the state's ALPN and CV scheme: accepted — provably equal values under the fixed serializers, so ***neither*** at proof level (these are value equalities; they cannot enforce the origin of an equal singleton value) | not run |
@@ -479,13 +494,14 @@ python3 -I tests/handshakes.py bazel-bin/cli/tlscli          # D2; needs openssl
 python3 -I tests/matrix.py bazel-bin/cli/tlscli
 python3 -I tests/engine_events.py bazel-bin/cli/tlscli
 python3 -I tests/scripted.py bazel-bin/cli/tlscli            # needs openssl 3.5 (ML-KEM decapsulation)
+python3 -I tests/reuse.py bazel-bin/cli/tlscli
 ```
 
 From a clean output tree, `bazel build //...` took 2 min 48 s on 8 cores of a shared machine
 (under `nice`) at D1, most of it checking Rattle's standard library. D1's verdict driver had
 SHA-256 `23692bd1df3193828d86e689484e8d3bf025b5fd83e0fb75a782b3e779d86bd1`; the D2 driver,
 which links every D1 and D2 crate, has SHA-256
-`d445ebf37f40d8f4ac395060336b5736f2ebbf9a2e6eb4800fce7a2eb9e6e0d8`, built against rattle-http's shared crate
+`138830c9c938a102c1419911d8cb352948140f1c4eaad7391701820ce1f65da6`, built against rattle-http's shared crate
 at fbe939b and rattle-pki at d582498 (the `local_path_override`s in `MODULE.bazel`; builds
 from 19:24 UTC on 20 December saw rattle-pki's working tree at ef67e27, whose change is
 confined to its `pki/` package and documents, which D2 does not use: `decode`, `spec` and

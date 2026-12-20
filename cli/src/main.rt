@@ -56,6 +56,16 @@
 //! - `client-new-used …`, `server-new-used …` (the same fields): the same, but the session's log
 //!   already holds one entry (a fixture TLS leaf key generation), to exercise the engines'
 //!   fresh-log rule;
+//! - `server-config LEAF INTERMEDIATE NAME KEY-SEED`: a `tls_engine::ServerConfig` kept in a
+//!   slot (its key generated as for `server-new`); its slot, or `refused`;
+//! - `server-from SLOT RANDOM MLKEM-M X25519 CV-SEED`: a server session under that slot's
+//!   configuration, with fresh entropy and a fresh empty log; its id, or `refused` while
+//!   another session holds the configuration;
+//! - `server-retire ID`: `Server::retire` of a `server-from` session, in any state, returning
+//!   the configuration to its slot; the slot, or `refused`; events to it then answer `gone`;
+//! - `state ID`: the session's public observations, `complete:0|1 status:running|failed|closed
+//!   write:open|close-queued|close-sent read:open|peer-closed|eof log:ID start:N
+//!   validation:-|KIND` (KIND: the client's `ValidationError`), or `gone`;
 //! - `log-len ID`: the number of entries in that session's `CryptoLog`;
 //! - `hs-header BYTES`, `parse-extensions BYTES`, `parse-finished BYTES`: `tls_msg`'s
 //!   `handshake_header` (`TYPE LENGTH` or `none`), `parse_extensions` (`ok TYPE:BODY…` or
@@ -473,17 +483,27 @@ mod sessions {
     use rattle_http_shared::keys::{Entropy, FixtureEntropy};
     use rattle_http_shared::sig::{generate_tls_leaf, new_log, CryptoLog, LogIds};
     use tls_engine::{Client, ClientConfig, ClientEntropy, Server, ServerConfig, ServerEntropy, Step, TlsAction, TlsEvent, TlsRole};
+    use tls_engine::conn::{ReadSide, Status, WriteSide};
+    use pki_validate::ValidationError;
 
+    /// A session: a client, a server (with the configuration slot it came from, or `NO_SLOT`),
+    /// or a server that was retired.
     #[derive(Drop)]
     pub enum Session {
         C(Client),
-        S(Server),
+        S(Server, usize),
+        Done,
     }
+
+    /// A server made by `server-new` owns its configuration outright.
+    pub const NO_SLOT: usize = usize::MAX;
 
     #[derive(Drop)]
     pub struct Sessions {
         pub ids: LogIds,
         pub list: Vec<Session>,
+        /// Server configurations (`server-config`): Some while free, None while a server holds it.
+        pub configs: Vec<Option<ServerConfig>>,
     }
 
     /// One entry appended to a new log before it is given to an engine (`client-new-used`,
@@ -528,8 +548,126 @@ mod sessions {
         }
         let e = ServerEntropy { random, mlkem_m, x25519, cv_rnd };
         let srv = Server::new(cfg, log, e);
-        st.list.push(Session::S(srv));
+        st.list.push(Session::S(srv, NO_SLOT));
         Some(st.list.len() - 1)
+    }
+
+    /// A server configuration for the chain [leaf, intermediate], whose key is the TLS leaf key
+    /// generated from the fixture seed named `key_seed`; its slot, or None if refused.
+    #[partial]
+    pub fn server_config(st: &mut Sessions, leaf: &[u8], intermediate: &[u8], name: &[u8], key_seed: &[u8]) -> Option<usize> {
+        let mut klog = new_log(&mut st.ids);
+        let mut fe = FixtureEntropy::new(key_seed);
+        let key = generate_tls_leaf(&mut klog, &mut fe)?;
+        let cfg = ServerConfig::new(leaf, intermediate, key, name)?;
+        st.configs.push(Some(cfg));
+        Some(st.configs.len() - 1)
+    }
+
+    /// A new server session under the configuration in slot `slot`, with fresh entropy and a
+    /// fresh empty log; None if there is no such slot or a server holds its configuration.
+    #[partial]
+    pub fn server_from(st: &mut Sessions, slot: usize, random: [u8; 32], mlkem_m: [u8; 32], x25519: [u8; 32], cv_seed: &[u8]) -> Option<usize> {
+        if slot >= st.configs.len() {
+            return None;
+        }
+        let mut ce = FixtureEntropy::new(cv_seed);
+        let cv_rnd = ce.draw()?;
+        let cfg = core::mem::replace(&mut st.configs[slot], None)?;
+        let log = new_log(&mut st.ids);
+        let e = ServerEntropy { random, mlkem_m, x25519, cv_rnd };
+        let srv = Server::new(cfg, log, e);
+        st.list.push(Session::S(srv, slot));
+        Some(st.list.len() - 1)
+    }
+
+    /// Retires server session `id` (`Server::retire`, in any state) and returns its
+    /// configuration to its slot; the slot, or None if `id` is not a server made by `server-from`.
+    pub fn server_retire(st: &mut Sessions, id: usize) -> Option<usize> {
+        if id >= st.list.len() {
+            return None;
+        }
+        let slot = match &st.list[id] {
+            Session::S(_srv, slot) => *slot,
+            _ => return None,
+        };
+        if slot == NO_SLOT || slot >= st.configs.len() {
+            return None;
+        }
+        match core::mem::replace(&mut st.list[id], Session::Done) {
+            Session::S(srv, _slot) => {
+                st.configs[slot] = Some(srv.retire());
+                Some(slot)
+            }
+            other => {
+                st.list[id] = other;
+                None
+            }
+        }
+    }
+
+    fn push_state(out: &mut Vec<u8>, complete: bool, status: Status, w: WriteSide, r: ReadSide, log_id: u64, log_start: usize) {
+        out.extend_from_slice(b"complete:");
+        out.push(if complete { b'1' } else { b'0' });
+        out.extend_from_slice(match status {
+            Status::Running => b" status:running".as_slice(),
+            Status::Failed => b" status:failed".as_slice(),
+            Status::Closed => b" status:closed".as_slice(),
+        });
+        out.extend_from_slice(match w {
+            WriteSide::Open => b" write:open".as_slice(),
+            WriteSide::CloseQueued => b" write:close-queued".as_slice(),
+            WriteSide::CloseSent => b" write:close-sent".as_slice(),
+        });
+        out.extend_from_slice(match r {
+            ReadSide::Open => b" read:open".as_slice(),
+            ReadSide::PeerClosed => b" read:peer-closed".as_slice(),
+            ReadSide::Eof => b" read:eof".as_slice(),
+        });
+        out.extend_from_slice(b" log:");
+        text::push_number(out, log_id);
+        out.extend_from_slice(b" start:");
+        text::push_number(out, log_start as u64);
+    }
+
+    fn validation_name(e: &Option<ValidationError>) -> &'static [u8] {
+        match e {
+            None => b"-",
+            Some(ValidationError::Malformed) => b"Malformed",
+            Some(ValidationError::ChainShape) => b"ChainShape",
+            Some(ValidationError::Algorithm) => b"Algorithm",
+            Some(ValidationError::Extensions) => b"Extensions",
+            Some(ValidationError::CaConstraints) => b"CaConstraints",
+            Some(ValidationError::WrongAnchor) => b"WrongAnchor",
+            Some(ValidationError::Linkage) => b"Linkage",
+            Some(ValidationError::Expired) => b"Expired",
+            Some(ValidationError::WrongName) => b"WrongName",
+            Some(ValidationError::BadSignature) => b"BadSignature",
+            Some(ValidationError::LogFull) => b"LogFull",
+        }
+    }
+
+    /// Session `id`'s public observations (F-CR9): completion, status, both closure sides, the
+    /// log's identity and starting length, and (a client) the validation error; `gone` once
+    /// retired; None if there is no such session.
+    pub fn state(st: &Sessions, id: usize) -> Option<Vec<u8>> {
+        if id >= st.list.len() {
+            return None;
+        }
+        let mut out = Vec::new();
+        match &st.list[id] {
+            Session::C(c) => {
+                push_state(&mut out, c.complete(), c.status(), c.write_side(), c.read_side(), c.log_id(), c.log_start());
+                out.extend_from_slice(b" validation:");
+                out.extend_from_slice(validation_name(&c.validation_error()));
+            }
+            Session::S(srv, _slot) => {
+                push_state(&mut out, srv.complete(), srv.status(), srv.write_side(), srv.read_side(), srv.log_id(), srv.log_start());
+                out.extend_from_slice(b" validation:-");
+            }
+            Session::Done => out.extend_from_slice(b"gone"),
+        }
+        Some(out)
     }
 
     fn push_u16(out: &mut Vec<u8>, v: u16) {
@@ -628,10 +766,11 @@ mod sessions {
                 let step = c.step(make(kind, bytes, k), now);
                 render(&mut out, &step, c.output());
             }
-            Session::S(srv) => {
+            Session::S(srv, _slot) => {
                 let step = srv.step(make(kind, bytes, k), now);
                 render(&mut out, &step, srv.output());
             }
+            Session::Done => out.extend_from_slice(b"gone"),
         }
         Some(out)
     }
@@ -643,7 +782,8 @@ mod sessions {
         }
         match &st.list[id] {
             Session::C(c) => Some(c.log().len()),
-            Session::S(srv) => Some(srv.log().len()),
+            Session::S(srv, _slot) => Some(srv.log().len()),
+            Session::Done => None,
         }
     }
 }
@@ -682,6 +822,34 @@ fn session_command(st: &mut sessions::Sessions, fields: &[Vec<u8>]) -> Option<Ve
             Some(id) => text::push_number(&mut out, id as u64),
             None => out.extend_from_slice(b"refused"),
         }
+    } else if n == 5 && text::same(name, b"server-config") {
+        let leaf = text::field(fields[1].as_slice())?;
+        let int = text::field(fields[2].as_slice())?;
+        let host = text::field(fields[3].as_slice())?;
+        let key_seed = text::field(fields[4].as_slice())?;
+        match sessions::server_config(st, leaf.as_slice(), int.as_slice(), host.as_slice(), key_seed.as_slice()) {
+            Some(id) => text::push_number(&mut out, id as u64),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 6 && text::same(name, b"server-from") {
+        let slot = text::number(fields[1].as_slice())?;
+        let random = text::unhex_array::<32>(fields[2].as_slice())?;
+        let m = text::unhex_array::<32>(fields[3].as_slice())?;
+        let x = text::unhex_array::<32>(fields[4].as_slice())?;
+        let cv_seed = text::field(fields[5].as_slice())?;
+        match sessions::server_from(st, slot, random, m, x, cv_seed.as_slice()) {
+            Some(id) => text::push_number(&mut out, id as u64),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 2 && text::same(name, b"server-retire") {
+        let id = text::number(fields[1].as_slice())?;
+        match sessions::server_retire(st, id) {
+            Some(slot) => text::push_number(&mut out, slot as u64),
+            None => out.extend_from_slice(b"refused"),
+        }
+    } else if n == 2 && text::same(name, b"state") {
+        let id = text::number(fields[1].as_slice())?;
+        out = sessions::state(st, id)?;
     } else if n >= 4 && text::same(name, b"event") {
         let id = text::number(fields[1].as_slice())?;
         let now = text::number64(fields[2].as_slice())?;
@@ -1000,7 +1168,7 @@ fn main() -> u8 {
         Some(i) => i,
         None => return 1,
     };
-    let mut st = sessions::Sessions { ids, list: Vec::new() };
+    let mut st = sessions::Sessions { ids, list: Vec::new(), configs: Vec::new() };
     match serving::serve(&mut st) {
         Ok(true) => 0,
         Ok(false) => 2,

@@ -87,3 +87,11 @@ configuration.
     them, the engine's step is factored, with no change in behaviour, into `start`/`event`/
     `finish`/`end`, `dispatch` and `on_message`, and the server's flight queueing into
     `accept_ccs_if` and `accept_flight`.
+13. **Server configuration reuse and public observations** (programme ruling CR-8, F-CR7 and
+    F-CR9 in part; H4): form (b), an additive `Server::retire(self) -> ServerConfig`, was the
+    smaller proof delta — borrowing the configuration in `Server::new` would have needed a
+    lifetime on `Server` and every role-state proof to follow it. The server's `Extends` case
+    became configuration equality, `Server::step` ensures it, and an `IsServer` invariant lets
+    `retire` project the configuration. The client records `validate_peer`'s `ValidationError`
+    (`refused`). The driver keeps reusable configurations in slots (`server-config`,
+    `server-from`, `server-retire`) and prints the projections (`state`).
