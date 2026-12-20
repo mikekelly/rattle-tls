@@ -1,0 +1,4 @@
+bazel-*
+user.bazelrc
+/vm/out/
+__pycache__/
