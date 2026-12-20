@@ -94,6 +94,24 @@ class Driver:
         return Session(self, int(a), "server", ack)
 
 
+    def server_config(self, leaf, inter, name=NAME, key_seed=b"rattle-pki fixture leaf"):
+        """A reusable server configuration (`server-config`); its slot."""
+        a = self.ask(f"server-config {leaf.hex()} {inter.hex()} {name.hex()} {key_seed.hex()}")
+        if a == "refused":
+            raise SystemExit("FAIL: server-config refused")
+        return int(a)
+
+    def server_from(self, slot, ack=None):
+        """A server session under configuration `slot`, with fresh entropy and a fresh log."""
+        self.servers += 1
+        r, m, x = os.urandom(32), os.urandom(32), os.urandom(32)
+        cv = b"rattle-tls interop cv " + str(self.servers).encode() + b" " + os.urandom(8).hex().encode()
+        a = self.ask(f"server-from {slot} {r.hex()} {m.hex()} {x.hex()} {cv.hex()}")
+        if a == "refused":
+            raise SystemExit("FAIL: server-from refused")
+        return Session(self, int(a), "server", ack)
+
+
 class Session:
     """One engine, its ordered step history, its outstanding exposure and its held input."""
 

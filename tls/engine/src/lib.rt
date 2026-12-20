@@ -49,16 +49,17 @@ use core::marker::Model;
 
 ghost { use Rattle.tls_engine_spec.specs.Conn as sp };
 ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
+ghost { use Rattle.pki_validate.types as pvt };
 ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
 ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
-ghost { from Rattle.tls_engine.types use C, S };
+ghost { from Rattle.tls_engine.types use C, S, Fatal };
 ghost { from native.List use replicate };
 
 pub mod conn;
 
-use conn::{new_conn, Conn, ReadSide, Verdict};
-use pki_validate::{TrustAnchor, ValidatedPeer};
+use conn::{new_conn, Conn, ReadSide, Status, Verdict, WriteSide};
+use pki_validate::{TrustAnchor, ValidatedPeer, ValidationError};
 use rattle_http_shared::keys::{Rnd32, Sig65, TlsLeafKey};
 use tls_hscrypto::{AppSecrets, HandshakeSecrets, Transcript};
 use tls_accept::{Phase, Role};
@@ -117,37 +118,57 @@ impl Model for HandshakeFacts {
 }
 
 impl HandshakeFacts {
-    pub fn role(&self) -> TlsRole {
+    pub fn role(&self) -> TlsRole
+        ensures { result ≡ self.now.role }
+    {
         self.role
     }
-    pub fn version(&self) -> u16 {
+    pub fn version(&self) -> u16
+        ensures { result ≡ self.now.version }
+    {
         self.version
     }
-    pub fn suite(&self) -> u16 {
+    pub fn suite(&self) -> u16
+        ensures { result ≡ self.now.suite }
+    {
         self.suite
     }
-    pub fn group(&self) -> u16 {
+    pub fn group(&self) -> u16
+        ensures { result ≡ self.now.group }
+    {
         self.group
     }
-    pub fn cv_scheme(&self) -> u16 {
+    pub fn cv_scheme(&self) -> u16
+        ensures { result ≡ self.now.cv_scheme }
+    {
         self.cv_scheme
     }
-    pub fn cert_scheme(&self) -> u16 {
+    pub fn cert_scheme(&self) -> u16
+        ensures { result ≡ self.now.cert_scheme }
+    {
         self.cert_scheme
     }
-    pub fn alpn(&self) -> &[u8] {
+    pub fn alpn(&self) -> &[u8]
+        ensures { result.now ≡ self.now.alpn }
+    {
         self.alpn.as_slice()
     }
-    pub fn sni(&self) -> &[u8] {
+    pub fn sni(&self) -> &[u8]
+        ensures { result.now ≡ self.now.sni }
+    {
         self.sni.as_slice()
     }
     /// The client's validated server (None for the server).
-    pub fn peer(&self) -> &Option<ValidatedPeer> {
+    pub fn peer(&self) -> &Option<ValidatedPeer>
+        ensures { result.now ≡ self.now.peer }
+    {
         &self.peer
     }
     /// The index in this connection's log of the CertificateVerify entry: the client's `ok`
     /// verification, or the server's signature.
-    pub fn cv_index(&self) -> usize {
+    pub fn cv_index(&self) -> usize
+        ensures { result ≡ self.now.cv_index }
+    {
         self.cv_index
     }
 }
@@ -363,6 +384,9 @@ struct ClientState {
     cert_scheme: u16,
     alpn: Vec<u8>,
     app: Option<AppSecrets>,
+    /// Why `validate_peer` refused the server's chain, if it did (CR-8, F-CR9): finer than the
+    /// alert, which several kinds share.
+    refused: Option<ValidationError>,
     ghost ident: { log.id ≡ log_id },
     ghost fresh: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ (log_start ≡ 0) },
     ghost derived: { (phase ≡ acc.AwaitServerHello) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ specs.ClientHsOk th private hs },
@@ -478,6 +502,24 @@ impl Engine {
         match &self.m {
             Machine::C(_) => Role::Client,
             Machine::S(_) => Role::Server,
+        }
+    }
+
+    fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.m }
+    {
+        match &self.m {
+            Machine::C(c) => c.log_id,
+            Machine::S(s) => s.log_id,
+        }
+    }
+
+    fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.m }
+    {
+        match &self.m {
+            Machine::C(c) => c.log_start,
+            Machine::S(s) => s.log_start,
         }
     }
 
@@ -998,6 +1040,7 @@ fn retire_client(c: &mut ClientState)
 
 /// The server's terminal state (see `Engine::retire`): AwaitServerHello is no server phase.
 fn retire_server(s: &mut ServerState)
+    ensures keeps { s.new.cfg ≡ s.old.cfg }
     ensures { (s.new.entropy ≡ None) × (s.new.secrets ≡ None) × (s.new.app ≡ None) }
     ensures dead { s.new.phase ≡ acc.AwaitServerHello }
 {
@@ -1188,6 +1231,10 @@ fn client_message(
     actions: &mut Vec<TlsAction>,
 ) -> Handled
     requires completes { conn.old.complete ≡ true → (c.old.phase ≡ acc.Connected) ⊎ (c.old.phase ≡ acc.AwaitClientHello) }
+    ensures refused {
+        (c.new.refused ≡ c.old.refused)
+        ⊎ ((e : pvt.ValidationError) × (c.new.refused ≡ Some e) × (result ≡ Fatal (acc.validation_alert e)))
+    }
     ensures completes { conn.new.complete ≡ true → (c.new.phase ≡ acc.Connected) ⊎ (c.new.phase ≡ acc.AwaitClientHello) }
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
@@ -1275,7 +1322,10 @@ fn client_message(
             };
             let peer = match tls_hscrypto::validate_peer(&mut c.log, &c.cfg.anchor, &chain, c.cfg.expected.as_slice(), now) {
                 Ok(p) => p,
-                Err(e) => return Handled::Fatal(tls_accept::validation_alert(e)),
+                Err(e) => {
+                    c.refused = Some(e);
+                    return Handled::Fatal(tls_accept::validation_alert(e));
+                }
             };
             c.th.absorb(msg);
             c.cert_scheme = cert_scheme_of(peer.leaf_der());
@@ -1584,6 +1634,7 @@ impl Client {
                     cert_scheme: 0,
                     alpn: Vec::new(),
                     app: None,
+                    refused: None,
                 }),
             },
         }
@@ -1611,17 +1662,74 @@ impl Client {
     pub fn log(&self) -> &CryptoLog {
         self.e.log()
     }
+
+    /// Why the server's chain was refused, if it was (`validate_peer`'s `ValidationError`; the
+    /// connection then fails with `validation_alert` of it). None otherwise.
+    pub fn validation_error(&self) -> Option<ValidationError>
+        ensures { result ≡ specs.mrefused self.now.e.m }
+    {
+        match &self.e.m {
+            Machine::C(c) => c.refused,
+            Machine::S(_s) => None,
+        }
+    }
+
+    /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.
+    pub fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.e.m }
+    {
+        self.e.log_id()
+    }
+
+    /// The log's length when this connection took it; a connection whose log was not empty
+    /// fails closed at its first step.
+    pub fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.e.m }
+    {
+        self.e.log_start()
+    }
+
+    /// The write side's closure state (§4.8): Open, CloseQueued or CloseSent.
+    pub fn write_side(&self) -> WriteSide
+        ensures { result ≡ self.now.e.conn.wside }
+    {
+        self.e.conn.write_side
+    }
+
+    /// The read side's closure state (§4.8): Open, PeerClosed or Eof.
+    pub fn read_side(&self) -> ReadSide
+        ensures { result ≡ self.now.e.conn.rside }
+    {
+        self.e.conn.read_side
+    }
+
+    /// Running, Failed or Closed (`Failed` and `Closed` are absorbing).
+    pub fn status(&self) -> Status
+        ensures { result ≡ self.now.e.conn.status }
+    {
+        self.e.conn.status
+    }
+
+    /// `HandshakeComplete` has been emitted.
+    pub fn complete(&self) -> bool
+        ensures { result ≡ self.now.e.conn.complete }
+    {
+        self.e.conn.complete
+    }
 }
 
 /// The server engine.
 #[derive(Drop)]
 pub struct Server {
     e: Engine,
+    ghost server: { specs.IsServer e.m },
 }
 
 impl Server {
-    /// A server under `cfg`, owning `log`, awaiting a ClientHello.
-    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server {
+    /// A server under `cfg`, owning `log`, awaiting a ClientHello. `retire` gives `cfg` back.
+    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server
+        ensures config { specs.CfgIs result.e.m cfg }
+    {
         let log_id = log.id();
         let log_start = log.len();
         let mut conn = new_conn();
@@ -1664,8 +1772,25 @@ impl Server {
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
+        ensures extends { specs.Extends self.old.e.m self.new.e.m }
     {
         self.e.step(ev, now)
+    }
+
+    /// Ends this connection, in any state (after a failure included), and gives back the
+    /// configuration it was made with (CR-8), for the next connection, which takes fresh
+    /// `ServerEntropy` and a fresh empty log. It consumes the server: nothing of the
+    /// connection (secrets, entropy, transcript, log) stays reachable, and the configuration
+    /// holds no connection state.
+    pub fn retire(self) -> ServerConfig
+        ensures config { specs.CfgIs self.e.m result }
+    {
+        let Server { e } = self;
+        let Engine { conn: _conn, reasm: _reasm, m, report: _report } = e;
+        match m {
+            Machine::S(s) => s.cfg,
+            Machine::C(_c) => unreachable!(),
+        }
     }
 
     pub fn output(&self) -> &[u8] {
@@ -1674,5 +1799,48 @@ impl Server {
 
     pub fn log(&self) -> &CryptoLog {
         self.e.log()
+    }
+
+    /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.
+    pub fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.e.m }
+    {
+        self.e.log_id()
+    }
+
+    /// The log's length when this connection took it; a connection whose log was not empty
+    /// fails closed at its first step.
+    pub fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.e.m }
+    {
+        self.e.log_start()
+    }
+
+    /// The write side's closure state (§4.8): Open, CloseQueued or CloseSent.
+    pub fn write_side(&self) -> WriteSide
+        ensures { result ≡ self.now.e.conn.wside }
+    {
+        self.e.conn.write_side
+    }
+
+    /// The read side's closure state (§4.8): Open, PeerClosed or Eof.
+    pub fn read_side(&self) -> ReadSide
+        ensures { result ≡ self.now.e.conn.rside }
+    {
+        self.e.conn.read_side
+    }
+
+    /// Running, Failed or Closed (`Failed` and `Closed` are absorbing).
+    pub fn status(&self) -> Status
+        ensures { result ≡ self.now.e.conn.status }
+    {
+        self.e.conn.status
+    }
+
+    /// `HandshakeComplete` has been emitted.
+    pub fn complete(&self) -> bool
+        ensures { result ≡ self.now.e.conn.complete }
+    {
+        self.e.conn.complete
     }
 }

@@ -309,3 +309,16 @@ rest reported open; PLAN-D2 §4's two corrections (row 8 after row 9; EOF drains
 `close_notify`) are acknowledged. Afterwards: the scripted protected-epoch tests and the fresh-log
 driver commands (8cba54d, 188f669), and H4's client history over runs (`d2-history`, merged at
 19097f5). No further Astra round (the coordinator's final programme review covers D2).
+
+## 17. Programme ruling CR-8 (20 December 2026)
+
+CR-8 (rattle-http WORKSTREAMS.md, eb733b2) approved F-CR7 — the D lead implements server
+configuration reuse with the smaller proof delta, `ConfigOk` preserved and proved, fresh entropy
+and an empty log per connection, every D2 proof and suite green — and F-CR9 in part (additive
+projections of state already proved; no new history theorems). Done as form (b),
+`Server::retire(self) -> ServerConfig`, with `CfgIs`, `IsServer` and `server-config-run`, and the
+projections `log_id`, `log_start`, `write_side`, `read_side`, `status`, `complete`,
+`validation_error` and the facts accessors' model ensures (H4, `d2-crs`; plants P1–P10
+refused). Open under F-CR9: the `ValidationError`–`Fail` link at `Client::step`, a general
+failure-stage category, and counts or accessors for admitted `AppData` and accepted sends. No
+further Astra round (the coordinator's final programme review covers D2).
