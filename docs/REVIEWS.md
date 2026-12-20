@@ -162,3 +162,16 @@ Disposition, in revision 4:
 | 5 | The CV call may be in an earlier step; I3(3)'s "opened" versus admitted | must-fix | Fixed (§5.1 rows (1)(c) and (3); the admission reading added to W0-D2-1) |
 | 6 | Align the validation mapping with B's plan; `unknown_ca` only for a missing trusted issuer | should-fix | Fixed (§4.5 table over B's ten kinds, provisional; a full log requested of B) |
 | 7 | The proposal's scope and schema arithmetic; PROFILE.md's ticket line | should-fix | Fixed (§11: provisional items listed, 20 identifiers, the delta-table line) |
+
+## 7. D2 plan confirmation review, 20 December 2026
+
+Astra on revision 4 (commit 75cad82; `rattle/logs/astra-tls-d2-plan-r4/`): **revise**, with
+findings 1, 2, 5 and 7 of §6 resolved and 6 substantively; freeze §4 with §11's provisional
+items once four points are corrected. Disposition, in revision 5:
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | A peer `close_notify` before completion had no orderly path; no output after `CloseQueued` | Fixed (§4.8: our `close_notify` queued and drained, no `HandshakeComplete`; nothing generated once the write side leaves `Open`) |
+| 2 | A fatal alert could take the seal PROFILE.md reserves for `close_notify` | Fixed (§5.5: a fatal alert needs two seals left; D-T9 covers the boundary) |
+| 3 | Draining the fatal alert after failure was inconsistent | Fixed (§5.5: revocation only when output is discarded, in which case no alert; otherwise the alert is the only item and drains with partial writes) |
+| 4 | SHA-1 is recommended, not required, to be `bad_certificate` | Fixed (§4.5) |
