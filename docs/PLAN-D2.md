@@ -1,11 +1,11 @@
-# Workstream D2: plan (revision 5)
+# Workstream D2: plan (revision 6)
 
 20 December 2026. The narrow TLS 1.3 client and server of rattle-tls for the phase-1 profile,
 as sans-IO engines (I3) over D1's substrate. Revision 2 acted on Astra's plan review
 (`docs/REVIEWS.md` §4, 24 findings); revision 3 on its re-review (§5 there, 15 findings) and
 on the programme's W0-3 (per-connection `CryptoLog`); revision 4 on the third review (§6 there,
 7 findings), which recommended freezing §4 once its findings 1–5 were fixed; revision 5 on the
-confirmation review (§7 there, 4 findings). It conforms to the programme's frozen Wave 0 package, revision 2, in
+confirmation review (§7 there, 4 findings); revision 6 on its follow-up (§8 there, 2 findings). It conforms to the programme's frozen Wave 0 package, revision 2, in
 `~/code/rattle-http/docs/` (`PROFILE.md`, `INTERFACES.md` I0–I3 and I5, `THEOREM.md`,
 `CONVENTIONS.md`, `WORKSTREAMS.md` with W0-1 to W0-3; revision 3 of the package for I1). Where they differ from this plan they
 win, except where §11 proposes a change through the programme's procedure. Nothing here is built.
@@ -316,15 +316,16 @@ epoch, or goes plaintext before any write key.
 | Event | Before `HandshakeComplete` | After |
 |---|---|---|
 | peer `close_notify` | the handshake is abandoned in order (not an error): no `HandshakeComplete` is ever emitted; if our write side is `Open`, queue our `close_notify` after any queued output (nothing is discarded) → `CloseQueued`; then as below | read side `PeerClosed`; `AppEof { close_notify: true }`, exactly once; later inbound data ignored; our write side stays `Open` (half-closure) until `AppClose` |
-| transport EOF | fail, no alert | `AppEof { close_notify: false }` exactly once if no `close_notify` came |
+| transport EOF | after a peer `close_notify`: the read side is already closed, so EOF changes nothing and our queued `close_notify` still drains; otherwise fail, no alert | `AppEof { close_notify: false }` exactly once if no `close_notify` came; after one, nothing |
 | `AppClose` | write side `Open` → queue `close_notify` after any queued handshake output (RFC 9846 §6.1: a party MUST send `close_notify` before closing its write side unless it has sent an error alert) → `CloseQueued` | the same; a repeated `AppClose` does nothing |
 | the queued `close_notify` completes (`NetWriteCompleted` covers it) | `CloseSent` | `CloseSent` |
 | `CloseSent` and the read side `PeerClosed` or `Eof`, or `CloseSent` before completion | `Close` | `Close` |
 
 `Closed` is entered only after the closure output has completed, so a queued `close_notify` is
 always drained first. Once the write side leaves `Open`, the engine generates no further
-handshake or application output, and handshake input that arrives before the handshake had
-completed is ignored.
+handshake or application output. Once the read side is `PeerClosed`, **all** later inbound data
+is ignored (RFC 9846 §6.1), before or after the handshake completed, and a later transport EOF
+is not a failure.
 
 **Alerts sent**: errors at level fatal (2), `close_notify` at warning (1).
 
@@ -454,7 +455,7 @@ A named invariant per direction states `fk ≡ finished_key(base)`, which D1's
 - **Writes.** `NetWrite(n)` exposes the queue's first n bytes; `NetWriteCompleted(k)` needs k ≤
   the exposed length and drops k. Conservation: the completed bytes are a prefix of the
   generated output, which is the concatenation of the accepted items in order; the rest is the
-  retained queue. A completion that arrives after `Failed` is ignored.
+  retained queue. After `Failed`, completions are handled as the failure rules below say.
 - **Failure.** On any error the history records `generated = completed ++ discarded`, where
   `discarded` is everything generated and not completed (exposed or not), application data
   included (I3); after failure, `generated` may grow only by the one fatal alert below. A fatal
@@ -469,16 +470,21 @@ A named invariant per direction states `fk ≡ finished_key(base)`, which D1's
   engine then drops its `Protection` states, traffic secrets and keys (unreachable; not
   claimed wiped). `Failed` and `Closed` are absorbing: no `AppData`, completion or output
   beyond the one alert.
-- **Outstanding writes at failure.** If `discarded` is non-empty, no alert is queued and the
-  `Fail` action revokes every exposure: the adapter's obligation (I3's adapter, F) is to stop
-  writing bytes it has not yet written and report no further completion; the engine ignores any
-  later `NetWriteCompleted`, and the history is `generated = completed ++ discarded`. If
-  `discarded` is empty there was no exposure to revoke, and the fatal alert is the queue's only
-  item: `NetWrite(n)` exposes its bytes, `NetWriteCompleted(k)` counts toward it (partial writes
-  allowed), the history is `generated = completed ++ alert_pending`, and `Close` follows when
-  the alert has completed (I3: an already-queued fatal alert may still be drained). Events are
-  processed one at a time, so a completion reported before the failing event counts toward the
-  earlier output, and none after it does.
+- **Outstanding writes at failure.** Two cases, decided by whether the failure rule above
+  **actually queued** an alert:
+  - *No alert queued* (because `discarded` was non-empty, or closure was already queued or sent,
+    or fewer than two seals were left): the `Fail` action revokes every exposure; the adapter's
+    obligation (I3's adapter, F) is to stop writing bytes it has not yet written and to report
+    no further completion; the engine ignores every later `NetWriteCompleted`; the history is
+    `generated = completed ++ discarded`; `Close` follows at once.
+  - *An alert queued* (so `discarded` was empty and nothing was exposed): the alert is the
+    queue's only item; `NetWrite(n)` exposes its bytes and `NetWriteCompleted(k)` counts toward
+    it, partial writes allowed, and only toward it; the history is `generated = completed ++
+    alert_pending`; `Close` follows when the alert has completed (I3: an already-queued fatal
+    alert may still be drained).
+
+  Events are processed one at a time, so a completion reported before the failing event counts
+  toward the earlier output.
 
 ### 5.6 Providers and the refinement
 

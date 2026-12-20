@@ -175,3 +175,12 @@ items once four points are corrected. Disposition, in revision 5:
 | 2 | A fatal alert could take the seal PROFILE.md reserves for `close_notify` | Fixed (§5.5: a fatal alert needs two seals left; D-T9 covers the boundary) |
 | 3 | Draining the fatal alert after failure was inconsistent | Fixed (§5.5: revocation only when output is discarded, in which case no alert; otherwise the alert is the only item and drains with partial writes) |
 | 4 | SHA-1 is recommended, not required, to be `bad_certificate` | Fixed (§4.5) |
+
+## 8. D2 plan second confirmation, 20 December 2026
+
+Astra on revision 5 (commit 189c6c7; `rattle/logs/astra-tls-d2-plan-r5/`): **revise**; §7's
+findings 2 and 4 resolved; two remain. Disposition, in revision 6: (1) after a peer
+`close_notify` all later inbound data is ignored and a later transport EOF is not a failure, so
+our queued `close_notify` drains (§4.8); (2) completions after `Failed` are ignored only when no
+alert was actually queued; when one was, it drains with partial writes and completions count
+toward it alone (§5.5).
