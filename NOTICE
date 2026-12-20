@@ -16,6 +16,29 @@ Verilith
     197 and SP 800-38D; fips197/specs/Aes.antt's Table 4 has the values of simd-aes.rs's SBOX.
     sp80038d/lemmas/Kats.antt types McGrew and Viega's GCM test cases 13-16 from
     aes-tests-vectors.rs. Used under the MIT option.
+  Verilith's MIT notice (third_party/verilith/LICENSE-MIT), reproduced:
+
+    MIT License
+
+    Copyright (c) 2026 The Verilith Authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
 Rattle
   https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -49,6 +72,9 @@ Test vectors (SOURCES.md gives URLs, commits and hashes)
     entries, are typed into fips197/lemmas/Kats.antt and tests/aes_kat.py; US government works.
 
 Standards
-  third_party/ietf holds RFC 9846, RFC 5869, RFC 8446, RFC 10024 and RFC 8448 as published by
-  the RFC Editor, under the IETF Trust's terms (BCP 78). The twins quote short passages of RFC
-  9846, FIPS 197 and SP 800-38D in their comments.
+  third_party/ietf holds RFC 9846, RFC 5869, RFC 8446, RFC 10024, RFC 8448, RFC 6066 and RFC
+  7301 as published by the RFC Editor, unchanged, under the IETF Trust's Legal Provisions (BCP
+  78), which each RFC's own "Copyright Notice" section states. RFC 6066 (server_name, §3) and RFC
+  7301 (ALPN, §3.1) are read by tls/msg/spec/specs/Msg.antt; no code component of any RFC is
+  copied. The twins quote short passages of RFC 9846, RFC 6066, RFC 7301, FIPS 197 and SP
+  800-38D in their comments.

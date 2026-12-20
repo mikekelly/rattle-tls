@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Planted bugs, re-run with their exact replacements, in a disposable worktree only.
+
+    git worktree add --detach /path/to/disposable COMMIT
+    python3 tools/plants.py /path/to/disposable docs/plants/RUN.md [ID ...]
+
+For each plant below (all of them, or the IDs given): replace the exact text `old` (which must
+occur exactly once) by `new` in `file`, build `target` through the worktree's tools/b, record
+whether the build refused it and the build's diagnostic lines, then restore the file and check it
+byte for byte (SHA-256) against the original. The report is Markdown with each replacement
+verbatim. The script refuses to run in a main checkout (a `.git` directory): plants never touch
+the shared checkout that other workstreams build through local_path_override (CONVENTIONS).
+"""
+
+import hashlib
+import os
+import subprocess
+import sys
+import time
+
+# (id, what, file, old, new, target). The texts are exact; `old` must occur once.
+PLANTS = [
+    # ── D1: AES-256 (W1) ─────────────────────────────────────────────────────────────────────
+    ("D1-aes-subword", "AES-256's SubWord at i mod 8 = 4 dropped", "aes/src/lib.rt",
+     "    } else if i % 8 == 4 {\n        sub_word(temp)\n", "    } else if i % 8 == 4 {\n        *temp\n", "//aes:aes256"),
+    ("D1-aes-sbox", "One S-box table byte, SBOX[0x53] 0xed → 0xee", "aes/src/lib.rt",
+     "    0x53, 0xd1, 0x00, 0xed, 0x20,", "    0x53, 0xd1, 0x00, 0xee, 0x20,", "//aes:aes256"),
+    ("D1-aes-shiftrows", "ShiftRows of row 3 rotated by 1 instead of 3", "aes/src/lib.rt",
+     "        s[0], s[5], s[10], s[15],\n        s[4], s[9], s[14], s[3],\n        s[8], s[13], s[2], s[7],\n        s[12], s[1], s[6], s[11],",
+     "        s[0], s[5], s[10], s[7],\n        s[4], s[9], s[14], s[11],\n        s[8], s[13], s[2], s[15],\n        s[12], s[1], s[6], s[3],",
+     "//aes:aes256"),
+    ("D1-aes-xtimes", "XTIMES's reduction 0x1b → 0x1a", "aes/src/lib.rt",
+     "    (b << 1) ^ ((b >> 7) * 0x1b)", "    (b << 1) ^ ((b >> 7) * 0x1a)", "//aes:aes256"),
+    ("D1-fips197-affine", "In the twin, the affine constant 0x63 → 0x62", "fips197/specs/Aes.antt",
+     "affine_constant = 99", "affine_constant = 98", "//fips197:fips197"),
+    # ── D1: AES-256-GCM (W2) ─────────────────────────────────────────────────────────────────
+    ("D1-gcm-r", "The GHASH reduction constant R 0xe1 → 0xe0", "gcm/src/lib.rt",
+     "const R: u128 = 0xe1000000000000000000000000000000;", "const R: u128 = 0xe0000000000000000000000000000000;", "//gcm:aesgcm"),
+    ("D1-gcm-counter", "The data counter starting at J0 instead of J0 + 1 (seal)", "gcm/src/lib.rt",
+     "    let mut out = gctr(&rk, iv, 2, plaintext);", "    let mut out = gctr(&rk, iv, 1, plaintext);", "//gcm:aesgcm"),
+    ("D1-gcm-tag15", "Only 15 tag bytes compared", "gcm/src/lib.rt",
+     "    for j in 0..16usize {\n        diff = diff | (expected[j] ^ received[j]);", "    for j in 0..15usize {\n        diff = diff | (expected[j] ^ received[j]);", "//gcm:aesgcm"),
+    ("D1-gcm-early-decrypt", "The guarded decryption called before the tag comparison", "gcm/src/lib.rt",
+     "    let expected = compute_tag(&rk, iv, aad, c);\n    let mut diff: u8 = 0;",
+     "    let expected = compute_tag(&rk, iv, aad, c);\n    let _early = decrypt_verified(key, &rk, iv, aad, c, received);\n    let mut diff: u8 = 0;",
+     "//gcm:aesgcm"),
+    ("D1-gcm-lengths", "len(A) and len(C) swapped in the length block", "gcm/src/lib.rt",
+     "    let lb = (aad.len() as u128) * 8 * 18446744073709551616 + (c.len() as u128) * 8;",
+     "    let lb = (c.len() as u128) * 8 * 18446744073709551616 + (aad.len() as u128) * 8;", "//gcm:aesgcm"),
+    ("D1-sp80038d-r", "In the twin, R = 0xe0 · 2^120", "sp80038d/specs/Gcm.antt",
+     "R = 225 * 2 ^ 120", "R = 224 * 2 ^ 120", "//sp80038d:sp80038d"),
+    # ── D1: the key schedule (W3) ─────────────────────────────────────────────────────────────
+    ("D1-keys-tls13space", "\"tls13\" without its space in HkdfLabel (0x20 → 0x00)", "keys/src/lib.rt",
+     "    let prefix: [u8; 6] = [116, 108, 115, 49, 51, 32];", "    let prefix: [u8; 6] = [116, 108, 115, 49, 51, 0];", "//keys:tls13keys"),
+    ("D1-keys-derive-false", "`derive_secret` always returning false", "keys/src/lib.rt",
+     "    expand_label_48(secret, label, transcript_hash, out);\n    true\n}",
+     "    expand_label_48(secret, label, transcript_hash, out);\n    false\n}", "//keys:tls13keys"),
+    ("D1-keys-counter0", "Expand's counter byte 0 instead of 1", "keys/src/lib.rt",
+     "    append(&mut input, context);\n    input.push(1u8);", "    append(&mut input, context);\n    input.push(0u8);", "//keys:tls13keys"),
+    ("D1-keys-finished47", "`verify_finished` comparing 47 bytes", "keys/src/lib.rt",
+     "    while i < 48 {\n        diff = diff | (expected[i] ^ received[i]);", "    while i < 47 {\n        diff = diff | (expected[i] ^ received[i]);", "//keys:tls13keys"),
+    ("D1-rfc9846keys-derived", "In the twin, the label \"derived\" misspelt \"dervied\"", "rfc9846/keys/specs/KeySchedule.antt",
+     "label_derived = [ 100, 101, 114, 105, 118, 101, 100 ]", "label_derived = [ 100, 101, 114, 118, 105, 101, 100 ]", "//rfc9846/keys:rfc9846keys"),
+    # ── D1: record protection (W4, and the D1 review) ─────────────────────────────────────────
+    ("D1-record-seq", "A successful open not incrementing the sequence number", "record/src/lib.rt",
+     "                self.seq += 1;\n                Ok((content_type, content))", "                Ok((content_type, content))", "//record:tls13record"),
+    ("D1-record-nonce-offset", "The sequence number XORed into IV bytes 0–7 instead of 4–11", "record/src/lib.rt",
+     "        iv[0],\n        iv[1],\n        iv[2],\n        iv[3],\n        iv[4] ^ ((seq >> 56) as u8),\n        iv[5] ^ (((seq >> 48) % 256) as u8),\n        iv[6] ^ (((seq >> 40) % 256) as u8),\n        iv[7] ^ (((seq >> 32) % 256) as u8),\n        iv[8] ^ (((seq >> 24) % 256) as u8),\n        iv[9] ^ (((seq >> 16) % 256) as u8),\n        iv[10] ^ (((seq >> 8) % 256) as u8),\n        iv[11] ^ ((seq % 256) as u8),",
+     "        iv[0] ^ ((seq >> 56) as u8),\n        iv[1] ^ (((seq >> 48) % 256) as u8),\n        iv[2] ^ (((seq >> 40) % 256) as u8),\n        iv[3] ^ (((seq >> 32) % 256) as u8),\n        iv[4] ^ (((seq >> 24) % 256) as u8),\n        iv[5] ^ (((seq >> 16) % 256) as u8),\n        iv[6] ^ (((seq >> 8) % 256) as u8),\n        iv[7] ^ ((seq % 256) as u8),\n        iv[8],\n        iv[9],\n        iv[10],\n        iv[11],",
+     "//record:tls13record"),
+    ("D1-record-unpad-front", "The padding scan from the front", "record/src/lib.rt",
+     "    let mut end = text.len();\n    'scan: while end > 0 && text[end - 1] == 0 {\n        end -= 1;\n    }",
+     "    let mut end = 0;\n    'scan: while end < text.len() && text[end] != 0 {\n        end += 1;\n    }", "//record:tls13record"),
+    ("D1-record-unpad-content", "The padding scan's content off by one (the type byte kept in the content)", "record/src/lib.rt",
+     "    content.extend_from_slice(&text[..end - 1]);", "    content.extend_from_slice(&text[..end]);", "//record:tls13record"),
+    ("D1-record-unpad-early", "The padding scan stopping one byte early (byte 0 never examined)", "record/src/lib.rt",
+     "    'scan: while end > 0 && text[end - 1] == 0 {", "    'scan: while end > 1 && text[end - 1] == 0 {", "//record:tls13record"),
+    ("D1-record-overflow-ge", "`>=` for `>` at 2^14 + 256 in open", "record/src/lib.rt",
+     "        if len > MAX_CIPHER {\n            self.closed = true;\n            return Err(OpenError::Alert(Alert::RecordOverflow));",
+     "        if len >= MAX_CIPHER {\n            self.closed = true;\n            return Err(OpenError::Alert(Alert::RecordOverflow));", "//record:tls13record"),
+    ("D1-rfc9846record-padded-seq", "In the twin, the padded sequence number with its zeros last", "rfc9846/record/specs/Record.antt",
+     "    [ 0, 0, 0, 0,\n      seq / 2 ^ 56 % 256, seq / 2 ^ 48 % 256, seq / 2 ^ 40 % 256, seq / 2 ^ 32 % 256,\n      seq / 2 ^ 24 % 256, seq / 2 ^ 16 % 256, seq / 2 ^ 8 % 256, seq % 256 ]",
+     "    [ seq / 2 ^ 56 % 256, seq / 2 ^ 48 % 256, seq / 2 ^ 40 % 256, seq / 2 ^ 32 % 256,\n      seq / 2 ^ 24 % 256, seq / 2 ^ 16 % 256, seq / 2 ^ 8 % 256, seq % 256,\n      0, 0, 0, 0 ]",
+     "//rfc9846/record:rfc9846record"),
+]
+
+
+def sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def diagnostic(text):
+    keep = [l for l in text.splitlines()
+            if l.startswith("error") or "goal " in l or "differ" in l or "found no proof" in l or "expected" in l]
+    return keep[:14]
+
+
+def main():
+    wt, out = os.path.abspath(sys.argv[1]), sys.argv[2]
+    only = set(sys.argv[3:])
+    if not os.path.isfile(os.path.join(wt, ".git")):
+        raise SystemExit("plants.py: refusing: not a linked (disposable) worktree")
+    rows = []
+    for pid, what, f, old, new, target in PLANTS:
+        if only and pid not in only:
+            continue
+        path = os.path.join(wt, f)
+        before = sha(path)
+        text = open(path).read()
+        if text.count(old) != 1:
+            rows.append((pid, what, f, old, new, target, "NOT APPLIED", [f"`old` occurs {text.count(old)} times"], before))
+            continue
+        open(path, "w").write(text.replace(old, new))
+        t0 = time.time()
+        r = subprocess.run(["tools/b", "build", "--jobs=8", target], cwd=wt, capture_output=True, text=True)
+        secs = time.time() - t0
+        open(path, "w").write(text)
+        if sha(path) != before:
+            raise SystemExit(f"plants.py: {f} not restored after {pid}")
+        outcome = "refused" if r.returncode != 0 else "ACCEPTED"
+        rows.append((pid, what, f, old, new, target, f"{outcome} ({secs:.0f} s)", diagnostic(r.stdout + r.stderr), before))
+        print(f"{pid}: {outcome}", flush=True)
+    with open(out, "w") as o:
+        o.write(f"# Planted bugs re-run with exact replacements\n\nWorktree at `{subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=wt, capture_output=True, text=True).stdout.strip()}`; "
+                f"each file restored byte for byte (SHA-256) after its plant. Generated by `tools/plants.py`.\n\n")
+        for pid, what, f, old, new, target, outcome, diag, before in rows:
+            o.write(f"## {pid}: {what}\n\n- file: `{f}` (SHA-256 {before[:16]}… before and after)\n- target: `{target}`\n- outcome: **{outcome}**\n\n")
+            o.write("Replaced:\n\n```\n" + old + "\n```\n\nby:\n\n```\n" + new + "\n```\n\nDiagnostic:\n\n```\n" + "\n".join(diag) + "\n```\n\n")
+
+
+if __name__ == "__main__":
+    main()

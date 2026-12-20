@@ -2,8 +2,9 @@
 # tools/b BAZEL-ARGS...: run one Bazel command on D's slice through rattle-http's slice-lock, with
 # the lock's descriptor closed for Bazel itself, so that a Bazel server the command starts does not
 # inherit it and hold the slice after the command ends (rattle-http F-CR4; as rattle-pki/tools/b).
-# The slice is D's current one (24-31 since D2's release); override with D_SLICE.
+# The slice is D's current one (24-31 since D2's release); override with D_SLICE. rattle-http is the
+# sibling checkout (../rattle-http), as MODULE.bazel's local_path_override expects.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(sha256sum ../rattle/rattle/build/rattle | cut -d' ' -f1)" = f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0 ] || { echo "tools/b: wrong rattle compiler" >&2; exit 3; }
-exec /home/ubuntu/code/rattle-http/tools/slice-lock "${D_SLICE:-24-31}" -- bash -c 'bazel "$@" 9>&-' bazel "$@"
+exec ../rattle-http/tools/slice-lock "${D_SLICE:-24-31}" -- bash -c 'bazel "$@" 9>&-' bazel "$@"

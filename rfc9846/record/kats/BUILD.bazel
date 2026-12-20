@@ -11,4 +11,6 @@ rattle_library(
         "//sp80038d",
         "@rattle//library/std",
     ],
+    # The proved driver //cli:tlscli depends on it, so that its verdict covers these answers.
+    visibility = ["//cli:__pkg__"],
 )
