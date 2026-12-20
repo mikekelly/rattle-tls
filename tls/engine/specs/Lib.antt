@@ -32,7 +32,7 @@ from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
-from Rattle.tls_engine.types use C, Machine, S
+from Rattle.tls_engine.types use C, Machine, S, ServerConfig
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
 from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
@@ -377,7 +377,7 @@ Extends (C c) (C c') =
     × (ys : List ℕ) × (c'.th ≡ c.th ++ ys)
 Extends (C c) (S s) = ⊥
 Extends (S s) (C c) = ⊥
-Extends (S s) (S s') = ⊤
+Extends (S s) (S s') = s'.cfg ≡ s.cfg
 
 -- Every completion in a list of actions satisfies P.
 abbrev pub done_ok : (Facts → Type 0) → Action → Type 0
@@ -468,3 +468,20 @@ AppOrd was old new = (apps new ≡ apps old) ⊎ (was ≡ true)
 abbrev pub AppRun : Bool → List (List Action × Bool) → Type 0
 AppRun c0 [] = ⊤
 AppRun c0 (st ∷ rest) = AppOrd c0 [] st.0 × AppRun st.1 rest
+
+-- ── CR-8: the server's configuration across a connection, and log identity ──────────────
+
+-- Only a server machine has a configuration to give back.
+abbrev pub IsServer : Machine → Type 0
+IsServer m = elim m [ C c ↦ ⊥ | S s ↦ ⊤ ]
+
+-- A server machine whose configuration is k.
+abbrev pub CfgIs : Machine → ServerConfig → Type 0
+CfgIs m k = elim m [ C c ↦ ⊥ | S s ↦ s.cfg ≡ k ]
+
+-- The identity of the machine's log, and the log's length when the connection took it.
+abbrev pub mlog_id : Machine → ℕ
+mlog_id m = elim m [ C c ↦ c.log.id | S s ↦ s.log.id ]
+
+abbrev pub mlog_start : Machine → ℕ
+mlog_start m = elim m [ C c ↦ c.log_start | S s ↦ s.log_start ]

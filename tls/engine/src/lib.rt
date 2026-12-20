@@ -57,7 +57,7 @@ ghost { from native.List use replicate };
 
 pub mod conn;
 
-use conn::{new_conn, Conn, ReadSide, Verdict};
+use conn::{new_conn, Conn, ReadSide, Status, Verdict, WriteSide};
 use pki_validate::{TrustAnchor, ValidatedPeer};
 use rattle_http_shared::keys::{Rnd32, Sig65, TlsLeafKey};
 use tls_hscrypto::{AppSecrets, HandshakeSecrets, Transcript};
@@ -117,37 +117,57 @@ impl Model for HandshakeFacts {
 }
 
 impl HandshakeFacts {
-    pub fn role(&self) -> TlsRole {
+    pub fn role(&self) -> TlsRole
+        ensures { result ≡ self.now.role }
+    {
         self.role
     }
-    pub fn version(&self) -> u16 {
+    pub fn version(&self) -> u16
+        ensures { result ≡ self.now.version }
+    {
         self.version
     }
-    pub fn suite(&self) -> u16 {
+    pub fn suite(&self) -> u16
+        ensures { result ≡ self.now.suite }
+    {
         self.suite
     }
-    pub fn group(&self) -> u16 {
+    pub fn group(&self) -> u16
+        ensures { result ≡ self.now.group }
+    {
         self.group
     }
-    pub fn cv_scheme(&self) -> u16 {
+    pub fn cv_scheme(&self) -> u16
+        ensures { result ≡ self.now.cv_scheme }
+    {
         self.cv_scheme
     }
-    pub fn cert_scheme(&self) -> u16 {
+    pub fn cert_scheme(&self) -> u16
+        ensures { result ≡ self.now.cert_scheme }
+    {
         self.cert_scheme
     }
-    pub fn alpn(&self) -> &[u8] {
+    pub fn alpn(&self) -> &[u8]
+        ensures { result.now ≡ self.now.alpn }
+    {
         self.alpn.as_slice()
     }
-    pub fn sni(&self) -> &[u8] {
+    pub fn sni(&self) -> &[u8]
+        ensures { result.now ≡ self.now.sni }
+    {
         self.sni.as_slice()
     }
     /// The client's validated server (None for the server).
-    pub fn peer(&self) -> &Option<ValidatedPeer> {
+    pub fn peer(&self) -> &Option<ValidatedPeer>
+        ensures { result.now ≡ self.now.peer }
+    {
         &self.peer
     }
     /// The index in this connection's log of the CertificateVerify entry: the client's `ok`
     /// verification, or the server's signature.
-    pub fn cv_index(&self) -> usize {
+    pub fn cv_index(&self) -> usize
+        ensures { result ≡ self.now.cv_index }
+    {
         self.cv_index
     }
 }
@@ -478,6 +498,24 @@ impl Engine {
         match &self.m {
             Machine::C(_) => Role::Client,
             Machine::S(_) => Role::Server,
+        }
+    }
+
+    fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.m }
+    {
+        match &self.m {
+            Machine::C(c) => c.log_id,
+            Machine::S(s) => s.log_id,
+        }
+    }
+
+    fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.m }
+    {
+        match &self.m {
+            Machine::C(c) => c.log_start,
+            Machine::S(s) => s.log_start,
         }
     }
 
@@ -998,6 +1036,7 @@ fn retire_client(c: &mut ClientState)
 
 /// The server's terminal state (see `Engine::retire`): AwaitServerHello is no server phase.
 fn retire_server(s: &mut ServerState)
+    ensures keeps { s.new.cfg ≡ s.old.cfg }
     ensures { (s.new.entropy ≡ None) × (s.new.secrets ≡ None) × (s.new.app ≡ None) }
     ensures dead { s.new.phase ≡ acc.AwaitServerHello }
 {
@@ -1611,17 +1650,63 @@ impl Client {
     pub fn log(&self) -> &CryptoLog {
         self.e.log()
     }
+
+    /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.
+    pub fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.e.m }
+    {
+        self.e.log_id()
+    }
+
+    /// The log's length when this connection took it; a connection whose log was not empty
+    /// fails closed at its first step.
+    pub fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.e.m }
+    {
+        self.e.log_start()
+    }
+
+    /// The write side's closure state (§4.8): Open, CloseQueued or CloseSent.
+    pub fn write_side(&self) -> WriteSide
+        ensures { result ≡ self.now.e.conn.wside }
+    {
+        self.e.conn.write_side
+    }
+
+    /// The read side's closure state (§4.8): Open, PeerClosed or Eof.
+    pub fn read_side(&self) -> ReadSide
+        ensures { result ≡ self.now.e.conn.rside }
+    {
+        self.e.conn.read_side
+    }
+
+    /// Running, Failed or Closed (`Failed` and `Closed` are absorbing).
+    pub fn status(&self) -> Status
+        ensures { result ≡ self.now.e.conn.status }
+    {
+        self.e.conn.status
+    }
+
+    /// `HandshakeComplete` has been emitted.
+    pub fn complete(&self) -> bool
+        ensures { result ≡ self.now.e.conn.complete }
+    {
+        self.e.conn.complete
+    }
 }
 
 /// The server engine.
 #[derive(Drop)]
 pub struct Server {
     e: Engine,
+    ghost server: { specs.IsServer e.m },
 }
 
 impl Server {
-    /// A server under `cfg`, owning `log`, awaiting a ClientHello.
-    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server {
+    /// A server under `cfg`, owning `log`, awaiting a ClientHello. `retire` gives `cfg` back.
+    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server
+        ensures config { specs.CfgIs result.e.m cfg }
+    {
         let log_id = log.id();
         let log_start = log.len();
         let mut conn = new_conn();
@@ -1664,8 +1749,25 @@ impl Server {
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
+        ensures extends { specs.Extends self.old.e.m self.new.e.m }
     {
         self.e.step(ev, now)
+    }
+
+    /// Ends this connection, in any state (after a failure included), and gives back the
+    /// configuration it was made with (CR-8), for the next connection, which takes fresh
+    /// `ServerEntropy` and a fresh empty log. It consumes the server: nothing of the
+    /// connection (secrets, entropy, transcript, log) stays reachable, and the configuration
+    /// holds no connection state.
+    pub fn retire(self) -> ServerConfig
+        ensures config { specs.CfgIs self.e.m result }
+    {
+        let Server { e } = self;
+        let Engine { conn: _conn, reasm: _reasm, m, report: _report } = e;
+        match m {
+            Machine::S(s) => s.cfg,
+            Machine::C(_c) => unreachable!(),
+        }
     }
 
     pub fn output(&self) -> &[u8] {
@@ -1674,5 +1776,48 @@ impl Server {
 
     pub fn log(&self) -> &CryptoLog {
         self.e.log()
+    }
+
+    /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.
+    pub fn log_id(&self) -> u64
+        ensures { result ≡ specs.mlog_id self.now.e.m }
+    {
+        self.e.log_id()
+    }
+
+    /// The log's length when this connection took it; a connection whose log was not empty
+    /// fails closed at its first step.
+    pub fn log_start(&self) -> usize
+        ensures { result ≡ specs.mlog_start self.now.e.m }
+    {
+        self.e.log_start()
+    }
+
+    /// The write side's closure state (§4.8): Open, CloseQueued or CloseSent.
+    pub fn write_side(&self) -> WriteSide
+        ensures { result ≡ self.now.e.conn.wside }
+    {
+        self.e.conn.write_side
+    }
+
+    /// The read side's closure state (§4.8): Open, PeerClosed or Eof.
+    pub fn read_side(&self) -> ReadSide
+        ensures { result ≡ self.now.e.conn.rside }
+    {
+        self.e.conn.read_side
+    }
+
+    /// Running, Failed or Closed (`Failed` and `Closed` are absorbing).
+    pub fn status(&self) -> Status
+        ensures { result ≡ self.now.e.conn.status }
+    {
+        self.e.conn.status
+    }
+
+    /// `HandshakeComplete` has been emitted.
+    pub fn complete(&self) -> bool
+        ensures { result ≡ self.now.e.conn.complete }
+    {
+        self.e.conn.complete
     }
 }
