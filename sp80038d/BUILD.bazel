@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin: NIST SP 800-38D's GCM (GHASH, GCTR, GCM-AE and GCM-AD) over FIPS 197's AES-256
+# (//fips197), with a 96-bit IV and a 128-bit tag, in AnTT (specs/), which the contracts of
+# //gcm:aesgcm cite. lemmas/ holds facts about the twin that cite no goal, and its known-answer
+# tests.
+rattle_library(
+    name = "sp80038d",
+    deps = [
+        "//fips197",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

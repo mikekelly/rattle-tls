@@ -1,0 +1,281 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.Bits use bit_laws
+from native.List use drop, drop-replicate, get_or, elements, get_elem?-eq-get_or, length, lengths, replicate, take, take-append-drop, take_of_length-le
+from std.List use List, append-nil, append_assoc, [], ◌∷◌
+from std.List use ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌+◌, ◌%◌, ◌*◌, ◌-◌, ◌≤◌
+from RattleLanguage.Target use address_space
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub mod Copy
+pub mod Ghash
+pub mod Gctr
+pub mod Tag
+
+from Rattle.aesgcm.crate.proofs.Copy use copy-step
+from Rattle.aesgcm.crate.proofs.Tag use Agree, agree-16, diff-step, false-of-not-true, gcm_ad-false, gcm_ad-true, open-within
+from Rattle.sp80038d.specs.Gcm use j0, gf_mul
+from Rattle.aesgcm.crate.proofs.Gctr use take-xor_bytes-step
+from Rattle.sp80038d.specs.Lemmas.Facts use counter-is, length-xor_bytes
+from Rattle.sp80038d.specs.Gcm use blocks, counter, gctr, ghash, ghash_from, ghash_input, hash_subkey, len_block, xor_bytes
+from Rattle.fips197.specs.Aes use cipher_expanded, expanded
+from Rattle.sp80038d.specs.Lemmas.Facts use eq_bytes-refl, eq_bytes-true, inc32-j0, length-cipher_expanded, length-gctr
+from Rattle.sp80038d.specs.Gcm use gcm_ad, eq_bytes, «open», ciph, ctr_with, gcm_ae, max_aad, max_text, tag_with
+from native.Bool use leb
+from std.Bool use true
+from std.Option use none, some
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.sp80038d.specs.Gcm use pad
+from Rattle.aesgcm.crate.proofs.Ghash use ghash_from-append, ghash-step, pad-chunk
+from Rattle.aesgcm.crate.needs use open-returns-then-diff-ne0-goal, open-decrypt_verified-requires-clause-verified-goal, open-returns-goal, open-loop-j-init-goal, open-loop-j-preserved-goal, seal-compute_tag-t-requires-clause-c_fits-goal, seal-returns-goal, compute_tag-returns-goal, gctr-loop-j-init-goal, gctr-loop-j-preserved-goal, gctr-loop-i-preserved-goal, ghash_update-loop-i-preserved-goal, load_block-returns-goal, copy_into-loop-j-init-goal, copy_into-loop-j-preserved-goal
+
+pub ruleset default_tactic = (with_elements, bit_laws, elements, lengths)
+
+pub copy_into-loop-j-init {𝓁} : copy_into-loop-j-init-goal {𝓁}
+copy_into-loop-j-init known = (grind (take-append-drop known.args.at known.args.dst.old), refl, refl, refl, refl)
+
+pub copy_into-loop-j-preserved {𝓁} : copy_into-loop-j-preserved-goal {𝓁}
+copy_into-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let hb = at_bound known.args.src.now (known.args.from + known.loop-j.j) known.element-src.is in
+  let hx : get_or known.args.src.now (known.args.from + known.loop-j.j) 0 ≡ known.element-src.value =
+    grind (get_elem?-eq-get_or known.args.src.now 0 hb, known.element-src.is) in
+  let step = copy-step known.args.dst.old known.args.src.now known.args.at known.args.from known.loop-j.j
+    known.element-src.value known.ranges.dst-length (omega) (omega) hx in
+  let m : (known.loop-j.j + 1) % address_space known.target ≡ known.loop-j.j + 1 =
+    rw (known.wide_words.address_space) (omega (known.loop-j-test.is, known.ranges.n)) in
+  let m2 : known.args.at + (known.loop-j.j + 1) ≡ known.args.at + known.loop-j.j + 1 = omega in
+  (rw (m, m2, inv.0) step, refl, refl, refl, refl)
+
+pub load_block-returns {𝓁} : load_block-returns-goal {𝓁}
+load_block-returns known =
+  let s = known.args.s.now in
+  let i = known.args.i in
+  let n = known.if-rest-lt16.n in
+  let facts : (n ≤ 16) × (16 * i + n ≤ length s) × ((n ≡ 16) ⊎ (16 * i + n ≡ length s)) =
+    elim known.if-rest-lt16.branch [
+      | inl way ↦ (omega (way.if-rest-lt16.is, way.n-is), omega (way.n-is, known.rest.is, known.off.is, known.len.ensures.value, known.requires),
+          inr (omega (way.n-is, known.rest.is, known.off.is, known.len.ensures.value, known.requires)))
+      | inr way ↦ (omega (way.n-is), omega (way.if-rest-lt16.is, way.n-is, known.rest.is, known.off.is, known.len.ensures.value, known.requires),
+          inl way.n-is)
+    ] in
+  let cp : known.borrow-copy_into.new ≡ take n (drop (16 * i) s) ++ replicate (16 - n) 0 =
+    grind (known.copy_into.ensures.value, known.off.is, drop-replicate {A = ℕ} n 16 0) in
+  grind (known.from_be_bytes.ensures.value.0, cp, pad-chunk s i n known.requires facts.0 facts.1 facts.2)
+
+pub ghash_update-loop-i-preserved {𝓁} : ghash_update-loop-i-preserved-goal {𝓁}
+ghash_update-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 =
+    rw (known.wide_words.address_space) (omega (known.loop-i-test.is, known.nb.range, known.wide_words.address_space)) in
+  let st = ghash-step known.args.h known.loop-i.acc known.loop-i.i known.nb.result (pad known.args.s.now) known.loop-i-test.is in
+  (rw (m, known.gf_mul-acc.ensures.value, known.load_block.ensures.value) (sym st ∙ inv.0), refl, refl, inv.3)
+
+pub gctr-loop-j-init {𝓁} : gctr-loop-j-init-goal {𝓁}
+gctr-loop-j-init known =
+  let inv = known.loop-i.invariant in
+  let x = known.args.x.now in
+  let off = known.off.result in
+  let n = known.if-rest-lt16.n in
+  let base : off < length x = omega (known.off.is, known.loop-i-test.is, known.nb.is, known.len-len.ensures.value) in
+  let nf : (n ≡ length (take 16 (drop off x))) × (n ≤ 16) × (off + n ≤ length x) =
+    elim known.if-rest-lt16.branch [
+      | inl way ↦ (grind (lengths, way.n-is, way.if-rest-lt16.is, known.rest.is, known.len-len.ensures.value, base),
+          omega (way.n-is, way.if-rest-lt16.is), omega (way.n-is, known.rest.is, known.len-len.ensures.value, base))
+      | inr way ↦ (grind (lengths, way.n-is, way.if-rest-lt16.is, known.rest.is, known.len-len.ensures.value, base),
+          omega (way.n-is), omega (way.n-is, way.if-rest-lt16.is, known.rest.is, known.len-len.ensures.value, base))
+    ] in
+  (grind (inv.0, append-nil), rw (known.encrypt_block.ensures.value, known.counter_block-cb.ensures.value) refl,
+    known.ctr.is, known.off.is, nf.0, nf.1, nf.2, known.loop-i-test.is, inv.1, refl, known.len-len.ensures.value, refl, refl,
+    known.ranges-returned-ks.ks-length)
+
+pub gctr-loop-j-preserved {𝓁} : gctr-loop-j-preserved-goal {𝓁}
+gctr-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let x = known.args.x.now in
+  let off = known.off.result in
+  let j = known.loop-j.j in
+  let ks = known.borrow-encrypt_block.new in
+  let hj : j < length (take 16 (drop off x)) = omega (known.loop-j-test.is, inv.4) in
+  let hk : j < length ks = omega (known.loop-j-test.is, inv.5, inv.13) in
+  let bx = at_bound x (off + j) known.element-x.is in
+  let bk = at_bound ks j known.element-ks.is in
+  let hxv : get_or (take 16 (drop off x)) j 0 ≡ known.element-x.value =
+    grind (elements, get_elem?-eq-get_or x 0 bx, known.element-x.is, inv.5, known.loop-j-test.is) in
+  let hkv : get_or ks j 0 ≡ known.element-ks.value = grind (get_elem?-eq-get_or ks 0 bk, known.element-ks.is) in
+  let st = take-xor_bytes-step (take 16 (drop off x)) ks j hj hk in
+  let m : (j + 1) % address_space known.target ≡ j + 1 =
+    rw (known.wide_words.address_space) (omega (known.loop-j-test.is, inv.5)) in
+  (rw (m) (grind (known.push.ensures.value, inv.0, append_assoc, st, hxv, hkv)),
+    inv.1, inv.2, inv.3, inv.4, inv.5, inv.6, inv.7, inv.8, inv.9, inv.10, inv.11, inv.12, inv.13)
+
+pub gctr-loop-i-preserved {𝓁} : gctr-loop-i-preserved-goal {𝓁}
+gctr-loop-i-preserved known =
+  let inv = known.loop-j.invariant in
+  let x = known.args.x.now in
+  let off = known.off.result in
+  let j = known.loop-j.j in
+  let ks = known.borrow-encrypt_block.new in
+  let i = known.loop-i.i in
+  let jn : j ≡ known.if-rest-lt16.n = omega (known.loop-j-test.is, known.loop-j.is-between) in
+  let full : take j (xor_bytes (take 16 (drop off x)) ks) ≡ xor_bytes (take 16 (drop off x)) ks =
+    take_of_length-le (xor_bytes (take 16 (drop off x)) ks) (omega (length-xor_bytes (take 16 (drop off x)) ks, jn, inv.4)) in
+  let ce : counter (known.args.iv.now ++ big_endian 4 known.args.first) i ≡ known.args.iv.now ++ big_endian 4 known.ctr.result =
+    counter-is known.args.iv.now known.args.first i known.ranges.iv-length known.ranges.first
+      ∙ ap (λ k. known.args.iv.now ++ big_endian 4 k) (sym known.ctr.is) in
+  let m : (i + 1) % address_space known.target ≡ suc i =
+    rw (known.wide_words.address_space) (omega (known.loop-i-test.is, known.nb.range, known.wide_words.address_space)) in
+  (rw (m, inv.0, full, inv.1, inv.3, ce) refl, inv.8, refl, inv.10, refl, refl)
+
+pub compute_tag-returns {𝓁} : compute_tag-returns-goal {𝓁}
+compute_tag-returns known =
+  let e = cipher_expanded known.args.rk.now in
+  let a = known.args.aad.now in
+  let c = known.args.c.now in
+  let hk = hash_subkey e in
+  let ln = len_block (length a) (length c) in
+  let hh : known.from_be_bytes-h.result ≡ hk =
+    known.from_be_bytes-h.ensures.value.0 ∙ ap of_big_endian known.encrypt_block.ensures.value in
+  let lbe : known.lb.result ≡ ln =
+    omega (known.lb.is, known.len.ensures.value, known.len-2.ensures.value, known.requires.aad_fits, known.requires.c_fits) in
+  let g1 = ghash_from-append hk 0 (blocks a) (blocks c ++ [ ln ]) in
+  let g2 = ghash_from-append hk (ghash_from hk 0 (blocks a)) (blocks c) [ ln ] in
+  let s : known.gf_mul-s.result ≡ ghash hk (ghash_input a c) =
+    rw (known.gf_mul-s.ensures.value, known.ghash_update-yc.ensures.value, known.ghash_update-ya.ensures.value, lbe, hh)
+      (sym (g1 ∙ g2)) in
+  known.gctr.ensures.value
+    ∙ ap (λ sb. gctr e (known.args.iv.now ++ big_endian 4 1) sb) (known.to_be_bytes-sb.ensures.value ∙ ap (big_endian 16) s)
+
+pub seal-compute_tag-t-requires-clause-c_fits {𝓁} : seal-compute_tag-t-requires-clause-c_fits-goal {𝓁}
+seal-compute_tag-t-requires-clause-c_fits known =
+  let e = cipher_expanded known.borrow-expand_key.new in
+  let l = length-gctr e (length-cipher_expanded known.borrow-expand_key.new)
+    (known.args.iv.now ++ big_endian 4 2) known.args.plaintext.now in
+  grind (known.as_slice.ensures.value, known.gctr-out.ensures.value, l, known.len.ensures.value,
+    known.if-len-gt68719476704.is)
+
+pub seal-returns {𝓁} : seal-returns-goal {𝓁}
+seal-returns known =
+  let key = known.args.key.now in
+  let iv = known.args.iv.now in
+  let aad = known.args.aad.now in
+  let p = known.args.plaintext.now in
+  let rk = known.borrow-expand_key.new in
+  let hrk : rk ≡ expanded key = known.expand_key.ensures.value in
+  let cc = known.gctr-out.result in
+  let c : cc ≡ ctr_with (ciph key) iv p =
+    known.gctr-out.ensures.value
+      ∙ rw (hrk) (ap (λ cb. gctr (cipher_expanded (expanded key)) cb p) (sym (inc32-j0 iv known.ranges.iv-length))) in
+  let o1 : known.borrow-append-2.new ≡ cc ++ tag_with (cipher_expanded rk) iv aad cc =
+    known.append.ensures.elements
+      ∙ ap (λ t. cc ++ t) (known.compute_tag-t.ensures.value ∙ ap (λ x. tag_with (cipher_expanded rk) iv aad x) known.as_slice.ensures.value) in
+  let o2 : cc ++ tag_with (cipher_expanded rk) iv aad cc ≡ gcm_ae (ciph key) iv aad p = rw (c, hrk) refl in
+  let c1 : leb (length p) max_text ≡ true = grind (known.len.ensures.value, known.if-len-gt68719476704.is) in
+  let c2 : leb (length aad) max_aad ≡ true =
+    grind (known.len-else-len-gt68719476704.ensures.value, known.if-len-gt2305843009213693951.is) in
+  rw (c1, c2) (ap some (o1 ∙ o2))
+
+pub open-loop-j-init {𝓁} : open-loop-j-init-goal {𝓁}
+open-loop-j-init known =
+  let rk = known.borrow-expand_key.new in
+  let e = cipher_expanded rk in
+  let iv = known.args.iv.now in
+  let le : length known.compute_tag-expected.result ≡ 16 =
+    ap length known.compute_tag-expected.ensures.value
+      ∙ length-gctr e (length-cipher_expanded rk) (j0 iv)
+          (big_endian 16 (ghash (hash_subkey e) (ghash_input known.args.aad.now known.index-c.result.now))) in
+  let lr : length known.index-received.result.now ≡ 16 =
+    grind (lengths, known.index-received.ensures.value, known.clen.is, known.len-n.ensures.value, known.if-n-lt16.is) in
+  (le, lr, refl, (λ z k hk. absurd (omega hk), λ a. refl))
+
+pub open-loop-j-preserved {𝓁} : open-loop-j-preserved-goal {𝓁}
+open-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let j = known.loop-j.j in
+  let ex = known.compute_tag-expected.result in
+  let r = known.index-received.result.now in
+  let de : known.deref.result.now ≡ ex = known.deref.ensures.value in
+  let bv = at_bound known.deref.result.now j known.element-value.is in
+  let br = at_bound r j known.element-received.is in
+  let ha : get_or ex j 0 ≡ known.element-value.value =
+    grind (get_elem?-eq-get_or known.deref.result.now 0 bv, known.element-value.is, de) in
+  let hb : get_or r j 0 ≡ known.element-received.value =
+    grind (get_elem?-eq-get_or r 0 br, known.element-received.is) in
+  let m : (j + 1) % address_space known.target ≡ j + 1 =
+    rw (known.wide_words.address_space) (omega (known.loop-j-test.is)) in
+  (inv.0, inv.1, inv.2,
+    rw (m, known.diff.is) (diff-step known.loop-j.diff known.element-value.value known.element-received.value ex r j ha hb inv.3))
+
+-- What the three outcomes of open share: the ciphertext and the received tag are the two
+-- parts of the sealed input, and the expected tag is the twin's.
+abbrev pub OpenParts : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+OpenParts key iv a s c r ex =
+  (c ≡ take (length s - 16) s) × (r ≡ drop (length s - 16) s) × (ex ≡ tag_with (ciph key) iv a c)
+    × («open» key iv a s ≡ gcm_ad (ciph key) iv a (take (length s - 16) s) (drop (length s - 16) s))
+
+pub open-returns-then-diff-ne0 {𝓁} : open-returns-then-diff-ne0-goal {𝓁}
+open-returns-then-diff-ne0 known =
+  let key = known.args.key.now in
+  let iv = known.args.iv.now in
+  let a = known.args.aad.now in
+  let s = known.args.sealed.now in
+  let c = known.index-c.result.now in
+  let r = known.index-received.result.now in
+  let ex = known.compute_tag-expected.result in
+  let inv = known.loop-j.invariant in
+  let pt : OpenParts key iv a s c r ex =
+    (grind (known.index-c.ensures.value, known.clen.is, known.len-n.ensures.value),
+     grind (known.index-received.ensures.value, known.clen.is, known.len-n.ensures.value),
+     known.compute_tag-expected.ensures.value ∙ ap (λ k. tag_with (cipher_expanded k) iv a c) known.expand_key.ensures.value,
+     open-within key iv a s (omega (known.if-n-lt16.is, known.len-n.ensures.value))
+       (omega (known.if-n.is, known.len-n.ensures.value)) (omega (known.if-len-gt2305843009213693951.is, known.len.ensures.value))) in
+  let j16 : known.loop-j.j ≡ 16 = omega (known.loop-j-test.is, known.loop-j.is-between) in
+  let nt : eq_bytes (drop (length s - 16) s) (tag_with (ciph key) iv a (take (length s - 16) s)) ≡ true → ⊥ =
+    λ h.
+      let dt = eq_bytes-true _ _ h in
+      let rex : ex ≡ r = pt.2 ∙ ap (λ x. tag_with (ciph key) iv a x) pt.0 ∙ sym dt ∙ sym pt.1 in
+      let ag : Agree ex r known.loop-j.j = subst (λ k. Agree ex r k) (sym j16) (λ k hk. ap (λ l. get_or l k 0) rex) in
+      known.if-diff-ne0.is (inv.3.1 ag) in
+  sym (pt.3 ∙ gcm_ad-false (ciph key) iv a (take (length s - 16) s) (drop (length s - 16) s) (false-of-not-true _ nt))
+
+pub open-decrypt_verified-requires-clause-verified {𝓁} : open-decrypt_verified-requires-clause-verified-goal {𝓁}
+open-decrypt_verified-requires-clause-verified known =
+  let ex = known.compute_tag-expected.result in
+  let r = known.index-received.result.now in
+  let inv = known.loop-j.invariant in
+  let j16 : known.loop-j.j ≡ 16 = omega (known.loop-j-test.is, known.loop-j.is-between) in
+  let ag : Agree ex r 16 = subst (λ k. Agree ex r k) j16 (inv.3.0 known.if-diff-ne0.is) in
+  sym (agree-16 ex r inv.0 inv.1 ag)
+    ∙ known.compute_tag-expected.ensures.value
+    ∙ ap (λ k. tag_with (cipher_expanded k) known.args.iv.now known.args.aad.now known.index-c.result.now) known.expand_key.ensures.value
+
+pub open-returns {𝓁} : open-returns-goal {𝓁}
+open-returns known =
+  let key = known.args.key.now in
+  let iv = known.args.iv.now in
+  let a = known.args.aad.now in
+  let s = known.args.sealed.now in
+  let c = known.index-c.result.now in
+  let r = known.index-received.result.now in
+  let ex = known.compute_tag-expected.result in
+  let inv = known.loop-j.invariant in
+  let pt : OpenParts key iv a s c r ex =
+    (grind (known.index-c.ensures.value, known.clen.is, known.len-n.ensures.value),
+     grind (known.index-received.ensures.value, known.clen.is, known.len-n.ensures.value),
+     known.compute_tag-expected.ensures.value ∙ ap (λ k. tag_with (cipher_expanded k) iv a c) known.expand_key.ensures.value,
+     open-within key iv a s (omega (known.if-n-lt16.is, known.len-n.ensures.value))
+       (omega (known.if-n.is, known.len-n.ensures.value)) (omega (known.if-len-gt2305843009213693951.is, known.len.ensures.value))) in
+  let j16 : known.loop-j.j ≡ 16 = omega (known.loop-j-test.is, known.loop-j.is-between) in
+  let ag : Agree ex r 16 = subst (λ k. Agree ex r k) j16 (inv.3.0 known.if-diff-ne0.is) in
+  let rex : ex ≡ r = agree-16 ex r inv.0 inv.1 ag in
+  let dt : drop (length s - 16) s ≡ tag_with (ciph key) iv a (take (length s - 16) s) =
+    sym pt.1 ∙ sym rex ∙ pt.2 ∙ ap (λ x. tag_with (ciph key) iv a x) pt.0 in
+  let et : eq_bytes (drop (length s - 16) s) (tag_with (ciph key) iv a (take (length s - 16) s)) ≡ true =
+    ap (λ x. eq_bytes x (tag_with (ciph key) iv a (take (length s - 16) s))) dt ∙ eq_bytes-refl (tag_with (ciph key) iv a (take (length s - 16) s)) in
+  sym (pt.3 ∙ gcm_ad-true (ciph key) iv a (take (length s - 16) s) (drop (length s - 16) s) et
+    ∙ ap (λ x. some (ctr_with (ciph key) iv x)) (sym pt.0) ∙ ap some (sym known.decrypt_verified.ensures.value))

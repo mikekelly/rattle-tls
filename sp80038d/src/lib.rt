@@ -1,0 +1,6 @@
+//! NIST SP 800-38D's Galois/Counter Mode over AES-256, with a 96-bit IV and a 128-bit tag, as a
+//! specification. This crate has no code: its `specs/` hold the twin that the contracts of
+//! `aesgcm` (//gcm) cite, as `Rattle.sp80038d.specs.Gcm`, and its `lemmas/` facts about the
+//! twin and its known answers.
+
+#![targets("x86_64-linux")]

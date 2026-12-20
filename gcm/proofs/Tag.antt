@@ -1,0 +1,62 @@
+-- open: the comparison of the received tag with the computed one, a byte at a time.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff
+from native.List use ext_get_or, get_or, length
+from std.List use List
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from native.Bool use leb, ltb
+from native.List use drop, take
+from std.Bool use Bool, false, true
+from std.Option use Option, none, some
+from Rattle.sp80038d.specs.Gcm use ctr_with, eq_bytes, tag_with
+from Prim.Native.Nat use ◌-◌
+from Rattle.sp80038d.specs.Gcm use ciph, gcm_ad, max_aad, max_text, «open»
+
+-- The OR of the XORs is zero iff the first j bytes agree.
+abbrev pub Agree : List ℕ → List ℕ → ℕ → Type 0
+Agree e r j = (k : ℕ) → k < j → get_or e k 0 ≡ get_or r k 0
+
+pub diff-step : (d a b : ℕ) (e r : List ℕ) (j : ℕ) → get_or e j 0 ≡ a → get_or r j 0 ≡ b
+    → ((d ≡ 0) ↔ Agree e r j)
+    → ((bit_or d (bit_xor a b) ≡ 0) ↔ Agree e r (j + 1))
+diff-step d a b e r j ha hb iff =
+  (λ h0.
+    let parts = (bit_or-eq-zero_iff d (bit_xor a b)).0 h0 in
+    let before = iff.0 parts.0 in
+    let ab : a ≡ b = (bit_xor-eq-zero_iff a b).0 parts.1 in
+    λ k hk.
+      let cases : (k < j) ⊎ (k ≡ j) = omega in
+      elim cases [
+        | inl lt ↦ before k lt
+        | inr eq ↦ rw (eq) (ha ∙ ab ∙ sym hb)
+      ],
+   λ hall.
+    (bit_or-eq-zero_iff d (bit_xor a b)).1
+      (iff.1 (λ k hk. hall k (omega hk)), (bit_xor-eq-zero_iff a b).1 (sym ha ∙ hall j (omega) ∙ hb)))
+
+-- All 16 bytes agree: the two tags are equal.
+pub agree-16 : (e r : List ℕ) → length e ≡ 16 → length r ≡ 16 → Agree e r 16 → e ≡ r
+agree-16 e r he hr h = ext_get_or 0 e r (he ∙ sym hr) (λ k hk. h k (omega (hk, he)))
+
+
+-- GCM-AD on an input within the limits.
+pub open-within : (key iv a s : List ℕ) → 16 ≤ length s → length s ≤ max_text + 16 → length a ≤ max_aad
+    → «open» key iv a s ≡ gcm_ad (ciph key) iv a (take (length s - 16) s) (drop (length s - 16) s)
+open-within key iv a s h0 h1 h2 =
+  let c0 : ltb (length s) 16 ≡ false = grind h0 in
+  let c1 : leb (length s) (max_text + 16) ≡ true = grind h1 in
+  let c2 : leb (length a) max_aad ≡ true = grind h2 in
+  rw (c0, c1, c2) refl
+
+pub false-of-not-true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+false-of-not-true true h = absurd (h refl)
+false-of-not-true false h = refl
+
+pub gcm_ad-false : (e : List ℕ → List ℕ) (iv a c t : List ℕ) → eq_bytes t (tag_with e iv a c) ≡ false → gcm_ad e iv a c t ≡ none
+gcm_ad-false e iv a c t h = rw (h) refl
+
+pub gcm_ad-true : (e : List ℕ → List ℕ) (iv a c t : List ℕ) → eq_bytes t (tag_with e iv a c) ≡ true
+    → gcm_ad e iv a c t ≡ some (ctr_with e iv c)
+gcm_ad-true e iv a c t h = rw (h) refl

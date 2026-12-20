@@ -1,0 +1,196 @@
+//! AES-256-GCM (NIST SP 800-38D) with a 96-bit IV and a 128-bit tag.
+//!
+//! - `seal(key, iv, aad, plaintext)`: C ‖ T, or `None` beyond SP 800-38D's limits (§5.2.1.1).
+//! - `open(key, iv, aad, sealed)`: the plaintext of a sealed C ‖ T, or `None` if it is shorter
+//!   than a tag, beyond the limits, or if the tag is not the one for this key, IV, AAD and
+//!   ciphertext.
+//!
+//! Each is proved to compute the twin in //sp80038d (`Rattle.sp80038d.specs.Gcm`), over the
+//! AES-256 of //aes:aes256, whose contracts cite the FIPS 197 twin in //fips197.
+//!
+//! Source-level shape (constant time is not claimed): GF(2^128) multiplication is Algorithm 1
+//! on `u128`, 128 steps, branch-free (`z ^= v * bit`, `v = (v >> 1) ^ R * (v & 1)`); GHASH
+//! and GCTR loop over public lengths only; every AES call (GCTR's, the hash subkey's and the
+//! tag's) keeps the S-box's secret-indexed table lookups; `open` computes the tag over the AAD
+//! and the ciphertext and compares all 16 bytes (an OR of XORs, then one branch on the result)
+//! before it decrypts, and the private function that decrypts requires that the received tag
+//! is the twin's tag of exactly the key, IV, AAD and ciphertext it decrypts. Nothing is wiped.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { use Rattle.sp80038d.specs.Gcm as sp };
+ghost { use Rattle.fips197.specs.Aes as fips197 };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian };
+
+/// The largest plaintext, 2^36 − 32 bytes (§5.2.1.1: len(P) ≤ 2^39 − 256 bits).
+const MAX_TEXT: usize = 68719476704;
+
+/// The largest AAD, 2^61 − 1 bytes (§5.2.1.1: len(A) ≤ 2^64 − 1 bits).
+const MAX_AAD: usize = 2305843009213693951;
+
+/// R = 11100001 ‖ 0^120 (Algorithm 1).
+const R: u128 = 0xe1000000000000000000000000000000;
+
+/// AES-256-GCM encryption: C ‖ T, or `None` if the plaintext is over 2^36 − 32 bytes or the
+/// AAD over 2^61 − 1.
+pub fn seal(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ sp.seal key.now iv.now aad.now plaintext.now }
+{
+    if plaintext.len() > MAX_TEXT || aad.len() > MAX_AAD {
+        return None;
+    }
+    let mut rk = [0u8; 240];
+    aes256::expand_key(key, &mut rk);
+    let mut out = gctr(&rk, iv, 2, plaintext);
+    let mut t = compute_tag(&rk, iv, aad, out.as_slice());
+    out.append(&mut t);
+    Some(out)
+}
+
+/// AES-256-GCM authenticated decryption of `sealed` = C ‖ T: the plaintext, or `None` if
+/// `sealed` is shorter than 16 bytes, over 2^36 − 16 bytes, the AAD over 2^61 − 1, or T is not
+/// the tag of C. Nothing is decrypted unless the tag matches.
+pub fn open(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ sp.open key.now iv.now aad.now sealed.now }
+{
+    let n = sealed.len();
+    if n < 16 {
+        return None;
+    }
+    if n > MAX_TEXT + 16 || aad.len() > MAX_AAD {
+        return None;
+    }
+    let clen = n - 16;
+    let c = &sealed[..clen];
+    let received = &sealed[clen..];
+    let mut rk = [0u8; 240];
+    aes256::expand_key(key, &mut rk);
+    let expected = compute_tag(&rk, iv, aad, c);
+    let mut diff: u8 = 0;
+    for j in 0..16usize {
+        diff = diff | (expected[j] ^ received[j]);
+    }
+    if diff != 0 {
+        return None;
+    }
+    Some(decrypt_verified(key, &rk, iv, aad, c, received))
+}
+
+/// GCTR_K(inc_32(J0), C) (§7.2 step 3), only for a tag `t` that is the twin's tag of exactly
+/// this key, IV, AAD and ciphertext; `rk` is the key's schedule. `aad` and `t` are read by the
+/// precondition only.
+fn decrypt_verified(key: &[u8; 32], rk: &[u8; 240], iv: &[u8; 12], aad: &[u8], c: &[u8], t: &[u8]) -> Vec<u8>
+    requires expanded { rk.now ≡ fips197.expanded key.now }
+    requires verified { t.now ≡ sp.tag key.now iv.now aad.now c.now }
+    ensures { result ≡ sp.ctr_with (sp.ciph key.now) iv.now c.now }
+{
+    gctr(rk, iv, 2, c)
+}
+
+/// The tag T of §7.1 steps 1, 4 to 6 (and §7.2 steps 2, 4 to 7): H = CIPH_K(0^128),
+/// S = GHASH_H(A ‖ 0^v ‖ C ‖ 0^u ‖ [len(A)]_64 ‖ [len(C)]_64), T = GCTR_K(J0, S).
+fn compute_tag(rk: &[u8; 240], iv: &[u8; 12], aad: &[u8], c: &[u8]) -> Vec<u8>
+    requires aad_fits { length aad.now ≤ sp.max_aad }
+    requires c_fits { length c.now ≤ sp.max_text }
+    ensures { result ≡ sp.tag_with (fips197.cipher_expanded rk.now) iv.now aad.now c.now }
+{
+    let zero = [0u8; 16];
+    let mut hb = [0u8; 16];
+    aes256::encrypt_block(rk, &zero, &mut hb);
+    let h = u128::from_be_bytes(hb);
+    let ya = ghash_update(h, 0, aad);
+    let yc = ghash_update(h, ya, c);
+    let lb = (aad.len() as u128) * 8 * 18446744073709551616 + (c.len() as u128) * 8;
+    let s = gf_mul(yc ^ lb, h);
+    let sb = s.to_be_bytes();
+    gctr(rk, iv, 1, &sb)
+}
+
+/// GCTR_K(IV ‖ [first]_32, X) (§6.5, Algorithm 3), with `rk` the key's schedule: block i of X
+/// (the last one possibly partial) XOR CIPH_K(IV ‖ [first + i mod 2^32]_32): the counter
+/// wraps as inc_32 does; within §5.2.1.1's limits it never does before the last block.
+fn gctr(rk: &[u8; 240], iv: &[u8; 12], first: u32, x: &[u8]) -> Vec<u8>
+    ensures { result ≡ sp.gctr (fips197.cipher_expanded rk.now) (iv.now ++ big_endian 4 first) x.now }
+{
+    let len = x.len();
+    let nb = len / 16 + (len % 16 + 15) / 16;
+    let mut out: Vec<u8> = Vec::new();
+    for i in 0..nb {
+        let ctr = ((first as u64 + i as u64) % 4294967296) as u32;
+        let cb = counter_block(iv, ctr);
+        let mut ks = [0u8; 16];
+        aes256::encrypt_block(rk, &cb, &mut ks);
+        let off = 16 * i;
+        let rest = len - off;
+        let n = if rest < 16 { rest } else { 16 };
+        for j in 0..n {
+            out.push(x[off + j] ^ ks[j]);
+        }
+    }
+    out
+}
+
+/// The counter block IV ‖ [ctr]_32.
+fn counter_block(iv: &[u8; 12], ctr: u32) -> [u8; 16]
+    ensures { result ≡ iv.now ++ big_endian 4 ctr }
+{
+    let mut cb = [0u8; 16];
+    copy_into(&mut cb, 0, iv, 0, 12);
+    let c = ctr.to_be_bytes();
+    copy_into(&mut cb, 12, &c, 0, 4);
+    cb
+}
+
+/// GHASH (§6.4, Algorithm 2) from Y = y over the blocks of S ‖ 0^v.
+fn ghash_update(h: u128, y: u128, s: &[u8]) -> u128
+    ensures { result ≡ sp.ghash_from h y (sp.blocks s.now) }
+{
+    let len = s.len();
+    let nb = len / 16 + (len % 16 + 15) / 16;
+    let mut acc = y;
+    for i in 0..nb {
+        acc = gf_mul(acc ^ load_block(s, i), h);
+    }
+    acc
+}
+
+/// Block i of S ‖ 0^v, as a number: up to 16 bytes of S from 16i, zeros after.
+fn load_block(s: &[u8], i: usize) -> u128
+    requires { 16 * i < length s.now }
+    ensures { result ≡ sp.block (sp.pad s.now) i }
+{
+    let off = 16 * i;
+    let rest = s.len() - off;
+    let n = if rest < 16 { rest } else { 16 };
+    let mut blk = [0u8; 16];
+    copy_into(&mut blk, 0, s, off, n);
+    u128::from_be_bytes(blk)
+}
+
+/// Writes n bytes of `src` from `from` into `dst` at `at`.
+fn copy_into(dst: &mut [u8; 16], at: usize, src: &[u8], from: usize, n: usize)
+    requires { at + n ≤ 16 }
+    requires { from + n ≤ length src.now }
+    ensures { dst.new ≡ take at dst.old ++ (take n (drop from src.now) ++ drop (at + n) dst.old) }
+{
+    for j in 0..n {
+        dst[at + j] = src[from + j];
+    }
+}
+
+/// X • Y in GF(2^128) (§6.3, Algorithm 1): for i = 0, …, 127, Z ^= V if bit i of X is set,
+/// and V = V >> 1, XOR R if the bit shifted out was set. Branch-free: each step multiplies by
+/// the bit (0 or 1).
+fn gf_mul(x: u128, y: u128) -> u128
+    ensures { result ≡ sp.gf_mul x y }
+{
+    let mut z: u128 = 0;
+    let mut v: u128 = y;
+    for i in 0..128u32 {
+        let bit = (x >> (127 - i)) & 1;
+        z = z ^ (v * bit);
+        v = (v >> 1) ^ (R * (v & 1));
+    }
+    z
+}

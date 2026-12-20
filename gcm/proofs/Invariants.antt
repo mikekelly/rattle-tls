@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.aesgcm.crate.given use open-given, gctr-given, copy_into-given, gf_mul-given, ghash_update-given
+from Rattle.sp80038d.specs.Gcm use gctr_blocks, xor_bytes, blocks, blocks_from, ghash_from, gf_step, nblocks, pad, repeati
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.fips197.specs.Aes use cipher_expanded
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+from std.Logic use ◌↔◌
+from Rattle.aesgcm.crate.proofs.Tag use Agree
+
+-- (Z_i, V_i) of Algorithm 1 after i steps.
+abbrev pub gf_mul {𝓁} : gf_mul-given {𝓁, _}
+gf_mul = record {
+  loop-i = λ now. (now.z ≡ (repeati now.i (gf_step now.args.x) (0, now.args.y)).0)
+    × (now.v ≡ (repeati now.i (gf_step now.args.x) (0, now.args.y)).1)
+    × (now.x ≡ now.args.x) × (now.i-end ≡ 128);
+}
+
+-- The first j bytes copied.
+abbrev pub copy_into {𝓁} : copy_into-given {𝓁, _}
+copy_into = record {
+  loop-j = λ now.
+    (now.dst.old ≡ take now.at now.args.dst.old ++ (take now.j (drop now.from now.src.now) ++ drop (now.at + now.j) now.args.dst.old))
+    × (now.at ≡ now.args.at) × (now.from ≡ now.args.from) × (now.src.now ≡ now.args.src.now)
+    × (now.j-end ≡ now.args.n);
+}
+
+-- GHASH over the blocks still to come, from the current Y, is GHASH over all of them from y.
+abbrev pub ghash_update {𝓁} : ghash_update-given {𝓁, _}
+ghash_update = record {
+  loop-i = λ now.
+    (ghash_from now.h now.acc (blocks_from (pad now.s.now) now.i (now.i-end - now.i))
+      ≡ ghash_from now.args.h now.args.y (blocks now.args.s.now))
+    × (now.h ≡ now.args.h) × (now.s.now ≡ now.args.s.now) × (now.i-end ≡ nblocks now.s.now);
+}
+
+-- The first i blocks of GCTR's output, and the counter for block i; within block i, its first
+-- j bytes.
+abbrev pub gctr {𝓁} : gctr-given {𝓁, _}
+gctr = record {
+  loop-i = λ now.
+    (now.out ≡ gctr_blocks (cipher_expanded now.args.rk.now) (now.args.iv.now ++ big_endian 4 now.args.first) now.args.x.now now.i)
+    × (now.i-end ≡ nblocks now.args.x.now) × (now.x.now ≡ now.args.x.now) × (now.len ≡ length now.args.x.now)
+    × (now.rk.now ≡ now.args.rk.now) × (now.iv.now ≡ now.args.iv.now);
+  loop-j = λ now.
+    (now.out ≡ gctr_blocks (cipher_expanded now.args.rk.now) (now.args.iv.now ++ big_endian 4 now.args.first) now.args.x.now now.i
+       ++ take now.j (xor_bytes (take 16 (drop now.off now.args.x.now)) now.ks))
+    × (now.ks ≡ cipher_expanded now.args.rk.now (now.args.iv.now ++ big_endian 4 now.ctr))
+    × (now.ctr ≡ (now.args.first + now.i) % 2 ^ 32)
+    × (now.off ≡ 16 * now.i) × (now.j-end ≡ length (take 16 (drop now.off now.args.x.now))) × (now.j-end ≤ 16)
+    × (now.off + now.j-end ≤ length now.args.x.now) × (now.i < now.i-end)
+    × (now.i-end ≡ nblocks now.args.x.now) × (now.x.now ≡ now.args.x.now) × (now.len ≡ length now.args.x.now)
+    × (now.rk.now ≡ now.args.rk.now) × (now.iv.now ≡ now.args.iv.now) × (length now.ks ≡ 16);
+}
+
+-- The bytes compared so far agree iff no XOR so far was non-zero.
+abbrev pub «open» {𝓁} : open-given {𝓁, _}
+«open» = record {
+  loop-j = λ now. (length now.expected ≡ 16) × (length now.received.now ≡ 16) × (now.j-end ≡ 16)
+    × ((now.diff ≡ 0) ↔ Agree now.expected now.received.now now.j);
+}

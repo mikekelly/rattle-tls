@@ -1,0 +1,17 @@
+-- GCTR: one more byte of a block's XOR. (Lengths, bytes of the XOR and the counter blocks are
+-- the twin's lemmas, Rattle.sp80038d.specs.Lemmas.Facts.)
+
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌+◌, ◌<◌
+from native.List use get_or, length, take, take-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+from Rattle.sp80038d.specs.Gcm use xor_bytes
+from Rattle.sp80038d.specs.Lemmas.Facts use get_or-xor_bytes, length-xor_bytes
+
+pub take-xor_bytes-step : (a b : List ℕ) (j : ℕ) → j < length a → j < length b
+    → take (j + 1) (xor_bytes a b) ≡ take j (xor_bytes a b) ++ [ bit_xor (get_or a j 0) (get_or b j 0) ]
+take-xor_bytes-step a b j h1 h2 =
+  let lt : j < length (xor_bytes a b) = omega (length-xor_bytes a b, h1, h2) in
+  let e : j + 1 ≡ suc j = omega in
+  ap (λ k. take k (xor_bytes a b)) e ∙ take-suc (xor_bytes a b) j 0 lt
+    ∙ ap (λ v. take j (xor_bytes a b) ++ [ v ]) (get_or-xor_bytes a b j h1 h2)

@@ -1,0 +1,32 @@
+-- GHASH: one more block, and block i of S ‖ 0^v.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.List use drop, elements, ext_get_or, get_or, length, lengths, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.sp80038d.specs.Gcm use block, blocks_from, ghash_from, gf_mul, nblocks, pad
+
+pub ghash-step : (h acc i n : ℕ) (x : List ℕ) → i < n
+    → ghash_from h acc (blocks_from x i (n - i))
+      ≡ ghash_from h (gf_mul (bit_xor acc (block x i)) h) (blocks_from x (i + 1) (n - (i + 1)))
+ghash-step h acc i n x lt =
+  let e : n - i ≡ suc (n - (i + 1)) = omega in
+  let e2 : suc i ≡ i + 1 = omega in
+  rw (e) (ap (λ k. ghash_from h (gf_mul (bit_xor acc (block x i)) h) (blocks_from x k (n - (i + 1)))) e2)
+
+-- Bytes 16i to 16i + 15 of S ‖ 0^v: n bytes of S, then zeros.
+pub pad-chunk : (s : List ℕ) (i n : ℕ) → 16 * i < length s → n ≤ 16 → 16 * i + n ≤ length s
+    → (n ≡ 16) ⊎ (16 * i + n ≡ length s)
+    → take 16 (drop (16 * i) (pad s)) ≡ take n (drop (16 * i) s) ++ replicate (16 - n) 0
+pad-chunk s i n lt le fits whole =
+  ext_get_or 0 _ _ (grind (lengths)) (λ k hk.
+    let cases : (k < n) ⊎ (n ≤ k) = omega in
+    elim cases [
+      | inl a ↦ grind (elements, lengths)
+      | inr b ↦ grind (elements, lengths)
+    ])
+
+pub ghash_from-append : (h y : ℕ) (xs ys : List ℕ) → ghash_from h y (xs ++ ys) ≡ ghash_from h (ghash_from h y xs) ys
+ghash_from-append h y [] ys = refl
+ghash_from-append h y (x ∷ xs) ys = ghash_from-append h (gf_mul (bit_xor y x) h) xs ys

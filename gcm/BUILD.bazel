@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# AES-256-GCM (NIST SP 800-38D): GHASH, GCTR, seal and authenticated open, over //aes:aes256,
+# with their contracts proved against the twin in //sp80038d.
+rattle_library(
+    name = "aesgcm",
+    deps = [
+        "//aes:aes256",
+        "//fips197",
+        "//sp80038d",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

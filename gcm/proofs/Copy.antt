@@ -1,0 +1,23 @@
+-- copy_into: one more byte written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, elements, ext_get_or, get_or, get_or-set_same, get_or-set-ne, length, lengths, set, take,
+    get_or-append, get_or-append_right, get_or-take, get_or-drop, length-take_of_le, length-drop, length-append, length-set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub copy-step : (d0 s : List ℕ) (at from j x : ℕ) → length d0 ≡ 16 → at + j < 16 → from + j < length s
+    → get_or s (from + j) 0 ≡ x
+    → set (take at d0 ++ (take j (drop from s) ++ drop (at + j) d0)) (at + j) x
+      ≡ take at d0 ++ (take (j + 1) (drop from s) ++ drop (at + j + 1) d0)
+copy-step d0 s at from j x hl hb hs hx =
+  ext_get_or 0 _ _ (grind (lengths)) (λ i hi.
+    let cases : (i < at) ⊎ ((at ≤ i) × (i < at + j)) ⊎ (i ≡ at + j) ⊎ (at + j < i) = omega in
+    elim cases [
+      | inl lt ↦ grind (elements, lengths)
+      | inr (inl mid) ↦ grind (elements, lengths)
+      | inr (inr (inl eq)) ↦ grind (elements, lengths)
+      | inr (inr (inr gt)) ↦ grind (elements, lengths)
+    ])
+

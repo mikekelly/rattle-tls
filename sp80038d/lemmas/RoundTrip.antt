@@ -1,0 +1,95 @@
+-- M2d: opening what was sealed gives the plaintext back, within §5.2.1.1's limits. GCTR is
+-- its own inverse (byte k of GCTR's output is byte k of the input XOR byte k mod 16 of
+-- CIPH_K(CB_{⌊k/16⌋+1})), and the tag that GCM-AD computes over C is the T that GCM-AE
+-- appended.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌, min
+from native.Bits use bit_xor_cancel_right
+from native.Bool use leb, ltb
+from native.List use drop, drop_left, elements, ext_get_or, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-take, length, length-append, lengths, take, take_left
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.sp80038d.specs.Gcm use ciph, counter, ctr_with, eq_bytes, gcm_ae, gctr, gctr_blocks, ghash, ghash_input,
+    hash_subkey, inc32, j0, max_aad, max_text, nblocks, «open», seal, tag_with, xor_bytes
+from Rattle.sp80038d.specs.Lemmas.Facts use eq_bytes-refl, get_or-xor_bytes, length-cipher_expanded, length-gctr,
+    length-gctr_blocks, length-xor_bytes
+
+-- Byte k of GCTR's output after N blocks.
+pub gctr_blocks-at : (e : List ℕ → List ℕ) → ((b : List ℕ) → length (e b) ≡ 16)
+    → (icb x : List ℕ) (n k : ℕ) → k < length (gctr_blocks e icb x n)
+    → get_or (gctr_blocks e icb x n) k 0 ≡ bit_xor (get_or x k 0) (get_or (e (counter icb (k / 16))) (k % 16) 0)
+gctr_blocks-at e he icb x zero k hk = absurd (omega hk)
+gctr_blocks-at e he icb x (suc n) k hk =
+  let g = gctr_blocks e icb x n in
+  let ch = take 16 (drop (16 * n) x) in
+  let ks = e (counter icb n) in
+  let lg = length-gctr_blocks e he icb x n in
+  let lx = length-xor_bytes ch ks in
+  let lk = he (counter icb n) in
+  let hk2 : k < length g + length (xor_bytes ch ks) = omega (hk, length-append g (xor_bytes ch ks)) in
+  let cases : (k < length g) ⊎ (length g ≤ k) = omega in
+  elim cases [
+    | inl lt ↦ get_or-append g (xor_bytes ch ks) 0 k lt ∙ gctr_blocks-at e he icb x n k lt
+    | inr ge ↦
+        let at16 : length g ≡ 16 * n = grind (lg, lx, lk, lengths, hk2, ge) in
+        let kq : k / 16 ≡ n = omega (at16, ge, hk2, lx, lk) in
+        let kr : k % 16 ≡ k - 16 * n = omega (at16, ge, hk2, lx, lk) in
+        let j = k - 16 * n in
+        let hj1 : j < length ch = grind (lx, hk2, at16, ge, lengths) in
+        let hj2 : j < length ks = omega (lk, hk2, at16, ge, lx) in
+        let ea : k - length g ≡ j = omega (at16) in
+        let eb : 16 * n + j ≡ k = omega (ge, at16) in
+        get_or-append_right g (xor_bytes ch ks) 0 k ge
+          ∙ ap (λ i. get_or (xor_bytes ch ks) i 0) ea
+          ∙ get_or-xor_bytes ch ks j hj1 hj2
+          ∙ ap (λ v. bit_xor v (get_or ks j 0)) (get_or-take 16 (drop (16 * n) x) j 0 (omega (hj2, lk)) ∙ get_or-drop (16 * n) x j 0
+              ∙ ap (λ i. get_or x i 0) eb)
+          ∙ ap (λ i. bit_xor (get_or x k 0) (get_or (e (counter icb i)) j 0)) (sym kq)
+          ∙ ap (λ i. bit_xor (get_or x k 0) (get_or (e (counter icb (k / 16))) i 0)) (sym kr)
+  ]
+
+-- GCTR is its own inverse.
+pub gctr-gctr : (e : List ℕ → List ℕ) → ((b : List ℕ) → length (e b) ≡ 16)
+    → (icb x : List ℕ) → gctr e icb (gctr e icb x) ≡ x
+gctr-gctr e he icb x =
+  let y = gctr e icb x in
+  let ly = length-gctr e he icb x in
+  ext_get_or 0 (gctr e icb y) x (length-gctr e he icb y ∙ ly) (λ k hk.
+    let ks = get_or (e (counter icb (k / 16))) (k % 16) 0 in
+    let hy : k < length y = omega (hk, length-gctr e he icb y) in
+    gctr_blocks-at e he icb y (nblocks y) k hk
+      ∙ ap (λ v. bit_xor v ks) (gctr_blocks-at e he icb x (nblocks x) k hy)
+      ∙ bit_xor_cancel_right (get_or x k 0) ks)
+
+pub length-tag_with : (e : List ℕ → List ℕ) → ((b : List ℕ) → length (e b) ≡ 16)
+    → (iv a c : List ℕ) → length (tag_with e iv a c) ≡ 16
+length-tag_with e he iv a c =
+  length-gctr e he (j0 iv) (big_endian 16 (ghash (hash_subkey e) (ghash_input a c)))
+
+-- open k iv a (seal k iv a p) = some p, within the limits.
+pub open-seal : (key iv a p : List ℕ) → length p ≤ max_text → length a ≤ max_aad
+    → (seal key iv a p ≡ some (gcm_ae (ciph key) iv a p))
+      × («open» key iv a (gcm_ae (ciph key) iv a p) ≡ some p)
+open-seal key iv a p hp ha =
+  let e = ciph key in
+  let he : (b : List ℕ) → length (e b) ≡ 16 = λ b. length-cipher_expanded _ b in
+  let c = ctr_with e iv p in
+  let t = tag_with e iv a c in
+  let lc : length c ≡ length p = length-gctr e he (inc32 (j0 iv)) p in
+  let lt : length t ≡ 16 = length-tag_with e he iv a c in
+  let ls : length (c ++ t) ≡ length p + 16 = length-append c t ∙ ap (λ k. k + length t) lc ∙ ap (λ k. length p + k) lt in
+  let cut : length (c ++ t) - 16 ≡ length c = omega (ls, lc) in
+  let s1 : leb (length p) max_text ≡ true = grind hp in
+  let s2 : leb (length a) max_aad ≡ true = grind ha in
+  let o0 : ltb (length (c ++ t)) 16 ≡ false = grind (ls) in
+  let o1 : leb (length (c ++ t)) (max_text + 16) ≡ true = grind (ls, hp) in
+  let tk : take (length (c ++ t) - 16) (c ++ t) ≡ c = ap (λ k. take k (c ++ t)) cut ∙ take_left c t in
+  let dr : drop (length (c ++ t) - 16) (c ++ t) ≡ t = ap (λ k. drop k (c ++ t)) cut ∙ drop_left c t in
+  let ok : eq_bytes t (tag_with e iv a c) ≡ true = eq_bytes-refl t in
+  (rw (s1, s2) refl,
+   rw (o0, o1, s2, tk, dr, ok) (ap some (gctr-gctr e he (inc32 (j0 iv)) p)))

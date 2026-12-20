@@ -1,0 +1,124 @@
+-- Facts about the twin that cite no goal: GCTR preserves length (the last block may be
+-- partial), the initial counter block, the counter blocks GCTR uses, and byte-string equality.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌, min
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use drop, drop_left, get_or, length, replicate, lengths, take, take_left
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.fips197.specs.Aes use cipher_expanded
+from Rattle.sp80038d.specs.Gcm use blocks, blocks_from, len_block, max_aad, max_text, pad, counter, eq_bytes, gctr, gctr_blocks, inc32, j0, nblocks, xor_bytes
+
+-- FIPS 197's Cipher gives 16 bytes, whatever its arguments.
+pub length-cipher_expanded : (rk b : List ℕ) → length (cipher_expanded rk b) ≡ 16
+unfolding cipher_expanded
+length-cipher_expanded rk b = refl
+
+pub length-xor_bytes : (a b : List ℕ) → length (xor_bytes a b) ≡ min (length a) (length b)
+length-xor_bytes [] b = grind
+length-xor_bytes (x ∷ xs) [] = grind
+length-xor_bytes (x ∷ xs) (y ∷ ys) = grind (length-xor_bytes xs ys)
+
+-- After n blocks, GCTR has min(16n, len(X)) bytes.
+pub length-gctr_blocks : (e : List ℕ → List ℕ) → ((b : List ℕ) → length (e b) ≡ 16)
+    → (icb x : List ℕ) (n : ℕ) → length (gctr_blocks e icb x n) ≡ min (16 * n) (length x)
+length-gctr_blocks e he icb x zero = grind
+length-gctr_blocks e he icb x (suc n) =
+  grind (length-gctr_blocks e he icb x n, lengths,
+    length-xor_bytes (take 16 (drop (16 * n) x)) (e (counter icb n)), he (counter icb n))
+
+-- GCTR's output is as long as its input, the partial last block included.
+pub length-gctr : (e : List ℕ → List ℕ) → ((b : List ℕ) → length (e b) ≡ 16)
+    → (icb x : List ℕ) → length (gctr e icb x) ≡ length x
+length-gctr e he icb x = grind (length-gctr_blocks e he icb x (nblocks x))
+
+pub get_or-xor_bytes : (a b : List ℕ) (j : ℕ) → j < length a → j < length b
+    → get_or (xor_bytes a b) j 0 ≡ bit_xor (get_or a j 0) (get_or b j 0)
+get_or-xor_bytes [] b j h1 h2 = absurd (omega h1)
+get_or-xor_bytes (x ∷ xs) [] j h1 h2 = absurd (omega h2)
+get_or-xor_bytes (x ∷ xs) (y ∷ ys) zero h1 h2 = refl
+get_or-xor_bytes (x ∷ xs) (y ∷ ys) (suc j) h1 h2 = get_or-xor_bytes xs ys j (omega h1) (omega h2)
+
+-- [m]_32 read back.
+pub of_big_endian-4 : (m : ℕ) → m < 2 ^ 32 → of_big_endian (big_endian 4 m) ≡ m
+of_big_endian-4 m h = omega h
+
+-- inc_32 of IV ‖ [c]_32 is IV ‖ [c + 1 mod 2^32]_32.
+pub inc32-is : (iv : List ℕ) (c : ℕ) → length iv ≡ 12 → c < 2 ^ 32
+    → inc32 (iv ++ big_endian 4 c) ≡ iv ++ big_endian 4 ((c + 1) % 2 ^ 32)
+inc32-is iv c hl hc =
+  let t12 : take 12 (iv ++ big_endian 4 c) ≡ iv = ap (λ k. take k (iv ++ big_endian 4 c)) (sym hl) ∙ take_left iv (big_endian 4 c) in
+  let d12 : drop 12 (iv ++ big_endian 4 c) ≡ big_endian 4 c = ap (λ k. drop k (iv ++ big_endian 4 c)) (sym hl) ∙ drop_left iv (big_endian 4 c) in
+  rw (t12, d12, of_big_endian-4 c hc) refl
+
+-- §7.1 steps 2 and 3: the first counter block of the data is inc_32(J0) = IV ‖ [2]_32.
+pub inc32-j0 : (iv : List ℕ) → length iv ≡ 12 → inc32 (j0 iv) ≡ iv ++ big_endian 4 2
+inc32-j0 iv hl = inc32-is iv 1 hl (omega)
+
+-- CB_{i+1} from IV ‖ [c]_32 is IV ‖ [c + i mod 2^32]_32.
+pub counter-is : (iv : List ℕ) (c i : ℕ) → length iv ≡ 12 → c < 2 ^ 32
+    → counter (iv ++ big_endian 4 c) i ≡ iv ++ big_endian 4 ((c + i) % 2 ^ 32)
+counter-is iv c zero hl hc = ap (λ k. iv ++ big_endian 4 k) (omega hc)
+counter-is iv c (suc i) hl hc =
+  ap inc32 (counter-is iv c i hl hc)
+    ∙ inc32-is iv ((c + i) % 2 ^ 32) hl (omega)
+    ∙ ap (λ k. iv ++ big_endian 4 k) (omega)
+
+-- Within §5.2.1.1's limits the data uses counters 2 to 2^32 − 1 and never wraps: a
+-- plaintext of at most 2^36 − 32 bytes has at most 2^32 − 2 blocks, and its last block, i =
+-- 2^32 − 3 counted from 0, has the counter 0xffffffff.
+pub nblocks-max : (n : ℕ) → n ≤ 2 ^ 36 - 32 → (n + 15) / 16 ≤ 2 ^ 32 - 2
+nblocks-max n h = omega h
+
+pub last-counter : (iv : List ℕ) → length iv ≡ 12
+    → counter (inc32 (j0 iv)) (2 ^ 32 - 3) ≡ iv ++ big_endian 4 (2 ^ 32 - 1)
+last-counter iv hl =
+  ap (λ cb. counter cb (2 ^ 32 - 3)) (inc32-j0 iv hl)
+    ∙ counter-is iv 2 (2 ^ 32 - 3) hl (omega)
+
+pub eq_bytes-refl : (a : List ℕ) → eq_bytes a a ≡ true
+eq_bytes-refl [] = refl
+eq_bytes-refl (x ∷ xs) = grind (eqb-eq-true_iff x x, eq_bytes-refl xs)
+
+pub eq_bytes-true : (a b : List ℕ) → eq_bytes a b ≡ true → a ≡ b
+eq_bytes-true [] [] h = refl
+eq_bytes-true [] (y ∷ ys) h = absurd (grind h)
+eq_bytes-true (x ∷ xs) [] h = absurd (grind h)
+eq_bytes-true (x ∷ xs) (y ∷ ys) h =
+  let both : (eqb x y ≡ true) × (eq_bytes xs ys ≡ true) = grind h in
+  grind ((eqb-eq-true_iff x y).0 both.0, eq_bytes-true xs ys both.1)
+
+-- §6.1: a block read as a number and written back, both ways, on 16-byte blocks.
+pub of_big_endian-16 : (v : ℕ) → v < 2 ^ 128 → of_big_endian (big_endian 16 v) ≡ v
+of_big_endian-16 v h = omega h
+
+pub big_endian-16 : (b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256 → b8 < 256 → b9 < 256 → b10 < 256 → b11 < 256 → b12 < 256 → b13 < 256 → b14 < 256 → b15 < 256
+    → big_endian 16 (of_big_endian [ b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 ]) ≡ [ b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 ]
+big_endian-16 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 = grind (h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15)
+
+-- §7.1 step 4: S ‖ 0^v is whole blocks, fewer than 16 bytes of zeros are added, and none to a
+-- string of whole blocks, so the AAD and the ciphertext are padded separately and an aligned
+-- one gains no block.
+pub length-pad : (s : List ℕ) → (length (pad s) ≡ 16 * nblocks s) × (16 * nblocks s < length s + 16)
+length-pad s = (grind (lengths), omega)
+
+pub pad-aligned : (s : List ℕ) → length s % 16 ≡ 0 → (pad s ≡ s) × (nblocks s ≡ length s / 16)
+unfolding replicate
+pad-aligned s h =
+  let z : 16 * nblocks s - length s ≡ 0 = omega h in
+  (ap (λ k. s ++ replicate k 0) z ∙ append-nil s, omega h)
+
+pub length-blocks_from : (x : List ℕ) (i n : ℕ) → length (blocks_from x i n) ≡ n
+length-blocks_from x i zero = refl
+length-blocks_from x i (suc n) = grind (length-blocks_from x (suc i) n)
+
+pub length-blocks : (s : List ℕ) → length (blocks s) ≡ nblocks s
+length-blocks s = length-blocks_from (pad s) 0 (nblocks s)
+
+-- §7.1 step 5: on inputs within §5.2.1.1's limits the length block is exact: each length in
+-- bits fits in 64 bits, so [len(A)]_64 ‖ [len(C)]_64 is 8·len(A)·2^64 + 8·len(C).
+pub len_block-exact : (la lc : ℕ) → la ≤ max_aad → lc ≤ max_text
+    → (8 * la < 2 ^ 64) × (8 * lc < 2 ^ 64) × (len_block la lc ≡ 8 * la * 2 ^ 64 + 8 * lc)
+len_block-exact la lc ha hc = (omega ha, omega hc, omega (ha, hc))

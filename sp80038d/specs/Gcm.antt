@@ -1,0 +1,206 @@
+-- NIST SP 800-38D (November 2007), "Recommendation for Block Cipher Modes of Operation:
+-- Galois/Counter Mode (GCM) and GMAC", for AES-256 with a 96-bit IV and a 128-bit tag.
+--
+-- This is the specification that the functional contracts of //gcm:aesgcm cite, and that the
+-- record-protection twin (//rfc9846/record) builds on. It is written from SP 800-38D; section
+-- and algorithm numbers are SP 800-38D's. The decomposition (be128 blocks, gf_shift, the
+-- steps of Algorithm 1, ghash_from, pad_blocks, len_block, hash_key, gctr, gcm_tag, gcm_seal,
+-- gcm_open) follows Verilith's `crates/aes/src/spec.rs` at 8dd0ab8 (MIT OR Apache-2.0,
+-- third_party/verilith/aes-spec.rs); its Verus text is not copied, and each definition below
+-- was checked against SP 800-38D itself.
+--
+-- Representation. A bit string of whole bytes is a `List ℕ` of numbers below 256, byte 0
+-- first. A 128-bit block is a number below 2^128 whose most significant bit is the block's bit 0
+-- (§6.1: bits are numbered from the left); `of_big_endian` and `big_endian 16` (rattle's
+-- core specs, Numbers/Bits.antt) convert between the two. The block cipher CIPH_K is a
+-- parameter `e : List ℕ → List ℕ` of the mode, as it is of SP 800-38D (§5.1); `seal` and
+-- `open` at the end instantiate it with FIPS 197's AES-256 (//fips197).
+--
+-- Narrowings, all inside what TLS 1.3 uses: IVs of 96 bits only (§7.1 step 2, first case,
+-- J0 = IV ‖ 0^31 ‖ 1; the type of the code's IV is [u8; 12]), tags of 128 bits only (t = 128,
+-- so MSB_t is the whole block), lengths in whole bytes. §5.2.1.1's limits are in the outcome:
+-- `seal` is `none` for a plaintext above 2^39 − 256 bits (2^36 − 32 bytes) or AAD above
+-- 2^64 − 1 bits (2^61 − 1 bytes); `open` (GCM-AD, §7.2 step 1) likewise for a ciphertext above
+-- 2^36 − 32 bytes (a sealed input above 2^36 − 16 bytes) or such AAD, and for an input shorter
+-- than the tag. Verilith's gcm_seal leaves the limits to a separate predicate; here they are
+-- part of the result, as the frozen contract asks.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.fips197.specs.Aes use cipher_expanded, expanded
+
+-- ── Loops ───────────────────────────────────────────────────────────────────────────────────
+
+-- repeati n f a applies f 0, f 1, …, f (n − 1) in turn: the "for i = 0, …, n − 1" of the
+-- algorithms below.
+abbrev pub repeati {ℓ} : {A : Type ℓ} → ℕ → (ℕ → A → A) → A → A
+repeati zero f a = a
+repeati (suc n) f a = f n (repeati n f a)
+
+-- ── §6.3: multiplication in GF(2^128), Algorithm 1 ─────────────────────────────────────────
+
+-- R = 11100001 ‖ 0^120 (Algorithm 1, step 1).
+abbrev pub R : ℕ
+R = 225 * 2 ^ 120
+
+-- x_i, bit i of the block X (bit 0 the leftmost, the most significant).
+abbrev pub bit : ℕ → ℕ → ℕ
+bit x i = x / 2 ^ (127 - i) % 2
+
+-- Step 3's V_{i+1}: V_i >> 1 if LSB_1(V_i) = 0, else (V_i >> 1) ⊕ R. LSB_1(V) is bit 127 of
+-- the block, the least significant bit of the number; ">> 1" moves every bit one place to the
+-- right, which on the number is division by 2.
+abbrev pub gf_shift : ℕ → ℕ
+gf_shift v = cond (eqb (v % 2) 0) (v / 2) (bit_xor (v / 2) R)
+
+-- Step 3 for i: (Z_i, V_i) ↦ (Z_{i+1}, V_{i+1}), Z_{i+1} = Z_i if x_i = 0, else Z_i ⊕ V_i.
+abbrev pub gf_step : ℕ → ℕ → ℕ × ℕ → ℕ × ℕ
+gf_step x i zv = (cond (eqb (bit x i) 0) zv.0 (bit_xor zv.0 zv.1), gf_shift zv.1)
+
+-- X • Y = Z_128, from Z_0 = 0^128 and V_0 = Y (steps 2 and 4).
+abbrev pub gf_mul : ℕ → ℕ → ℕ
+gf_mul x y = (repeati 128 (gf_step x) (0, y)).0
+
+-- ── §6.4: GHASH, Algorithm 2 ───────────────────────────────────────────────────────────────
+
+-- Y_m of Algorithm 2 over the blocks X_1, …, X_m, started from Y = y: Y_i = (Y_{i−1} ⊕ X_i) • H.
+abbrev pub ghash_from : ℕ → ℕ → List ℕ → ℕ
+ghash_from h y [] = y
+ghash_from h y (x ∷ xs) = ghash_from h (gf_mul (bit_xor y x) h) xs
+
+-- GHASH_H(X_1 ‖ … ‖ X_m) = Y_m, with Y_0 = 0^128 (steps 2 and 3).
+abbrev pub ghash : ℕ → List ℕ → ℕ
+ghash h xs = ghash_from h 0 xs
+
+-- ── §6.2 and §6.5: incrementing, and GCTR, Algorithm 3 ─────────────────────────────────────
+
+-- inc_32(X) = MSB_96(X) ‖ [int(LSB_32(X)) + 1 mod 2^32]_32, on a 16-byte block.
+abbrev pub inc32 : List ℕ → List ℕ
+inc32 x = take 12 x ++ big_endian 4 ((of_big_endian (drop 12 x) + 1) % 2 ^ 32)
+
+-- n = ⌈len(X)/128⌉, in bytes: the number of blocks of X, the last one possibly partial.
+abbrev pub nblocks : List ℕ → ℕ
+nblocks s = (length s + 15) / 16
+
+-- X ⊕ Y on two byte strings, as long as the shorter.
+abbrev pub xor_bytes : List ℕ → List ℕ → List ℕ
+xor_bytes [] _ = []
+xor_bytes (x ∷ xs) [] = []
+xor_bytes (x ∷ xs) (y ∷ ys) = bit_xor x y ∷ xor_bytes xs ys
+
+-- CB_{i+1}: CB_1 = ICB, CB_{j} = inc_32(CB_{j−1}) (Algorithm 3, steps 4 and 5).
+abbrev pub counter : List ℕ → ℕ → List ℕ
+counter icb i = repeati i (λ k cb. inc32 cb) icb
+
+-- Y_1 ‖ … ‖ Y_n of Algorithm 3 after n blocks: block i + 1 of X is bytes 16i to 16i + 15 (or
+-- fewer, for X_n*), and Y_{i+1} = X_{i+1} ⊕ CIPH_K(CB_{i+1}) (steps 6 and 7; for a partial
+-- X_n*, ⊕ with the shorter string is ⊕ with MSB_len(X_n*)(CIPH_K(CB_n))).
+abbrev pub gctr_blocks : (List ℕ → List ℕ) → List ℕ → List ℕ → ℕ → List ℕ
+gctr_blocks e icb x zero = []
+gctr_blocks e icb x (suc n) =
+    gctr_blocks e icb x n ++ xor_bytes (take 16 (drop (16 * n) x)) (e (counter icb n))
+
+-- GCTR_K(ICB, X) (step 1: the empty string for an empty X; step 8: Y).
+abbrev pub gctr : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+gctr e icb x = gctr_blocks e icb x (nblocks x)
+
+-- ── §7.1: GCM-AE, Algorithm 4 ──────────────────────────────────────────────────────────────
+
+-- Step 1: H = CIPH_K(0^128), as a block.
+abbrev pub hash_subkey : (List ℕ → List ℕ) → ℕ
+hash_subkey e = of_big_endian (e (replicate 16 0))
+
+-- Step 2, for len(IV) = 96: J0 = IV ‖ 0^31 ‖ 1.
+abbrev pub j0 : List ℕ → List ℕ
+j0 iv = iv ++ [ 0, 0, 0, 1 ]
+
+-- S ‖ 0^v, v = 128·⌈len(S)/128⌉ − len(S), in bytes (step 4's u and v).
+abbrev pub pad : List ℕ → List ℕ
+pad s = s ++ replicate (16 * nblocks s - length s) 0
+
+-- Block i (from 0) of a string of whole blocks, as a number.
+abbrev pub block : List ℕ → ℕ → ℕ
+block x i = of_big_endian (take 16 (drop (16 * i) x))
+
+abbrev pub blocks_from : List ℕ → ℕ → ℕ → List ℕ
+blocks_from x i zero = []
+blocks_from x i (suc n) = block x i ∷ blocks_from x (suc i) n
+
+-- The blocks of S ‖ 0^v.
+abbrev pub blocks : List ℕ → List ℕ
+blocks s = blocks_from (pad s) 0 (nblocks s)
+
+-- [len(A)]_64 ‖ [len(C)]_64 as a block: the lengths in bits, each in 64 bits.
+abbrev pub len_block : ℕ → ℕ → ℕ
+len_block a c = ((8 * a) % (2 ^ 64)) * (2 ^ 64) + (8 * c) % (2 ^ 64)
+
+-- Step 5's GHASH input A ‖ 0^v ‖ C ‖ 0^u ‖ [len(A)]_64 ‖ [len(C)]_64, as its blocks: each
+-- of the three parts is whole blocks, so its blocks follow one another.
+abbrev pub ghash_input : List ℕ → List ℕ → List ℕ
+ghash_input a c = blocks a ++ (blocks c ++ [ len_block (length a) (length c) ])
+
+-- Steps 5 and 6: S = GHASH_H(…), T = MSB_t(GCTR_K(J0, S)), t = 128.
+abbrev pub tag_with : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ
+tag_with e iv a c = gctr e (j0 iv) (big_endian 16 (ghash (hash_subkey e) (ghash_input a c)))
+
+-- Step 3: C = GCTR_K(inc_32(J0), P). (§7.2 step 3 is the same with C for P.)
+abbrev pub ctr_with : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+ctr_with e iv p = gctr e (inc32 (j0 iv)) p
+
+-- Step 7: (C, T), as C ‖ T.
+abbrev pub gcm_ae : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ
+gcm_ae e iv a p = ctr_with e iv p ++ tag_with e iv a (ctr_with e iv p)
+
+-- ── §7.2: GCM-AD, Algorithm 5 ──────────────────────────────────────────────────────────────
+
+-- Equality of two byte strings, as a test.
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes [] (y ∷ ys) = false
+eq_bytes (x ∷ xs) [] = false
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+
+-- Steps 2 to 8 on C and T: P if T = T', else FAIL (none).
+abbrev pub gcm_ad : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ → Option (List ℕ)
+gcm_ad e iv a c t = cond (eq_bytes t (tag_with e iv a c)) (some (ctr_with e iv c)) none
+
+-- ── §5.2.1.1: the limits, in bytes ─────────────────────────────────────────────────────────
+
+-- len(P) ≤ 2^39 − 256 bits.
+abbrev pub max_text : ℕ
+max_text = 2 ^ 36 - 32
+
+-- len(A) ≤ 2^64 − 1 bits: at most 2^61 − 1 whole bytes.
+abbrev pub max_aad : ℕ
+max_aad = 2 ^ 61 - 1
+
+-- ── AES-256-GCM: the mode over FIPS 197's AES-256 ──────────────────────────────────────────
+
+-- CIPH_K for a 32-byte key: FIPS 197's Cipher over the expanded key (fips197's `cipher key`,
+-- which is `cipher_expanded (expanded key)` by its definition).
+abbrev pub ciph : List ℕ → List ℕ → List ℕ
+ciph key = cipher_expanded (expanded key)
+
+-- The tag T of §7.1 step 6 for this key, IV, AAD and ciphertext.
+abbrev pub tag : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+tag key iv a c = tag_with (ciph key) iv a c
+
+-- GCM-AE_K(IV, P, A) as C ‖ T, or none beyond §5.2.1.1's limits.
+abbrev pub seal : List ℕ → List ℕ → List ℕ → List ℕ → Option (List ℕ)
+seal key iv a p =
+    cond (leb (length p) max_text && leb (length a) max_aad) (some (gcm_ae (ciph key) iv a p)) none
+
+-- GCM-AD_K(IV, C, T, A) on the sealed input C ‖ T: none (FAIL) if it is shorter than a tag,
+-- if C or A is beyond §5.2.1.1's limits (step 1), or if T is not the tag of C (step 8);
+-- else P.
+abbrev pub «open» : List ℕ → List ℕ → List ℕ → List ℕ → Option (List ℕ)
+«open» key iv a ct =
+    cond (ltb (length ct) 16) none
+      (cond (leb (length ct) (max_text + 16) && leb (length a) max_aad)
+        (gcm_ad (ciph key) iv a (take (length ct - 16) ct) (drop (length ct - 16) ct))
+        none)
