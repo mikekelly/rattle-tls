@@ -324,3 +324,25 @@ vstate-step P f f' m m' a a' v h =
         ]
     | inr c ↦ inr c
     ]
+
+
+-- The record-level operations add no application data.
+pub fail-appdata : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → appdata (fail c code send acts).1 ≡ appdata acts
+fail-appdata c code send acts = grind (appdata-app acts (Fail code ∷ []), append-nil)
+
+pub queue_close-appdata : (c : Conn) (acts : List Action) → appdata (queue_close c acts).1 ≡ appdata acts
+queue_close-appdata c acts = grind (fail-appdata (accept_alert c 1 0).0 80 false acts)
+
+pub accept_alert-read : (c : Conn) (l d : ℕ) → (accept_alert c l d).0.read ≡ c.read
+accept_alert-read c l d =
+    elim (opt-cases c.write) [
+      inl n ↦ grind (n)
+    | inr w ↦ elim (res-cases (seal_step w.0 21 (l ∷ d ∷ []) 0).1) [
+        inl ok ↦ grind (w.1, ok.1)
+      | inr er ↦ grind (w.1, er.1)
+      ]
+    ]
+
+pub queue_close-read : (c : Conn) (acts : List Action) → running (queue_close c acts).0 ≡ true → (queue_close c acts).0.read ≡ c.read
+queue_close-read c acts h =
+    grind (h, accept_alert-status c 1 0, accept_alert-read c 1 0, fail-stop (accept_alert c 1 0).0 80 false acts)

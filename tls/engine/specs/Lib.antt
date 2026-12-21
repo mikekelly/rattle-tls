@@ -897,3 +897,30 @@ ReadOk conn m = elim m [ C c ↦ ReadC conn c.phase c.hs c.app | S s ↦ ReadS c
 -- c' keeps c's read epoch: if c' is running, so was c, under the same read key and IV.
 abbrev pub RKeeps : Conn → Conn → Type 0
 RKeeps c c' = c'.status ≡ SRunning → (c.status ≡ SRunning) × (keys_of c'.read ≡ keys_of c.read)
+
+
+-- ── HIST: I3 (3), the delivered stream is the admitted plaintexts ───────────────────────
+
+-- What a record's item delivers to the application: an application_data record's plaintext
+-- (stage 1 admits it only connected, with no handshake message partly held; §4.8).
+abbrev pub admitted : RItem → List ℕ
+admitted (RHandshake _) = []
+admitted (RAlert _) = []
+admitted (RAppData d) = d
+admitted RNothing = []
+admitted (RFail _) = []
+
+abbrev pub cat : List (List ℕ) → List ℕ
+cat [] = []
+cat (x ∷ xs) = x ++ cat xs
+
+-- Records rs read in turn by stage 1 of a connected engine (no CCS window; `partial` is each
+-- record's own: whether a handshake message was partly held), from the read epoch r: each
+-- record is its 5-byte header h and its body, D1's open threads the epoch (key, IV, sequence
+-- number) from one to the next, and d is the concatenation of the plaintexts they admitted.
+abbrev pub Reads : Option State → List (List ℕ) → Option State → List ℕ → Type 0
+Reads r [] r' d = (r' ≡ r) × (d ≡ [])
+Reads r (x ∷ xs) r' d =
+    (h : List ℕ) × (body : List ℕ) × (x ≡ h ++ body) × (length h ≡ 5) × (p : Bool) × (d2 : List ℕ)
+    × (d ≡ admitted (open_record r h body false true p).1 ++ d2)
+    × Reads (open_record r h body false true p).0 xs r' d2

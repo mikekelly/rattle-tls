@@ -16,7 +16,7 @@ from Rattle.rfc9846record.specs.Record use State, fragments, nonce
 from Rattle.rfc9846record.specs.Protect use open_step, aead_open
 from Rattle.tls_engine.specs use ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
 from Rattle.tls_accept_spec.specs.Accept use AwaitFinished
-from native.List use drop
+from native.List use drop, get_elem?
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
 from Rattle.tls_hscrypto.specs use ApSecrets
@@ -215,3 +215,13 @@ open_step-keeps s h b =
       inl n ↦ (grind (n), grind (n))
     | inr t ↦ (grind (t.1), grind (t.1))
     ]
+
+-- A list whose first five elements are a … e is those five followed by the rest.
+pub five-split : (l : List ℕ) (a b c d e : ℕ) → get_elem? l 0 ≡ Some a → get_elem? l 1 ≡ Some b → get_elem? l 2 ≡ Some c
+    → get_elem? l 3 ≡ Some d → get_elem? l 4 ≡ Some e → l ≡ (a ∷ b ∷ c ∷ d ∷ e ∷ []) ++ drop 5 l
+five-split [] a b c d e h0 h1 h2 h3 h4 = absurd (cc h0)
+five-split (x0 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h1)
+five-split (x0 ∷ x1 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h2)
+five-split (x0 ∷ x1 ∷ x2 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h3)
+five-split (x0 ∷ x1 ∷ x2 ∷ x3 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h4)
+five-split (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ r) a b c d e h0 h1 h2 h3 h4 = grind (h0, h1, h2, h3, h4)

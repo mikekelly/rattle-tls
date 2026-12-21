@@ -610,7 +610,9 @@ impl Engine {
         }
     }
 
-    fn connected(&self) -> bool {
+    fn connected(&self) -> bool
+        ensures { (result ≡ true) ↔ (specs.mphase self.now.m ≡ acc.Connected) }
+    {
         match self.phase() {
             Phase::Connected => true,
             _ => false,
@@ -619,7 +621,9 @@ impl Engine {
 
     /// §4.8: a dummy CCS is dropped after the first ClientHello and before the peer's
     /// Finished.
-    fn ccs_window(&self) -> bool {
+    fn ccs_window(&self) -> bool
+        ensures { specs.mphase self.now.m ≡ acc.Connected → result ≡ false }
+    {
         match self.phase() {
             Phase::AwaitClientHello => false,
             Phase::Connected => false,
@@ -794,6 +798,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         let was = self.conn.running();
         self.conn.queue_close(actions);
@@ -824,6 +832,10 @@ impl Engine {
         ensures acct { specs.Acct (λ x. x ≡ specs.failure origin code) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures records { sp.running self.old.conn ≡ true → self.new.failure ≡ Some (specs.failure origin code) }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         if self.conn.running() {
             self.failure = Some(Failure { origin, alert: code });
@@ -840,6 +852,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         match v {
             Verdict::Go => {}
@@ -892,6 +908,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct (specs.AlertFailure desc) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -924,6 +944,14 @@ impl Engine {
         ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
+        // HIST, I3 (3): in Connected after the completion, a record's item adds exactly its admitted
+        // plaintext to the delivered stream, and a running engine keeps its read epoch and phase.
+        ensures app {
+            specs.mphase self.old.m ≡ acc.Connected → self.old.conn.complete ≡ true
+            → (specs.appdata actions.new ≡ specs.appdata actions.old ++ specs.admitted item)
+              × (sp.running self.new.conn ≡ true
+                 → (self.new.conn.read ≡ self.old.conn.read) × (specs.mphase self.new.m ≡ acc.Connected))
+        }
     {
         match item {
             Item::Handshake(f) => {
@@ -1013,9 +1041,17 @@ impl Engine {
     /// Stage 1 for one whole record (§4.8): plaintext rules and the CCS drop, or the outer
     /// type, deprotection and the inner type.
     fn open(&mut self, record: &[u8]) -> Item
+        requires { 5 ≤ length record.now }
         ensures same { self.new.m ≡ self.old.m }
         ensures done { self.new.conn.complete ≡ self.old.conn.complete }
         ensures status { (self.new.conn.status ≡ self.old.conn.status) × (self.new.failure ≡ self.old.failure) }
+        // HIST: in Connected, exactly the twin's stage 1 (no CCS window, connected) on the record's
+        // header and body, for whether a handshake message is partly held.
+        ensures twin {
+            specs.mphase self.old.m ≡ acc.Connected
+            → (h : List ℕ) × (body : List ℕ) × (record.now ≡ h ++ body) × (length h ≡ 5) × (p : Bool)
+              × ((self.new.conn.read, result) ≡ specs.open_record self.old.conn.read h body false true p)
+        }
     {
         if record.len() < 5 {
             return Item::Fail(Verdict::Silent(80));
@@ -1042,6 +1078,11 @@ impl Engine {
         ensures acct { specs.Acct specs.HandshakeFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old)
+            × (specs.mphase self.old.m ≡ acc.Connected
+               → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
+        }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -1098,6 +1139,11 @@ impl Engine {
             self.old.conn.complete ≡ false → self.new.conn.complete ≡ true
             → (specs.fails actions.new ≡ specs.fails actions.old) × (result ≡ false)
         }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old)
+            × (specs.mphase self.old.m ≡ acc.Connected
+               → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
+        }
     {
         match done {
             None => return false,
@@ -1137,6 +1183,11 @@ impl Engine {
         }
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → result ≡ Go }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old)
+            × (specs.mphase self.old.m ≡ acc.Connected
+               → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
+        }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -1482,6 +1533,10 @@ fn client_message(
         ⊎ ((c.old.validated ≡ false) × (c.new.validated ≡ true) × (c.new.validated_at ≡ now))
     }
     ensures clean { conn.old.complete ≡ false → conn.new.complete ≡ true → result ≡ Go }
+    ensures quietd {
+        (specs.appdata actions.new ≡ specs.appdata actions.old)
+        × (c.old.phase ≡ acc.Connected → (c.new.phase ≡ acc.Connected) × (conn.new.read ≡ conn.old.read))
+    }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1709,6 +1764,10 @@ fn server_message(
     ensures order { specs.apps actions.new ≡ specs.apps actions.old }
     ensures quiet { (conn.new.status ≡ conn.old.status) × (specs.fails actions.new ≡ specs.fails actions.old) }
     ensures clean { conn.old.complete ≡ false → conn.new.complete ≡ true → result ≡ Go }
+    ensures quietd {
+        (specs.appdata actions.new ≡ specs.appdata actions.old)
+        × (s.old.phase ≡ acc.Connected → (s.new.phase ≡ acc.Connected) × (conn.new.read ≡ conn.old.read))
+    }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);

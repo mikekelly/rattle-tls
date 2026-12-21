@@ -13,10 +13,11 @@ from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
 from Rattle.tls_engine.crate.needs use impl-Client-new-invariant_of-result-2-goal, client_message-returns-in-Err-14-clause-hist-goal
-from Rattle.tls_engine.specs.Lemmas.Hist use read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
+from Rattle.tls_engine.specs.Lemmas.Hist use five-split, read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
 from Rattle.tls_engine.specs use RKeeps, CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
 from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
+from Rattle.tls_engine.crate.needs use impl-Engine-open-returns-clause-twin-goal
 from Rattle.tls_engine.crate.needs use impl-Engine-apply-returns-clause-acct-goal, impl-Engine-on_message-returns-in-Fatal-clause-acct-goal
 from Rattle.tls_engine.specs use FailOp, InputFailure, MessageFailure, HandshakeFailure, AlertFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
 from Rattle.tls_engine_spec.specs.Conn use running
@@ -57,7 +58,7 @@ from Rattle.tls_engine.specs.Lemmas.Account use
     fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, acct-trans,
     acct-weaken, acct-frame, acct-is, failop-is, failop-trans, failop-weaken, failop-keeps, fail-stop, fail-idle, completed-idle,
     completed-live, completed-stop, queue_close-idle, queue_close-live, queue_close-stop, app_send-idle, app_send-live,
-    app_send-stop, app_send-consumed, some-none, alert-input, message-input, handshake-input, message-handshake
+    app_send-stop, app_send-consumed, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, some-none, alert-input, message-input, handshake-input, message-handshake
 
 -- The engine's write-epoch invariant survives every record-level operation that keeps the
 -- write epoch (Rattle.tls_engine_spec.specs.Lemmas.Keys).
@@ -880,6 +881,20 @@ client_message-returns-in-Err-14-clause-hist known =
          grind (append-nil, known.verify_finished_message.ensures.kept known.in-Err-verify_finished_message.field-0
                   known.in-Err-verify_finished_message.is), λ v. (v, refl))) h)
 
+-- ── HIST: stage 1 in Connected is the twin's ─────────────────────────────────────────────
+
+pub impl-Engine-open-returns-clause-twin {𝓁} : impl-Engine-open-returns-clause-twin-goal {𝓁}
+impl-Engine-open-returns-clause-twin known = λ cn.
+    let bd : known.index-body.result.now ≡ drop 5 known.args.record.now = grind (known.index-body.ensures.value) in
+    let w : known.ccs_window-window.result ≡ false = known.ccs_window-window.ensures.value cn in
+    let c : known.connected-connected.result ≡ true = known.connected-connected.ensures.value.1 cn in
+    let hd : List ℕ = known.element-record.value ∷ (known.element-record-2.value ∷ (known.element-record-3.value ∷ (known.element-record-4.value ∷ (known.element-record-5.value ∷ [])))) in
+    (hd, known.index-body.result.now,
+     rw bd (five-split known.args.record.now _ _ _ _ _ known.element-record.is known.element-record-2.is
+              known.element-record-3.is known.element-record-4.is known.element-record-5.is),
+     refl, known.partial-partial.result,
+     rw known.end-self (grind (known.open_record.ensures.value, w, c, known.fields_of-self-conn.is)))
+
 -- ── M6: who decided a failure (F-CR9) ────────────────────────────────────────────────────
 
 pub impl-Engine-apply-returns-clause-acct {𝓁} : impl-Engine-apply-returns-clause-acct-goal {𝓁}
@@ -1218,4 +1233,4 @@ pub server-config-run : (m0 : Machine) (k : ServerConfig) (ss : List (List Actio
     → StepsOk m0 ss → CfgIs m0 k → CfgIs (final m0 ss) k
 server-config-run m0 k ss h c = cfgis-ext m0 (final m0 ss) k (run-extends m0 ss h) c
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps)
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read)

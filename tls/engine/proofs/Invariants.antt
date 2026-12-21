@@ -5,6 +5,7 @@ from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, impl-Engine-
 from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌, ◌+◌, ◌%◌, true, false
 use Rattle.tls_engine_spec.specs.Conn as sp
 use Rattle.tls_engine.specs as es
+from Rattle.tls_accept_spec.specs.Accept use Connected
 
 abbrev pub conn-plain_all {𝓁} : conn-plain_all-given {𝓁, _}
 conn-plain_all = record {
@@ -31,7 +32,10 @@ impl-Engine-handshake = record {
     × (es.fails now.actions.old ≡ es.fails now.args.actions.old)
     × (es.mrefused now.self.old.m ≡ es.mrefused now.args.self.old.m)
     × es.VTime now.args.now now.args.self.old.m now.self.old.m
-    × (now.self.old.conn.complete ≡ now.args.self.old.conn.complete);
+    × (now.self.old.conn.complete ≡ now.args.self.old.conn.complete)
+    × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old)
+    × (es.mphase now.args.self.old.m ≡ Connected
+       → (es.mphase now.self.old.m ≡ Connected) × (now.self.old.conn.read ≡ now.args.self.old.conn.read));
 }
 
 abbrev pub impl-Engine-input {𝓁} : impl-Engine-input-given {𝓁, _}
