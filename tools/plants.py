@@ -126,6 +126,15 @@ PLANTS = [
      "            if !was && self.conn.complete {\n                self.fail(80, false, FailOrigin::Local, actions);\n                return;", "//tls/engine:tls_engine"),
     ("HIST-client-group-const", "The client's group from the constant 0x11EC instead of the ServerHello (D2's neither plant)", "tls/engine/src/lib.rt",
      "            c.group = group;", "            c.group = 0x11EC;", "//tls/engine:tls_engine"),
+    # ── HIST, the server mirror ──────────────────────────────────────────────────────────────
+    ("HIST-server-cv-index", "The server's CertificateVerify index 1 instead of its log entry's", "tls/engine/src/lib.rt",
+     "            s.cv_index = auth.cv_index;", "            s.cv_index = 1;", "//tls/engine:tls_engine"),
+    ("HIST-server-sni-config", "The server facts' SNI from the configured name instead of the accepted ClientHello's", "tls/engine/src/lib.rt",
+     "                sni: copy(s.sni.as_slice()),", "                sni: copy(s.cfg.name.as_slice()),", "//tls/engine:tls_engine"),
+    ("HIST-server-alpn-const", "The server state's ALPN from the constant http/1.1 (D2's neither plant)", "tls/engine/src/lib.rt",
+     "            s.alpn = protocol;", "            s.alpn = copy(b\"http/1.1\");", "//tls/engine:tls_engine"),
+    ("HIST-server-cvscheme-const", "The server state's CertificateVerify scheme from the constant 0x0905 (D2's neither plant)", "tls/engine/src/lib.rt",
+     "            s.cv_scheme = cv_scheme;", "            s.cv_scheme = 0x0905;", "//tls/engine:tls_engine"),
 ]
 
 
