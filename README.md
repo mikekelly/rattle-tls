@@ -57,11 +57,19 @@ qualification.
   stage or message, the peer's alert, the transport's EOF, or a local failure) and that the
   step recording it emits exactly that one `Fail`; the client's validation refusal and the
   failure it reports; what a step consumes of its event; the application byte counts.
-- **Open.** The I3 theorems against an exact twin of `step` over concrete traces; the server
-  mirror over runs; the outbound queue's correspondence; and what `CFacts` does not say (the
-  provenance of the facts' CertificateVerify scheme, certificate scheme, ALPN and SNI, one common
-  transcript decomposition, a validation time that is not existential, and the link from the
-  transcript to the consumed input bytes).
+- **Proved, the client's history (HIST).** Every completion's facts over one transcript
+  decomposition, ClientHello through client Finished, and one exact log (`CFacts2`): each field's
+  provenance, the handshake and application secrets as those of exactly that transcript, the
+  validation at the `now` of the step that validated; no step both completes and fails. The read
+  and write epochs' keys; the delivered stream as the admitted plaintexts of the records
+  consumed, read in turn from the read epoch, per step and over runs (I3 (3)); an accepted
+  `AppSend` sealed in order under the write epoch (I3 (4)). Over runs whose step relation is
+  `step`'s contract.
+- **Open.** An exact functional twin of `step`; the link from the consumed wire input to the
+  handshake messages of the transcript (it is proved for the records after the completion); the
+  server's history over one decomposition (its state invariants are proved, and its
+  `SignOk` prefix is not shown to be the transcript through Certificate); the outbound queue's
+  correspondence for the handshake flights.
 - **Reviewed.** That the twins say what the standards say
   ([docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md)), and that the matrix twin says what the plan says.
   Independent reviews by Astra 6.3 (GPT-6.3) and their dispositions are in

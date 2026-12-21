@@ -377,3 +377,23 @@ signature (no review round; the programme's next independent review covers it):
 
 Plants (`tools/plants.py`, ids `M6-*`, in a disposable worktree): see
 [plants/README.md](plants/README.md).
+
+## 21. Roadmap item 9 (HIST): the client's history, I3 (3) and (4), 21 December 2026
+
+Roadmap item 9 asked for R-TLS-HIST and the rest of R-APP (rattle-http THEOREM.md, "Open
+implementation refinements"). Done additively on top of `roadmap-m6` (no review round):
+
+- **One transcript decomposition** for the client (`CHist`, a `ClientState` invariant; `CFacts2`
+  in `Pm`), with every completion fact's provenance, the secrets of exactly that transcript, the
+  log exactly validation's entries and the CertificateVerify's, and the named validation time
+  (`VTime`, `validated-run`). Failure paths that grew the transcript or log now leave the
+  handshake phases (`AwaitClientHello`), and a ServerHello to a client without a ClientHello is
+  refused (80); neither is observable on the wire.
+- **No completion in a failing step** (`clean`), both roles.
+- **I3 (4)**: the read epoch's key (`ReadOk`), fresh at the completion (`FreshRead`), and an
+  accepted `AppSend` sealed in order under the write epoch (`Sealed`).
+- **I3 (3)**: per step (`Admits`, `EvAdmits`) and over runs (`admits-run`), the delivered stream
+  is the admitted plaintexts of the records consumed after the completion, read in turn from the
+  read epoch.
+- Still open: the functional step twin; the wire link for the handshake messages; the server's
+  history over one decomposition and the flights' queue correspondence (CLAIMS.md).
