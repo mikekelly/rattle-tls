@@ -40,6 +40,13 @@
 //!   `ServerConfig`'s: `specs.ConfigOk`.
 //! - `deliver` (the only `AppData` emitter) requires `Connected` and `HandshakeComplete`
 //!   emitted; `set_read` (the only read-key change) requires the end-of-record flag.
+//! - HIST (roadmap item 9): `ClientState`'s `hist` (`specs.CHist`) and `ServerState`'s `shist`
+//!   (`specs.SHist`) hold each role's handshake over one decomposition of its transcript and
+//!   log; `Pm` asks the completion facts over it (`specs.CFacts2`, `specs.SFacts2`); `step`
+//!   ensures the validation time is the validating step's `now` (`validated`), no completion in a
+//!   failing step (`clean`), the read epoch fresh under the peer's application key at completion
+//!   (`fresh`), the delivered stream the admitted plaintexts of the records consumed (`admitted`),
+//!   and an accepted `AppSend` sealed in order under the write epoch (`sends`).
 //!
 //! Source-level shape: no branch or index depends on secret data here; the branches are on
 //! public lengths, record and message types, the providers' verdicts and the log's length.

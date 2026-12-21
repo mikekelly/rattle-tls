@@ -70,6 +70,14 @@ contracts are as they were), and the engines gained M6's accessors and contracts
 `tools/test-all` passes all fourteen commands with the counts below (OpenSSL 3.5.5,
 `cryptography` 46.0.5). Rattle's `core` and `std` came from the programme's shared disk cache.
 
+After roadmap item 9 (HIST, tags `roadmap-hist-client` and `roadmap-hist-server`, 21 December
+2026), `bazel build //...` passes with no axiom, the driver `tlscli` (and `tlscli.verdict`) has
+SHA-256 `27b1d5de99821206dcbf661e0399f6e4e3294048b9659a1b3c0c0a45bde292db`, and `tools/test-all`
+passes all fourteen commands with the counts below. The engines' observable behaviour is
+unchanged: HIST added contracts, invariants and three guards on paths no test or peer reaches
+(a ServerHello to a client with no ClientHello is refused with 80; failure paths after the
+transcript or log grew leave the handshake phases, which the end of the step does anyway).
+
 ## D1 tests
 
 The tests are (each runs as `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; counts as of the
