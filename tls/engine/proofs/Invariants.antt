@@ -49,7 +49,8 @@ impl-Engine-input = record {
     × (now.pos ≤ length now.b.now)
     × es.VTime now.args.now now.args.self.old.m now.self.old.m
     × (sp.running now.args.self.old.conn ≡ false → sp.running now.self.old.conn ≡ false)
-    × es.Admits now.args.self.old.conn now.args.self.old.m now.self.old.conn now.self.old.m now.args.actions.old now.actions.old now.pos now.b.now;
+    × es.Admits now.args.self.old.conn now.args.self.old.m now.self.old.conn now.self.old.m now.args.actions.old now.actions.old now.pos now.b.now
+    × (sp.running now.args.self.old.conn ≡ false → (now.pos ≡ 0) × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old));
 }
 
 abbrev pub app_bytes {𝓁} : app_bytes-given {𝓁, _}

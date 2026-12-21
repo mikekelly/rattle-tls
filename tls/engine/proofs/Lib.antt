@@ -1281,7 +1281,8 @@ impl-Engine-input-records-preserved known =
         grind (cat-snoc pv.0 known.index.result.now, pv.3, rest, rec, known.pos.is, take-add),
         rw ex (reads-snoc known.args.self.old.conn.read pv.1 pv.0 pv.2 known.index.result.now tw.0 tw.1 tw.4 pv.4 tw.2 tw.3),
         grind (ap.0, pv.5, append_assoc),
-        λ r2. let a1 = ap.1 r2 in (grind (a1.0, rd), a1.1)))
+        λ r2. let a1 = ap.1 r2 in (grind (a1.0, rd), a1.1)),
+     λ r. absurd (grind (I.8 r, run0)))
 
 pub impl-Engine-step-returns-clause-admitted {𝓁} : impl-Engine-step-returns-clause-admitted-goal {𝓁}
 impl-Engine-step-returns-clause-admitted known =

@@ -12,12 +12,12 @@ from RattleGenerated.Prelude use ⊤, length
 from Rattle.tls_engine_spec.specs.Conn use running as sp_running
 from Rattle.tls_engine_spec.specs.Conn use Conn, Action, accept, app_send, seal_all, MAX_FRAGMENT, keys_of
 from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases
-from Rattle.tls_engine.specs.Lemmas.Account use accept-status
+from Rattle.tls_engine.specs.Lemmas.Account use accept-status, appdata-app
 from Rattle.rfc9846record.specs.Record use State, fragments, nonce
 from Rattle.rfc9846record.specs.Protect use open_step, aead_open
 from Rattle.tls_engine.specs use EvAdmits, Admits, Event, ENetInput, ENetEof, ENetWriteCompleted, EAppSend, EAppClose, mphase, appdata, Reads, admitted, cat, open_record, ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
 from Rattle.tls_accept_spec.specs.Accept use AwaitFinished, Connected
-from native.List use drop, get_elem?
+from native.List use drop, get_elem?, take
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
 from Rattle.tls_hscrypto.specs use ApSecrets
@@ -278,3 +278,86 @@ evadmits-frame (EAppSend b) c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr 
     (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
 evadmits-frame EAppClose c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
     (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
+
+-- ── I3 (3) over a run ────────────────────────────────────────────────────────────────────
+
+-- A run of steps, each its event, consumption, actions and the connection and machine it ends
+-- with, related as every `Client::step` and `Server::step` guarantees (`admitted`, `dead`,
+-- `once`'s monotone completion).
+abbrev pub Run3 : Type 0
+Run3 = List (Event × ℕ × List Action × Conn × Machine)
+
+abbrev pub AdmRun : Conn → Machine → Run3 → Type 0
+AdmRun c m [] = ⊤
+AdmRun c m (st ∷ rest) =
+    EvAdmits st.0 c m st.3 st.4 [] st.2 st.1
+    × (sp_running c ≡ false → (appdata st.2 ≡ []) × (st.1 ≡ 0) × (sp_running st.3 ≡ false))
+    × (c.complete ≡ true → st.3.complete ≡ true)
+    × AdmRun st.3 st.4 rest
+
+-- The wire bytes the run's NetInput steps consumed, and every action it emitted, in order.
+abbrev pub evwire : Event → ℕ → List ℕ
+evwire (ENetInput b) k = take k b
+evwire ENetEof k = []
+evwire (ENetWriteCompleted _) k = []
+evwire (EAppSend _) k = []
+evwire EAppClose k = []
+
+abbrev pub wire : Run3 → List ℕ
+wire [] = []
+wire (st ∷ rest) = evwire st.0 st.1 ++ wire rest
+
+abbrev pub emitted3 : Run3 → List Action
+emitted3 [] = []
+emitted3 (st ∷ rest) = st.2 ++ emitted3 rest
+
+evwire0 : (ev : Event) → evwire ev 0 ≡ []
+evwire0 (ENetInput b) = refl
+evwire0 ENetEof = refl
+evwire0 (ENetWriteCompleted n) = refl
+evwire0 (EAppSend b) = refl
+evwire0 EAppClose = refl
+
+-- One step from a running, Connected, completed engine: its records and delivered bytes.
+step-adm : (ev : Event) (k : ℕ) (a : List Action) (c c' : Conn) (m m' : Machine)
+    → EvAdmits ev c m c' m' [] a k → sp_running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → (rs : List (List ℕ)) × (r1 : Option State) × (cat rs ≡ evwire ev k) × Reads c.read rs r1 (appdata a)
+      × (sp_running c' ≡ true → (c'.read ≡ r1) × (mphase m' ≡ Connected))
+step-adm (ENetInput b) k a c c' m m' h r p cp =
+    let x = h r p cp in (x.0, x.1, x.3, subst (λ q. Reads c.read x.0 x.1 q) (sym x.5) x.4, x.6)
+step-adm ENetEof k a c c' m m' h r p cp = ([], c.read, refl, (refl, h.0), λ r'. let y = h.1 r' in (y.0, y.1 ∙ p))
+step-adm (ENetWriteCompleted n) k a c c' m m' h r p cp = ([], c.read, refl, (refl, h.0), λ r'. let y = h.1 r' in (y.0, y.1 ∙ p))
+step-adm (EAppSend b) k a c c' m m' h r p cp = ([], c.read, refl, (refl, h.0), λ r'. let y = h.1 r' in (y.0, y.1 ∙ p))
+step-adm EAppClose k a c c' m m' h r p cp = ([], c.read, refl, (refl, h.0), λ r'. let y = h.1 r' in (y.0, y.1 ∙ p))
+
+-- A connection that is not running delivers nothing more and consumes nothing more.
+pub dead-run : (c : Conn) (m : Machine) (ss : Run3) → AdmRun c m ss → sp_running c ≡ false
+    → (appdata (emitted3 ss) ≡ []) × (wire ss ≡ [])
+dead-run c m [] h d = (refl, refl)
+dead-run c m (st ∷ rest) h d =
+    let x = h.1 d in
+    let ih = dead-run st.3 st.4 rest h.3 x.2 in
+    (grind (appdata-app st.2 (emitted3 rest), x.0, ih.0), grind (x.1, ih.1, evwire0 st.0))
+
+-- **I3 (3) over a run.** From a running engine that is Connected and has completed, every
+-- application byte the run delivers, in order, is the admitted plaintext of the records it
+-- consumed, read in turn from that engine's read epoch: no omission, duplication or
+-- reordering, and nothing that was not opened under that epoch.
+pub admits-run : (c : Conn) (m : Machine) (ss : Run3) → AdmRun c m ss
+    → sp_running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → (rs : List (List ℕ)) × (r' : Option State) × (cat rs ≡ wire ss) × Reads c.read rs r' (appdata (emitted3 ss))
+admits-run c m [] h r p cp = ([], c.read, refl, (refl, refl))
+admits-run c m (st ∷ rest) h r p cp =
+    let s1 = step-adm st.0 st.1 st.2 c st.3 m st.4 h.0 r p cp in
+    elim (bcases (sp_running st.3)) [
+      inl r3 ↦
+        let y = s1.4 r3 in
+        let ih = admits-run st.3 st.4 rest h.3 r3 y.1 (h.2 cp) in
+        (s1.0 ++ ih.0, ih.1, grind (cat-app s1.0 ih.0, s1.2, ih.2),
+         rw (appdata-app st.2 (emitted3 rest))
+           (reads-app c.read s1.1 ih.1 s1.0 ih.0 (appdata st.2) (appdata (emitted3 rest)) s1.3 (rw (← y.0) ih.3)))
+    | inr d3 ↦
+        let dd = dead-run st.3 st.4 rest h.3 d3 in
+        (s1.0, s1.1, grind (s1.2, dd.1, append-nil),
+         rw (appdata-app st.2 (emitted3 rest), dd.0, append-nil) s1.3)
+    ]

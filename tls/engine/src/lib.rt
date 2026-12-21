@@ -650,6 +650,10 @@ impl Engine {
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
         ensures admitted { specs.EvAdmits ev self.old.conn self.old.m self.new.conn self.new.m [] result.actions result.consumed }
+        ensures dead {
+            sp.running self.old.conn ≡ false
+            → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.conn ≡ false)
+        }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -717,6 +721,10 @@ impl Engine {
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
         ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
         ensures admitted { specs.EvAdmits ev self.old.conn self.old.m self.new.conn self.new.m actions.old actions.new result }
+        ensures dead {
+            sp.running self.old.conn ≡ false
+            → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
+        }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -771,6 +779,7 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
     {
         let was = self.conn.running();
         self.conn.completed(k, actions);
@@ -792,6 +801,7 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures stays { sp.running self.old.conn ≡ false → (sp.running self.new.conn ≡ false) × (result ≡ 0) }
     {
         let c = self.connected();
         let was = self.conn.running();
@@ -814,6 +824,7 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
     {
         let was = self.conn.running();
         self.conn.queue_close(actions);
@@ -893,6 +904,7 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
     {
         if !self.conn.running() {
             return;
@@ -1024,6 +1036,10 @@ impl Engine {
         ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
         // HIST, I3 (3): the delivered stream is the admitted plaintexts of the records consumed.
         ensures admitted { specs.Admits self.old.conn self.old.m self.new.conn self.new.m actions.old actions.new result b.now }
+        ensures dead {
+            sp.running self.old.conn ≡ false
+            → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
+        }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -2024,6 +2040,10 @@ impl Client {
         // delivered AppData is exactly the admitted plaintexts of the records consumed, read in
         // turn from its read epoch (`Admits`); no other event delivers any or changes that epoch.
         ensures admitted { specs.EvAdmits ev self.old.e.conn self.old.e.m self.new.e.conn self.new.e.m [] result.actions result.consumed }
+        ensures dead {
+            sp.running self.old.e.conn ≡ false
+            → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.e.conn ≡ false)
+        }
     {
         self.e.step(ev, now)
     }
@@ -2203,6 +2223,10 @@ impl Server {
         // delivered AppData is exactly the admitted plaintexts of the records consumed, read in
         // turn from its read epoch (`Admits`); no other event delivers any or changes that epoch.
         ensures admitted { specs.EvAdmits ev self.old.e.conn self.old.e.m self.new.e.conn self.new.e.m [] result.actions result.consumed }
+        ensures dead {
+            sp.running self.old.e.conn ≡ false
+            → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.e.conn ≡ false)
+        }
     {
         self.e.step(ev, now)
     }
