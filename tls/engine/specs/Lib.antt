@@ -829,3 +829,23 @@ EventFailure ev x =
 -- client's recorded refusal.
 abbrev pub Acct : (Failure → Type 0) → Option Failure → Option Failure → Machine → Machine → List Action → List Action → Type 0
 Acct P f f' m m' acts acts' = FailOp P f f' acts acts' × VLink (mrefused m) (mrefused m') f'
+
+
+-- ── HIST: the validation time is the `now` of the step that validated ───────────────────
+
+-- One operation on a client machine either keeps its validation flag and time, or validates:
+-- the flag goes from false to true and the time is that operation's `now`. A server's has none.
+abbrev pub VTime : ℕ → Machine → Machine → Type 0
+VTime now (C c) (C c') =
+    ((c'.validated ≡ c.validated) × (c'.validated_at ≡ c.validated_at))
+    ⊎ ((c.validated ≡ false) × (c'.validated ≡ true) × (c'.validated_at ≡ now))
+VTime now (C c) (S s) = ⊥
+VTime now (S s) (C c) = ⊥
+VTime now (S s) (S s') = ⊤
+
+-- The same, with no `now`: the flag and time kept.
+abbrev pub VKeep : Machine → Machine → Type 0
+VKeep (C c) (C c') = (c'.validated ≡ c.validated) × (c'.validated_at ≡ c.validated_at)
+VKeep (C c) (S s) = ⊥
+VKeep (S s) (C c) = ⊥
+VKeep (S s) (S s') = ⊤

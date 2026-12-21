@@ -7,8 +7,9 @@ from Rattle.rattle_http_shared.specs.Sig use Log
 from Rattle.pki_validate.specs use Peer
 from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
 from Rattle.tls_accept_spec.specs.Accept use Phase
-from Rattle.tls_engine.types use ClientState
-from Rattle.tls_engine.specs use CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
+from Rattle.tls_engine.types use ClientState, Machine, C, S
+from RattleGenerated.Prelude use ⊤
+from Rattle.tls_engine.specs use VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
 from Rattle.tls_accept_spec.specs.Accept use AwaitFinished
 from native.List use drop
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
@@ -71,3 +72,112 @@ chist-done c o h eh msg fin a d4 cf aps =
     let tcv : c.th ≡ t_cv o.0 = o.1 in
     (w, grind (tcv), o.2, o.3, hw, refl, o.5, o.6,
      (o.7, rw (← hw, ← tcv) d4, rw (← hw, ← tcv) cf, rw (← hw, ← tcv) aps))
+
+-- ── The validation time ──────────────────────────────────────────────────────────────────
+
+pub vkeep-refl : (m : Machine) → VKeep m m
+vkeep-refl (C c) = (refl, refl)
+vkeep-refl (S s) = tt
+
+pub vtime-refl : (n : ℕ) (m : Machine) → VTime n m m
+vtime-refl n (C c) = inl (refl, refl)
+vtime-refl n (S s) = tt
+
+pub vkeep-vtime : (n : ℕ) (m m' : Machine) → VKeep m m' → VTime n m m'
+vkeep-vtime n (C c) (C c') k = inl k
+vkeep-vtime n (C c) (S s) k = absurd k
+vkeep-vtime n (S s) (C c) k = absurd k
+vkeep-vtime n (S s) (S s') k = tt
+
+pub vkeep-trans : (a b d : Machine) → VKeep a b → VKeep b d → VKeep a d
+vkeep-trans (C x) (C y) (C z) k1 k2 = (k2.0 ∙ k1.0, k2.1 ∙ k1.1)
+vkeep-trans (C x) (C y) (S z) k1 k2 = absurd k2
+vkeep-trans (C x) (S y) d k1 k2 = absurd k1
+vkeep-trans (S x) (C y) d k1 k2 = absurd k1
+vkeep-trans (S x) (S y) (C z) k1 k2 = absurd k2
+vkeep-trans (S x) (S y) (S z) k1 k2 = tt
+
+pub vtime-trans : (n : ℕ) (a b d : Machine) → VTime n a b → VTime n b d → VTime n a d
+vtime-trans n (C x) (C y) (C z) e1 e2 =
+    elim e1 [
+      inl k1 ↦ elim e2 [
+          inl k2 ↦ inl (k2.0 ∙ k1.0, k2.1 ∙ k1.1)
+        | inr s2 ↦ inr (sym k1.0 ∙ s2.0, s2.1, s2.2)
+        ]
+    | inr s1 ↦ elim e2 [
+          inl k2 ↦ inr (s1.0, k2.0 ∙ s1.1, k2.1 ∙ s1.2)
+        | inr s2 ↦ absurd (cc (sym s1.1 ∙ s2.0))
+        ]
+    ]
+vtime-trans n (C x) (C y) (S z) e1 e2 = absurd e2
+vtime-trans n (C x) (S y) d e1 e2 = absurd e1
+vtime-trans n (S x) (C y) d e1 e2 = absurd e1
+vtime-trans n (S x) (S y) (C z) e1 e2 = absurd e2
+vtime-trans n (S x) (S y) (S z) e1 e2 = tt
+
+-- Over a run: each step's `now` and the machine it ends in, related as every `Client::step`
+-- guarantees (`validated`). From a client that has not validated (`Client::new`), a final
+-- state that has validated did so in exactly one step, and its time is that step's `now`.
+abbrev pub VRun : Machine → List (ℕ × Machine) → Type 0
+VRun m0 [] = ⊤
+VRun m0 (st ∷ rest) = VTime st.0 m0 st.1 × VRun st.1 rest
+
+abbrev pub lastm : Machine → List (ℕ × Machine) → Machine
+lastm m0 [] = m0
+lastm m0 (st ∷ rest) = lastm st.1 rest
+
+abbrev pub mvalidated : Machine → Bool
+mvalidated m = elim m [ C c ↦ c.validated | S s ↦ false ]
+
+abbrev pub mvalidated_at : Machine → ℕ
+mvalidated_at m = elim m [ C c ↦ c.validated_at | S s ↦ 0 ]
+
+-- The step that validated: the run is pre ‖ (now, m) ‖ post, the machine before it had not
+-- validated, the one after it has, at `now`, and it keeps both after.
+abbrev pub ValidatedIn : Machine → List (ℕ × Machine) → Type 0
+ValidatedIn m0 ss =
+    (pre : List (ℕ × Machine)) × (st : ℕ × Machine) × (post : List (ℕ × Machine)) × (ss ≡ pre ++ (st ∷ post))
+    × (mvalidated (lastm m0 pre) ≡ false) × (mvalidated st.1 ≡ true) × (mvalidated_at st.1 ≡ st.0)
+    × (mvalidated (lastm st.1 post) ≡ true) × (mvalidated_at (lastm st.1 post) ≡ st.0)
+
+bcases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bcases true = inl refl
+bcases false = inr refl
+
+vt-step : (n : ℕ) (m m' : Machine) → VTime n m m' → mvalidated m ≡ true
+    → (mvalidated m' ≡ true) × (mvalidated_at m' ≡ mvalidated_at m)
+vt-step n (C c) (C c') e v = elim e [ inl k ↦ (k.0 ∙ v, k.1) | inr s ↦ absurd (cc (sym v ∙ s.0)) ]
+vt-step n (C c) (S s) e v = absurd e
+vt-step n (S s) m' e v = absurd (cc v)
+
+vt-set : (n : ℕ) (m m' : Machine) → VTime n m m' → mvalidated m ≡ false → mvalidated m' ≡ true → mvalidated_at m' ≡ n
+vt-set n (C c) (C c') e v0 v1 = elim e [ inl k ↦ absurd (cc (sym v1 ∙ k.0 ∙ v0)) | inr s ↦ s.2 ]
+vt-set n (C c) (S s) e v0 v1 = absurd e
+vt-set n (S s) (C c) e v0 v1 = absurd e
+vt-set n (S s) (S s') e v0 v1 = absurd (cc v1)
+
+-- Once validated, the flag and the time stay through the rest of the run.
+pub vrun-keeps : (m : Machine) (ss : List (ℕ × Machine)) → VRun m ss → mvalidated m ≡ true
+    → (mvalidated (lastm m ss) ≡ true) × (mvalidated_at (lastm m ss) ≡ mvalidated_at m)
+vrun-keeps m [] h v = (v, refl)
+vrun-keeps m (st ∷ rest) h v =
+    let a = vt-step st.0 m st.1 h.0 v in
+    let b = vrun-keeps st.1 rest h.1 a.0 in
+    (b.0, b.1 ∙ a.1)
+
+-- R-TLS-HIST's named validation time: in any run from a client that has not validated (as
+-- `Client::new` makes it), if the run ends validated, then exactly one step validated, and the
+-- final validation time (the one `Pm`'s `CFacts2` uses) is that step's `now`.
+pub validated-run : (m0 : Machine) (ss : List (ℕ × Machine)) → VRun m0 ss → mvalidated m0 ≡ false
+    → mvalidated (lastm m0 ss) ≡ true → ValidatedIn m0 ss
+validated-run m0 [] h v0 v1 = absurd (cc (sym v0 ∙ v1))
+validated-run m0 (st ∷ rest) h v0 v1 =
+    elim (bcases (mvalidated st.1)) [
+      inl t ↦
+        let k = vrun-keeps st.1 rest h.1 t in
+        let ts = vt-set st.0 m0 st.1 h.0 v0 t in
+        ([], st, rest, refl, v0, t, ts, k.0, k.1 ∙ ts)
+    | inr f ↦
+        let r = validated-run st.1 rest h.1 f v1 in
+        (st ∷ r.0, r.1, r.2, ap (λ l. st ∷ l) r.3, r.4, r.5, r.6, r.7, r.8)
+    ]

@@ -13,7 +13,7 @@ from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
 from Rattle.tls_engine.crate.needs use impl-Client-new-invariant_of-result-2-goal, client_message-returns-in-Err-14-clause-hist-goal
-from Rattle.tls_engine.specs.Lemmas.Hist use chistc-at, chist-at, chist-done, cw0, some-inj
+from Rattle.tls_engine.specs.Lemmas.Hist use vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
 from Rattle.tls_engine.specs use CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
 from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
@@ -1216,4 +1216,4 @@ pub server-config-run : (m0 : Machine) (k : ServerConfig) (ss : List (List Actio
     → StepsOk m0 ss → CfgIs m0 k → CfgIs (final m0 ss) k
 server-config-run m0 k ss h c = cfgis-ext m0 (final m0 ss) k (run-extends m0 ss h) c
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl)
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans)

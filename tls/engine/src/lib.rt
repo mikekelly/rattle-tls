@@ -56,7 +56,7 @@ ghost { use Rattle.pki_validate.types as pvt };
 ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
 ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
-ghost { from Rattle.tls_engine.types use C, S, Fatal };
+ghost { from Rattle.tls_engine.types use C, S, Fatal, Go };
 ghost { from native.List use replicate };
 ghost { use Rattle.tls_msg_spec.specs.Msg as msgspec };
 
@@ -642,6 +642,8 @@ impl Engine {
         ensures consumed { specs.Consumes ev result.consumed }
         ensures received { self.new.rx ≡ (self.old.rx + length (specs.appdata result.actions)) % specs.WRAP }
         ensures sent { self.new.tx ≡ (self.old.tx + specs.sent_by ev result.consumed) % specs.WRAP }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -666,6 +668,8 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { (self.new.conn.complete ≡ self.old.conn.complete) × (specs.hcs result ≡ 0) × (specs.apps result ≡ 0) }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m [] result }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures clean { (specs.fails result ≡ []) ⊎ (sp.running self.new.conn ≡ false) }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
@@ -684,6 +688,7 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { self.new.conn ≡ self.old.conn }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         if !self.conn.running() {
             self.retire();
@@ -700,6 +705,9 @@ impl Engine {
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
         ensures acct { specs.Acct (specs.EventFailure ev) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures consumed { specs.Consumes ev result }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
+        ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -731,6 +739,7 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures same { self.new.conn ≡ self.old.conn }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         match &mut self.m {
             Machine::C(c) => retire_client(c),
@@ -748,6 +757,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         let was = self.conn.running();
         self.conn.completed(k, actions);
@@ -763,6 +773,8 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures consumed { (result ≡ 0) ⊎ (result ≡ length b.now) }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
     {
         let c = self.connected();
         let was = self.conn.running();
@@ -780,6 +792,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         let was = self.conn.running();
         self.conn.queue_close(actions);
@@ -795,6 +808,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         self.conn.finish(actions);
     }
@@ -808,6 +822,7 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct (λ x. x ≡ specs.failure origin code) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures records { sp.running self.old.conn ≡ true → self.new.failure ≡ Some (specs.failure origin code) }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         if self.conn.running() {
             self.failure = Some(Failure { origin, alert: code });
@@ -823,6 +838,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         match v {
             Verdict::Go => {}
@@ -839,6 +855,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.EofFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         if !self.conn.running() {
             return;
@@ -873,6 +890,7 @@ impl Engine {
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct (specs.AlertFailure desc) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vkeep { specs.VKeep self.old.m self.new.m }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -903,6 +921,8 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
         ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
     {
         match item {
             Item::Handshake(f) => {
@@ -949,6 +969,9 @@ impl Engine {
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
         ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures consumed { result ≤ length b.now }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
+        ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1016,6 +1039,8 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures acct { specs.Acct specs.HandshakeFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -1023,6 +1048,7 @@ impl Engine {
         if !self.conn.complete && !self.conn.write_open() {
             return;
         }
+        let was = self.conn.complete;
         let mut i: usize = 0;
         'messages: while i < f.len() {
             let permitted = self.permitted();
@@ -1039,6 +1065,11 @@ impl Engine {
             }
             i = i + k;
             if self.on_message(done, f, i, now, actions) {
+                return;
+            }
+            // A message that completed the handshake ended its record (it changes the read key),
+            // so this record is done; the step ends with it (`dispatch`).
+            if !was && self.conn.complete {
                 return;
             }
         }
@@ -1060,6 +1091,11 @@ impl Engine {
             → (sp.running self.new.conn ≡ true) × (self.new.failure ≡ self.old.failure)
               × (specs.fails actions.new ≡ specs.fails actions.old)
               × (specs.mrefused self.new.m ≡ specs.mrefused self.old.m)
+        }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean {
+            self.old.conn.complete ≡ false → self.new.conn.complete ≡ true
+            → (specs.fails actions.new ≡ specs.fails actions.old) × (result ≡ false)
         }
     {
         match done {
@@ -1098,6 +1134,8 @@ impl Engine {
             ⊎ ((e : pvt.ValidationError) × (specs.mrefused self.new.m ≡ Some e)
                × (result ≡ Fatal (acc.validation_alert e)) × (specs.mphase self.old.m ≡ acc.AwaitCertificate))
         }
+        ensures vtime { specs.VTime now self.old.m self.new.m }
+        ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → result ≡ Go }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -1436,6 +1474,11 @@ fn client_message(
     ensures ext { specs.Extends (C c.old) (C c.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
     ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+    ensures vtime {
+        ((c.new.validated ≡ c.old.validated) × (c.new.validated_at ≡ c.old.validated_at))
+        ⊎ ((c.old.validated ≡ false) × (c.new.validated ≡ true) × (c.new.validated_at ≡ now))
+    }
+    ensures clean { conn.old.complete ≡ false → conn.new.complete ≡ true → result ≡ Go }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1661,6 +1704,7 @@ fn server_message(
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
     ensures order { specs.apps actions.new ≡ specs.apps actions.old }
     ensures quiet { (conn.new.status ≡ conn.old.status) × (specs.fails actions.new ≡ specs.fails actions.old) }
+    ensures clean { conn.old.complete ≡ false → conn.new.complete ≡ true → result ≡ Go }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1886,6 +1930,10 @@ impl Client {
         ensures consumed { specs.Consumes ev result.consumed }
         ensures received { self.new.e.rx ≡ (self.old.e.rx + length (specs.appdata result.actions)) % specs.WRAP }
         ensures sent { self.new.e.tx ≡ (self.old.e.tx + specs.sent_by ev result.consumed) % specs.WRAP }
+        // HIST: the client's validation time is the `now` of the one step that validated.
+        ensures validated { specs.VTime now self.old.e.m self.new.e.m }
+        // HIST: no step both completes and fails (H4 (3)).
+        ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
     {
         self.e.step(ev, now)
     }
@@ -2057,6 +2105,10 @@ impl Server {
         ensures consumed { specs.Consumes ev result.consumed }
         ensures received { self.new.e.rx ≡ (self.old.e.rx + length (specs.appdata result.actions)) % specs.WRAP }
         ensures sent { self.new.e.tx ≡ (self.old.e.tx + specs.sent_by ev result.consumed) % specs.WRAP }
+        // HIST: the client's validation time is the `now` of the one step that validated.
+        ensures validated { specs.VTime now self.old.e.m self.new.e.m }
+        // HIST: no step both completes and fails (H4 (3)).
+        ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
     {
         self.e.step(ev, now)
     }
