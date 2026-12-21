@@ -849,3 +849,51 @@ VKeep (C c) (C c') = (c'.validated ≡ c.validated) × (c'.validated_at ≡ c.va
 VKeep (C c) (S s) = ⊥
 VKeep (S s) (C c) = ⊥
 VKeep (S s) (S s') = ⊤
+
+
+-- ── HIST: the read epoch (I3 (4), receiving) ─────────────────────────────────────────────
+
+-- The read epoch's key and IV kr of a running client: none (plaintext) while it awaits the
+-- ServerHello; the server handshake traffic key and IV of its handshake secrets through the
+-- server Finished; the server application traffic key and IV of its application secrets once
+-- Connected.
+abbrev pub ReadKC : Option (List ℕ × List ℕ) → Phase → Option HandshakeSecrets → Option AppSecrets → Type 0
+ReadKC kr ph hs ap =
+    elim ph [
+      AwaitServerHello ↦ kr ≡ None
+    | AwaitEncryptedExtensions ↦ elim hs [ None ↦ ⊥ | Some h ↦ kr ≡ Some (h.server_key, h.server_iv) ]
+    | AwaitCertificate ↦ elim hs [ None ↦ ⊥ | Some h ↦ kr ≡ Some (h.server_key, h.server_iv) ]
+    | AwaitCertificateVerify ↦ elim hs [ None ↦ ⊥ | Some h ↦ kr ≡ Some (h.server_key, h.server_iv) ]
+    | AwaitFinished ↦ elim hs [ None ↦ ⊥ | Some h ↦ kr ≡ Some (h.server_key, h.server_iv) ]
+    | Connected ↦ elim ap [ None ↦ ⊥ | Some a ↦ kr ≡ Some (a.server_key, a.server_iv) ]
+    | AwaitClientHello ↦ ⊤
+    | AwaitClientFinished ↦ ⊤
+    ]
+
+-- The server's: none while it awaits the ClientHello; the client handshake traffic key and IV
+-- until the client Finished; the client application traffic key and IV once Connected.
+abbrev pub ReadKS : Option (List ℕ × List ℕ) → Phase → Option HandshakeSecrets → Option AppSecrets → Type 0
+ReadKS kr ph hs ap =
+    elim ph [
+      AwaitClientHello ↦ kr ≡ None
+    | AwaitClientFinished ↦ elim hs [ None ↦ ⊥ | Some h ↦ kr ≡ Some (h.client_key, h.client_iv) ]
+    | Connected ↦ elim ap [ None ↦ ⊥ | Some a ↦ kr ≡ Some (a.client_key, a.client_iv) ]
+    | AwaitServerHello ↦ ⊤
+    | AwaitEncryptedExtensions ↦ ⊤
+    | AwaitCertificate ↦ ⊤
+    | AwaitCertificateVerify ↦ ⊤
+    | AwaitFinished ↦ ⊤
+    ]
+
+abbrev pub ReadC : Conn → Phase → Option HandshakeSecrets → Option AppSecrets → Type 0
+ReadC c ph hs ap = c.status ≡ SRunning → ReadKC (keys_of c.read) ph hs ap
+
+abbrev pub ReadS : Conn → Phase → Option HandshakeSecrets → Option AppSecrets → Type 0
+ReadS c ph hs ap = c.status ≡ SRunning → ReadKS (keys_of c.read) ph hs ap
+
+abbrev pub ReadOk : Conn → Machine → Type 0
+ReadOk conn m = elim m [ C c ↦ ReadC conn c.phase c.hs c.app | S s ↦ ReadS conn s.phase s.secrets s.app ]
+
+-- c' keeps c's read epoch: if c' is running, so was c, under the same read key and IV.
+abbrev pub RKeeps : Conn → Conn → Type 0
+RKeeps c c' = c'.status ≡ SRunning → (c.status ≡ SRunning) × (keys_of c'.read ≡ keys_of c.read)

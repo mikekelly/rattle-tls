@@ -9,7 +9,12 @@ from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
 from Rattle.tls_accept_spec.specs.Accept use Phase
 from Rattle.tls_engine.types use ClientState, Machine, C, S
 from RattleGenerated.Prelude use ⊤
-from Rattle.tls_engine.specs use VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
+from Rattle.tls_engine_spec.specs.Conn use Conn, Action, accept, app_send, seal_all, MAX_FRAGMENT, keys_of
+from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases
+from Rattle.tls_engine.specs.Lemmas.Account use accept-status
+from Rattle.rfc9846record.specs.Record use State, fragments, nonce
+from Rattle.rfc9846record.specs.Protect use open_step, aead_open
+from Rattle.tls_engine.specs use ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
 from Rattle.tls_accept_spec.specs.Accept use AwaitFinished
 from native.List use drop
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
@@ -180,4 +185,33 @@ validated-run m0 (st ∷ rest) h v0 v1 =
     | inr f ↦
         let r = validated-run st.1 rest h.1 f v1 in
         (st ∷ r.0, r.1, r.2, ap (λ l. st ∷ l) r.3, r.4, r.5, r.6, r.7, r.8)
+    ]
+
+
+-- ── The read epoch ───────────────────────────────────────────────────────────────────────
+
+pub read-keeps : (c c' : Conn) (m : Machine) → ReadOk c m → RKeeps c c' → ReadOk c' m
+read-keeps c c' (C x) h k = λ r. let kk = k r in subst (λ q. ReadKC q x.phase x.hs x.app) (sym kk.1) (h kk.0)
+read-keeps c c' (S x) h k = λ r. let kk = k r in subst (λ q. ReadKS q x.phase x.secrets x.app) (sym kk.1) (h kk.0)
+
+pub accept-read : (c : Conn) (t m : ℕ) (st : List ℕ) → (accept c t m st).0.read ≡ c.read
+accept-read c t m st =
+    elim (opt-cases (fragments st MAX_FRAGMENT)) [
+      inl n ↦ grind (n)
+    | inr x ↦ elim (opt-cases c.write) [
+        inl w ↦ grind (x.1, w)
+      | inr w ↦ elim (opt-cases (seal_all w.0 t x.0 []).1) [ inl o ↦ grind (x.1, w.1, o) | inr o ↦ grind (x.1, w.1, o.1) ]
+      ]
+    ]
+
+pub app_send-rkeeps : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → RKeeps c (app_send c b k acts).0
+app_send-rkeeps c b k acts r =
+    grind (r, accept-read c 23 3 b, accept-status c 23 3 b)
+
+-- D1's open keeps the direction's key and IV.
+pub open_step-keeps : (s : State) (h b : List ℕ) → ((open_step s h b).0.key ≡ s.key) × ((open_step s h b).0.iv ≡ s.iv)
+open_step-keeps s h b =
+    elim (opt-cases (aead_open s.key (nonce s.iv s.seq) h b)) [
+      inl n ↦ (grind (n), grind (n))
+    | inr t ↦ (grind (t.1), grind (t.1))
     ]

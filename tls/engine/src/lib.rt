@@ -561,6 +561,7 @@ struct Engine {
     tx: u64,
     ghost epochs: { specs.EngOk conn m },
     ghost completes: { specs.Completes m conn.complete },
+    ghost reads: { specs.ReadOk conn m },
     ghost failing: { sp.running conn ≡ true → failure ≡ None },
     ghost reported: { report ≡ true → (sp.running conn ≡ false) × (failure ≡ None) },
 }
@@ -1348,6 +1349,7 @@ fn sent_cv_scheme(msg: &[u8]) -> Option<u16>
 fn accept_flight(conn: &mut Conn, ee: &[u8], cert: &[u8], cv: &[u8], fin: &[u8]) -> bool
     ensures { conn.new.complete ≡ conn.old.complete }
     ensures status { conn.new.status ≡ conn.old.status }
+    ensures read { conn.new.read ≡ conn.old.read }
 {
     if !conn.accept(22, 3, ee) {
         return false;
@@ -1470,6 +1472,7 @@ fn client_message(
     ensures quiet { (conn.new.status ≡ conn.old.status) × (specs.fails actions.new ≡ specs.fails actions.old) }
     ensures completes { conn.new.complete ≡ true → (c.new.phase ≡ acc.Connected) ⊎ (c.new.phase ≡ acc.AwaitClientHello) }
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
+    ensures rd { specs.ReadC conn.old c.old.phase c.old.hs c.old.app → specs.ReadC conn.new c.new.phase c.new.hs c.new.app }
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
     ensures ext { specs.Extends (C c.old) (C c.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
@@ -1699,6 +1702,7 @@ fn server_message(
     requires completes { conn.old.complete ≡ true → (s.old.phase ≡ acc.Connected) ⊎ (s.old.phase ≡ acc.AwaitServerHello) }
     ensures completes { conn.new.complete ≡ true → (s.new.phase ≡ acc.Connected) ⊎ (s.new.phase ≡ acc.AwaitServerHello) }
     ensures epoch { specs.EpochS conn.old s.old.phase s.old.app → specs.EpochS conn.new s.new.phase s.new.app }
+    ensures rd { specs.ReadS conn.old s.old.phase s.old.secrets s.old.app → specs.ReadS conn.new s.new.phase s.new.secrets s.new.app }
     ensures hist { specs.AllDone (specs.Pm (S s.old)) actions.old → specs.AllDone (specs.Pm (S s.new)) actions.new }
     ensures ext { specs.Extends (S s.old) (S s.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
