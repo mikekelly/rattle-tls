@@ -95,11 +95,12 @@ fd9060c16815f684c38c077728bd88bfa640ce26df987fc64d53fc108f62f3f0  third_party/ve
   `openssl genpkey -pkeyopt hexseed:` (tests/peers.py); both give the leaf's SPKI key.
 - `tls/msg/spec/testdata/openssl-pq.hex`: a live OpenSSL 3.5.5 X25519MLKEM768 / ML-DSA session
   captured by `capture_openssl.py` (in memory, no socket), the source of `tls_msg_spec`'s PQ KATs.
-- Built against the unpublished siblings by `local_path_override`: rattle-http `shared/` at
-  `fbe939b` (F-I1-GATE `e8a359b` plus the additive F-R1 fixes) and rattle-pki `d582498` (from
-  19:24 UTC on 20 December its working tree was at `ef67e27`, an additive change to its `pki/`
-  package only, and from 22:59 UTC at `4f8c976`, B's B-R4 round, outside the same three packages;
-  D2 uses `decode`, `spec` and `validate`, unchanged).
+- The siblings come from GitHub by `git_override` in `MODULE.bazel` (since publication,
+  `0bb89a1`): rattle-http's `shared/` at `bfbd2d4` and rattle-pki at `3806e5d`. D2 was first
+  built against them as unpublished siblings by `local_path_override`, at rattle-http `fbe939b`
+  (F-I1-GATE `e8a359b` plus the additive F-R1 fixes) and rattle-pki `d582498`; `shared/` at
+  `bfbd2d4` differs from `fbe939b` only in its README, and rattle-pki's `decode`, `spec` and
+  `validate` (the packages D2 uses) are identical at `d582498` and `3806e5d`.
 
 ```
     61d14d150a64ba60cdd462fe8bc309bcebf273b9d49f680b01b0fa582b6581f6  testdata/pki/chain1/boot.der

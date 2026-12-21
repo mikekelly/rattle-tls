@@ -180,8 +180,6 @@ implements I3) and change rulings (CR-6 and the others cited in the claims) are 
 
 | Path | Contents |
 |---|---|
-| Path | Contents |
-|---|---|
 | `fips197/` | The AES-256 twin (`specs/Aes.antt`), its S-box and step lemmas, KATs |
 | `sp80038d/` | The GCM twin (`specs/Gcm.antt`), facts and the round trip, KATs |
 | `rfc9846/keys/` | The HKDF and key-schedule twin, the one-block and transcript lemmas, KATs |

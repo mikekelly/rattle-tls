@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tools/test-all [DRIVER]: runs the fourteen test commands of docs/TESTING.md ("Commands"), in that
+# order, against the built driver (default bazel-bin/cli/tlscli, so build first: `bazel build
+# //...`, or tools/b). Each runs as `python3 -I tests/NAME.py DRIVER ARGS...` from the repository
+# root, and its last line (the suite's count) is printed. It does not build, and it does not skip:
+# the OpenSSL suites need the `openssl` command at 3.5 or later and Python's `cryptography`
+# (tests/requirements.txt), and a missing one is a failure here, not a skip. The exit status is 0
+# only if every command exits 0; the summary lists those that did not.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+driver="${1:-bazel-bin/cli/tlscli}"
+if [ ! -x "$driver" ]; then
+  echo "test-all: no driver at $driver (build //cli:tlscli first)" >&2
+  exit 2
+fi
+# What the suites need, said up front: a missing prerequisite fails the run, it is not skipped.
+missing=0
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "test-all: the openssl command is missing (openssl_session, handshakes, scripted and reuse need 3.5 or later)" >&2
+  missing=1
+else
+  v="$(openssl version | awk '{print $2}')"
+  case "$v" in
+    3.[5-9]*|3.[1-9][0-9]*|[4-9].*) ;;
+    *) echo "test-all: openssl is $v; the suites expect 3.5 or later (3.5.5 here when recorded)" >&2; missing=1 ;;
+  esac
+fi
+if ! python3 -I -c 'import cryptography' >/dev/null 2>&1; then
+  echo "test-all: Python's cryptography is missing (tests/requirements.txt pins it)" >&2
+  missing=1
+fi
+
+commands=(
+  "aes_kat"
+  "gcm_cavp"
+  "wycheproof"
+  "illustrated"
+  "records"
+  "differential 2000 1"
+  "differential 2000 2"
+  "openssl_session"
+  "protocol"
+  "handshakes"
+  "matrix"
+  "engine_events"
+  "scripted"
+  "reuse"
+)
+failed=()
+passed=0
+for c in "${commands[@]}"; do
+  set -- $c
+  name="$1"; shift
+  log="$(mktemp)"
+  start=$(date +%s)
+  python3 -I "tests/$name.py" "$driver" "$@" >"$log" 2>&1
+  rc=$?
+  secs=$(( $(date +%s) - start ))
+  last="$(tail -n 1 "$log")"
+  if [ "$rc" -eq 0 ]; then
+    passed=$((passed + 1))
+    printf 'ok    %-28s %4ss  %s\n' "$c" "$secs" "$last"
+  else
+    failed+=("$c")
+    printf 'FAIL  %-28s %4ss  exit %s\n' "$c" "$secs" "$rc"
+    tail -n 20 "$log" | sed 's/^/      /'
+  fi
+  rm -f "$log"
+done
+echo "test-all: ${passed} of ${#commands[@]} commands passed"
+if [ "${#failed[@]}" -gt 0 ]; then
+  echo "test-all: failed: ${failed[*]}" >&2
+  exit 1
+fi
+if [ "$missing" -ne 0 ]; then
+  exit 1
+fi
+exit 0

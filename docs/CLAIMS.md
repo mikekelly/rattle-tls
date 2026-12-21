@@ -77,7 +77,10 @@ X25519MLKEM768 (RFC 10024, rattle-x25519mlkem768), ML-DSA-65 CertificateVerify a
 issuers through the programme's shared crate (I1: `sign_tls_cv`/`verify_tls_cv` with each
 connection's own `CryptoLog`), the server chain validated by rattle-pki's `validate_server` (I2),
 ALPN `http/1.1`, SNI, no PSK, tickets, early data, HelloRetryRequest or KeyUpdate (the profile's
-deviations D-T1–D-T9, PROFILE.md revision 5).
+deviations D-T1–D-T9, PROFILE.md revision 7; revisions 6 and 7 extended D-T9 only with the
+unclean ends of F's drivers and adapter and the injected loss as an orderly close, which the
+engines do not decide: the engine's D-T9 case, a fatal error with output outstanding closing
+without an alert, is unchanged since revision 4).
 
 | Crate | What it computes |
 |---|---|
