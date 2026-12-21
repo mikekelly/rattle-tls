@@ -5,11 +5,12 @@
     python3 tools/plants.py /path/to/disposable docs/plants/RUN.md [ID ...]
 
 For each plant below (all of them, or the IDs given): replace the exact text `old` (which must
-occur exactly once) by `new` in `file`, build `target` through the worktree's tools/b, record
+occur exactly once) by `new` in `file`, build `target` through the worktree's tools/b (which
+checks the compiler's digest and pins Bazel to the CPUs in RATTLE_CPUS when that is set), record
 whether the build refused it and the build's diagnostic lines, then restore the file and check it
 byte for byte (SHA-256) against the original. The report is Markdown with each replacement
 verbatim. The script refuses to run in a main checkout (a `.git` directory): plants never touch
-the shared checkout that other workstreams build through local_path_override (CONVENTIONS).
+a checkout that other work builds from (the programme's CONVENTIONS).
 """
 
 import hashlib

@@ -2,10 +2,10 @@
 
 20 December 2026, by the workstream D lead, of the twins as built by the D1 workers (W1–W4),
 read definition by definition against the pinned texts: FIPS 197 (2001, updated 2023), SP
-800-38D (2007), RFC 5869 and RFC 9846 (`third_party/ietf/`). The PDFs could not be rendered on
-the build host; their text was extracted from the PDF streams (zlib) and searched, which is how
+800-38D (2007), RFC 5869 and RFC 9846 (`third_party/ietf/`). The PDFs could not be rendered
+for the review; their text was extracted from the PDF streams (zlib) and searched, which is how
 the equation numbers, the Appendix A.3 words and the quotations below were checked. Everything
-here is a reading, not a proof: the claims table in the README separates the two.
+here is a reading, not a proof: the claims table (`docs/CLAIMS.md`) separates the two.
 
 ## FIPS 197: `fips197/specs/Aes.antt`
 

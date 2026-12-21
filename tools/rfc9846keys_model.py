@@ -1,8 +1,8 @@
 """An independent model of the RFC 9846 schedule over Python's stdlib hmac/hashlib, which
 produced tools/rfc9846keys_values.txt (python3 -I tools/rfc9846keys_model.py > values)."""
 
-import hashlib, hmac, sys
-C='/home/ubuntu/code/rattle-tls/testdata/illustrated-tls13/caps/'
+import hashlib, hmac, os, sys
+C=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','testdata','illustrated-tls13','caps','')
 r=lambda n: open(C+n,'rb').read()
 H=lambda m: hashlib.sha384(m).digest()
 def ext(prk, info): return hmac.new(prk, info+b'\x01', hashlib.sha384).digest()

@@ -2,7 +2,7 @@
 
 D2 executes `docs/PLAN-D2.md` (revision 6, approved by Astra at cd6bdc1, §4 frozen). This note
 records how the code is divided and every decision taken while building it that the plan did
-not fix. The claims are in `README.md`.
+not fix. The claims are in `docs/CLAIMS.md`.
 
 ## Crates
 

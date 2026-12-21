@@ -5,11 +5,11 @@ post-quantum profile, in Rattle. D1 is the cryptographic substrate (AES-256-GCM,
 schedule over SHA-384, record protection) and is executed now. D2 is the narrow client and
 server, outlined here and planned in detail once the programme's `INTERFACES.md` exists.
 
-Inputs: `rattle-http-plan.md` stage 4; Astra's programme review
-(`rattle/logs/astra-http-plan/verdict.md`, §1.5 profile, §1.6 fragmentation and limits,
-§1.11(a)/(b) donors, §4 workstreams D1/D2); `rattle/pilot/HTTP-PROGRAMME.md`.
+Inputs: the programme plan, stage 4; Astra's programme review
+(its verdict, kept outside this repository: §1.5 profile, §1.6 fragmentation and limits,
+§1.11(a)/(b) donors, §4 workstreams D1/D2); the programme's overview.
 
-Nothing in this plan is claimed as built. The README's claims table is the record of what is.
+Nothing in this plan is claimed as built. The claims table (now `docs/CLAIMS.md`) is the record of what is.
 Status (20 December, 14:50 UTC): D1 executed; M1–M5 proved and the driver verdict linked (see
 the README), reviewed (docs/REVIEWS.md §2). D2 is planned in docs/PLAN-D2.md.
 
@@ -32,7 +32,7 @@ RFC 9846's changes that touch D1 (from a word diff of §5 and §7 against RFC 84
 
 ## 2. Repository and build
 
-`~/code/rattle-tls`, MIT (Mike Kelly 2026), the layout and house style of rattle-sha2 and
+`rattle-tls`, MIT (Mike Kelly 2026), the layout and house style of rattle-sha2 and
 rattle-x25519mlkem768: twins in AnTT in their own crates, implementations in others, a proved
 whole-program test driver, Python tests that run the driver's executable, pinned vectors.
 
@@ -335,7 +335,7 @@ the affine constant 0x63 → 0x62 and a misspelt `derived` label, each caught by
    `docs/SPEC-REVIEW.md`; planted twin bugs.
 6. **Interface drift with D2 and the programme's I1–I5.** D1's contracts are below I1 (which
    covers signatures and KEM) and are consumed by D2 only. D2 waits for `INTERFACES.md`.
-7. **Host contention.** Cores 16–23, `nice -n 19`, `--jobs=8`; two output bases at most (main,
+7. **Host contention.** A fixed share of a shared build machine, at low priority, `--jobs=8`; two output bases at most (main,
    and one for the second pair of workers), expunged at the end.
 
 ## 8. Delegation
@@ -343,7 +343,7 @@ the affine constant 0x63 → 0x62 and a misspelt `derived` label, each caught by
 Senior workers (Opus 5.5, high), each briefed with role (Implementing, Senior), intent, the
 frozen contracts above, invariants, stop lines and rules (no contract weakening, no axioms or
 `proved = False` in the tree, no `//...` verdict builds, no edits outside their packages, no
-commits; the lead commits). Briefs: `rattle/logs/tls-d1/brief-*.md`.
+commits; the lead commits). The briefs were kept outside this repository.
 
 | Worker | Packages | First 30–45 minutes | Completion target |
 |---|---|---|---|
@@ -354,7 +354,7 @@ commits; the lead commits). Briefs: `rattle/logs/tls-d1/brief-*.md`.
 | Lead | root files, `cli/`, `tests/`, `testdata/`, `tools/`, docs | package graph, driver protocol, vector extraction, harnesses | linked verdict, independent evidence, claims table |
 
 W1/W2 share the default output base and W3/W4 a second one, each with `--jobs=4` so the two
-streams together stay within the eight cores of 16–23. The last 45 minutes before 18:30 are
+streams together stay within that share (`--jobs=8` in all). The last 45 minutes before 18:30 are
 reserved for integration: the verdict build, the suites, selected mutations and the claims
 table. At the hard stop the last independently checked milestone is what is claimed; an
 unfinished M2c stays conspicuous even if M3 and M4 are green.

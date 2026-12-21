@@ -4,8 +4,7 @@
 
 Reviewer: Astra (gpt-6.3-astra, reasoning effort high), headless and read-only through Codex
 CLI 0.179.0, on `docs/PLAN.md` as first written (scaffolding only, nothing built). The question,
-the event log and the full verdict are in `rattle/logs/astra-tls-plan/` (`question.md`,
-`events.jsonl`, `verdict.md`), outside this repository.
+the event log and the full verdict were kept outside this repository.
 
 **Verdict: revise.** Approve the architecture and the D1/D2 division; revise the frozen
 contracts before dispatching the four workers. The reviewer recounted the selected vectors
@@ -35,7 +34,7 @@ confirmed the vendored Verilith files match the donor byte for byte.
 | 18 | Prioritise boundary and state tests over sweeps | should-fix | **Adopted** (`tests/records.py`: representative maxima only; the listed high-priority cases) |
 | 19 | One planted bug backwards (`>` vs `>=` at 16,640); first batch of eight | should-fix | **Adopted** (PLAN §6) |
 | 20 | The live OpenSSL test needs an explicit evidence boundary | should-fix | **Adopted**; time-boxed, first to defer |
-| 21 | W2 and the lead oversubscribed; two output bases at 8 jobs oversubscribe 8 cores | should-fix | **Adopted**: first deliverables re-sequenced; W1 helps W2 after M1; `--jobs=4` per base; last 45 minutes reserved |
+| 21 | W2 and the lead oversubscribed; two output bases at 8 jobs oversubscribe the cores allotted | should-fix | **Adopted**: first deliverables re-sequenced; W1 helps W2 after M1; `--jobs=4` per base; last 45 minutes reserved |
 | 22 | Freeze the D1–D2 boundary for handshake record rules | should-fix | **Adopted** (PLAN §9) |
 | 23 | Tighten D2's profile wording | note | **Adopted** (PLAN §9) |
 
@@ -46,7 +45,7 @@ independent Python model and harnesses (amended for findings 2–6, 14, 18), and
 ## 2. Independent review of D1 as built, 20 December 2026
 
 Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on commit e6808c1 (question,
-events and verdict in `rattle/logs/astra-tls-d1-review/`). The reviewer reran every harness on
+events and verdict kept outside this repository). The reviewer reran every harness on
 the built driver (all agreed), verified every hash in `SOURCES.md`, the driver and compiler
 digests, compared both S-box literals with FIPS 197 Table 4 and the A.3 words, and found no
 substantive discrepancy in any computation on its intended domain, no axiom, hole, unproved
@@ -85,7 +84,7 @@ evidence).
 ## 4. D2 plan review, 20 December 2026
 
 Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on `docs/PLAN-D2.md` at commit
-646a617 (question, events and verdict in `rattle/logs/astra-tls-d2-plan/`). **Verdict:
+646a617 (question, events and verdict kept outside this repository). **Verdict:
 revise** — approve the D1/D2 boundary, the sans-IO architecture and the refinement-then-invariant
 approach; do not dispatch workers before the matrix, the trace and provider theorems, and the
 executable acceptance table are corrected. Disposition, all in `docs/PLAN-D2.md` revision 2:
@@ -119,7 +118,7 @@ executable acceptance table are corrected. Disposition, all in `docs/PLAN-D2.md`
 
 ## 5. D2 plan re-review, 20 December 2026
 
-Astra, as before, on revision 2 (commit b7d1960; `rattle/logs/astra-tls-d2-plan-r2/`), also
+Astra, as before, on revision 2 (commit b7d1960), also
 reading the programme's new Wave 0 revision 3 (W0-3). **Verdict: revise**, narrower: findings
 1, 5, 11, 14, 17, 18, 19 of the first review resolved or substantially resolved; 2, 3, 4, 6, 7,
 8, 10, 13 only partly; two RFC contradictions, competing processing orders and the queue
@@ -146,7 +145,7 @@ those findings; it is kept as the record of revision 2. Disposition, in revision
 
 ## 6. D2 plan third review, 20 December 2026
 
-Astra, as before, on revision 3 (commit 991cf3d; `rattle/logs/astra-tls-d2-plan-r3/`), also
+Astra, as before, on revision 3 (commit 991cf3d), also
 reading `rattle-http@8c65fc0` and B's plan (`rattle-pki@d97e058`). **Verdict: revise**, localised:
 "I would accept S1 after findings 1–5 are corrected in the text", with D-T4–D-T8, B's mapping
 and I2 log framing, the I3 admission reading and any further alert departure provisional. The
@@ -165,7 +164,7 @@ Disposition, in revision 4:
 
 ## 7. D2 plan confirmation review, 20 December 2026
 
-Astra on revision 4 (commit 75cad82; `rattle/logs/astra-tls-d2-plan-r4/`): **revise**, with
+Astra on revision 4 (commit 75cad82): **revise**, with
 findings 1, 2, 5 and 7 of §6 resolved and 6 substantively; freeze §4 with §11's provisional
 items once four points are corrected. Disposition, in revision 5:
 
@@ -178,7 +177,7 @@ items once four points are corrected. Disposition, in revision 5:
 
 ## 8. D2 plan second confirmation, 20 December 2026
 
-Astra on revision 5 (commit 189c6c7; `rattle/logs/astra-tls-d2-plan-r5/`): **revise**; §7's
+Astra on revision 5 (commit 189c6c7): **revise**; §7's
 findings 2 and 4 resolved; two remain. Disposition, in revision 6: (1) after a peer
 `close_notify` all later inbound data is ignored and a later transport EOF is not a failure, so
 our queued `close_notify` drains (§4.8); (2) completions after `Failed` are ignored only when no
@@ -187,7 +186,7 @@ toward it alone (§5.5).
 
 ## 9. D2 plan approved, 20 December 2026
 
-Astra on revision 6 (commit cd6bdc1; `rattle/logs/astra-tls-d2-plan-r6/`): **approve** — "Freeze
+Astra on revision 6 (commit cd6bdc1): **approve** — "Freeze
 §4 as D2's first deliverable, retaining §11's provisional items. No remaining findings." The
 acceptance matrix (PLAN-D2 §4) is frozen as of cd6bdc1, with these provisional until the
 programme decides proposal W0-D2-1 and B and F agree: the rows citing D-T4–D-T9, §4.5's
@@ -211,7 +210,7 @@ gates of PLAN-D2 §3.
 ## 11. Independent D2 conformance review, 20 December 2026
 
 Reviewer: Astra (gpt-6.3-astra, high), headless and read-only, on commit bce83b1 (question,
-events and verdict in `rattle/logs/astra-tls-d2-review/`). The reviewer found most of the frozen
+events and verdict kept outside this repository). The reviewer found most of the frozen
 matrix faithfully implemented, the provider calls and the server key binding substantially
 correct, and no prohibited proof escape; it reproduced two defects on the driver (the queue
 bound, and partial-write behaviour the old helper could not show).
@@ -239,8 +238,8 @@ commit after it.
 
 ## 12. D2 re-review, 20 December 2026
 
-Astra (gpt-6.3-astra, high), the same session resumed, read-only, on 9768abb
-(`rattle/logs/astra-tls-d2-review-r2/`). It confirmed the driver and verdict hashes, ran
+Astra (gpt-6.3-astra, high), the same session resumed, read-only, on 9768abb.
+It confirmed the driver and verdict hashes, ran
 `protocol.py`, `matrix.py` and `engine_events.py` and extra queue, closure and consumption checks,
 and found no further engine implementation defect; findings 3, 6 and 11 above are fixed, the
 others fixed or partly fixed as recorded, and no prohibited proof escape.
@@ -250,11 +249,11 @@ waits on the I3 theorems (finding 1 above), which need an explicit programme dec
 
 | # | Finding | Class | Disposition |
 |---|---|---|---|
-| 1 | `tests/peers.py` kept revoked output after `Fail` (reproduced: 29 stale bytes written after resuming) | must-fix | **Fixed**: the exposure is revoked at `Fail` and `Close`, nothing is written after `Close`; `engine_events.py` resumes the transport after a failure with pending output and asserts nothing more is written; the old helper fails that case (`rattle/logs/tls-d2/plants-after-review.md`) |
+| 1 | `tests/peers.py` kept revoked output after `Fail` (reproduced: 29 stale bytes written after resuming) | must-fix | **Fixed**: the exposure is revoked at `Fail` and `Close`, nothing is written after `Close`; `engine_events.py` resumes the transport after a failure with pending output and asserts nothing more is written; the old helper fails that case (`docs/plants/D2-lead.md`, the test helper) |
 | 2 | `check_history` flattened steps (a completion and `Fail` in one step passed); some scenarios checked one session | must-fix | **Fixed**: step-level checks (completion and failure in one step, the failure drain, one `AppEof`/`Close`); tested on 8 invalid and 2 valid synthetic histories; every scenario checks each session that took part |
 | 3 | The flight measurement counted later records | must-fix | **Fixed**: the server stream is cut at the record that completed the handshake; the `s_server` pairing is checked too; CCS contents are checked; `s_server`'s unconditional CCS is recorded as its choice |
 | 4 | PLAN-D2 §4.8 still failed EOF after our own queued `close_notify` | must-fix | **Fixed**: §4.8's row amended (D-note 2); `engine_events.py` adds the stalled close / EOF / drain case |
-| 5 | Plant descriptions: `cv_index − 1` is the same log; removing the guards is not a pre-existing-entry acceptance; the CCS test column was a prediction | must-fix | **Fixed** in the README: relabelled; the literal other-operation and pre-existing-entry plants recorded as not run (open); the CCS test column says "not run"; the workers' diagnostics collected in `rattle/logs/tls-d2/plants-after-review.md` |
+| 5 | Plant descriptions: `cv_index − 1` is the same log; removing the guards is not a pre-existing-entry acceptance; the CCS test column was a prediction | must-fix | **Fixed** in the README: relabelled; the literal other-operation and pre-existing-entry plants recorded as not run (open); the CCS test column says "not run"; the workers' diagnostics collected in a log kept outside this repository |
 | 6 | Narrow `complete_client`, the server mirror, `open_record` and `message` claims | should-fix | **Adopted** in the README rows |
 | 7 | Qualify the log-provenance inference and the retirement wording | should-fix | **Adopted** |
 | 8 | The server's ALPN fact from a constant; uncalled public functions | should-fix | ALPN: see H4's facts work below; the driver gains `msg-finished` and `msg-alert` and prints the facts' peer leaf (checked against the fixture); the remaining scope is stated |
@@ -262,7 +261,7 @@ waits on the I3 theorems (finding 1 above), which need an explicit programme dec
 
 ## 13. D2 confirmation review, 20 December 2026
 
-Astra, the same session resumed, read-only, on edae29d (`rattle/logs/astra-tls-d2-review-r3/`):
+Astra, the same session resumed, read-only, on edae29d:
 **accept for conditional engineering handoff** — the five must-fix findings of §12 resolved, no new
 engine defect, no proof escape; full phase-1 exit still pending the programme decision on the I3
 theorems. It reproduced the revocation, partial alert drain, flight boundary and EOF drain
@@ -291,7 +290,7 @@ the received alert) was fixed by a bounded wait for the report.
 
 ## 15. D2 delta review, 20 December 2026
 
-Astra, the same session resumed, on 4ffe8ce (`rattle/logs/astra-tls-d2-review-r4/`): **accept for
+Astra, the same session resumed, on 4ffe8ce: **accept for
 conditional engineering handoff** — no new implementation defect; the ALPN read-back preserves the
 handshake; the budget KATs are correct and independently specified; the history-check and OpenSSL
 wait changes are sound. Its should-fix findings were wording: the handshake-secret invariants are
@@ -336,7 +335,7 @@ ensures and a wrong `client-no-early-appdata` conclusion, each refused.
 
 ## 19. The final library review (Astra, CR-9), 20 December 2026
 
-Astra's final review of the programme's libraries (`rattle/logs/astra-final-libraries/verdict.md`)
+Astra's final review of the programme's libraries
 found one blocking and five should-fix items in rattle-tls. Dispositions, under the
 coordinator's CR-9 rulings:
 

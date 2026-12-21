@@ -51,6 +51,6 @@ error: list a lemma about the terms that it did not look into — `grind` found 
 
 ## Executable checks on a planted driver
 
-The D2 plants whose "Tests" column in the README names a suite were run on a driver built from the
+The D2 plants whose "Tests" column in the plant table (`docs/plants/README.md`) names a suite were run on a driver built from the
 planted source in a disposable copy (H4's reports in `D2-records.md`: P11's two drivers,
 `e2bfb01d…` and `20e7e21d…`, passed `handshakes.py` 12/12 and `matrix.py` 35/35, hence *neither*).

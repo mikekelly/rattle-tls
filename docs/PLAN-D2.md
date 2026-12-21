@@ -7,7 +7,7 @@ as sans-IO engines (I3) over D1's substrate. Revision 2 acted on Astra's plan re
 on the programme's W0-3 (per-connection `CryptoLog`); revision 4 on the third review (§6 there,
 7 findings), which recommended freezing §4 once its findings 1–5 were fixed; revision 5 on the
 confirmation review (§7 there, 4 findings); revision 6 on its follow-up (§8 there, 2 findings). It conforms to the programme's frozen Wave 0 package, revision 2, in
-`~/code/rattle-http/docs/` (`PROFILE.md`, `INTERFACES.md` I0–I3 and I5, `THEOREM.md`,
+[rattle-http](https://github.com/mikekelly/rattle-http)'s `docs/` (`PROFILE.md`, `INTERFACES.md` I0–I3 and I5, `THEOREM.md`,
 `CONVENTIONS.md`, `WORKSTREAMS.md` with W0-1 to W0-3; revision 3 of the package for I1). Where they differ from this plan they
 win, except where §11 proposes a change through the programme's procedure. Nothing here is built.
 
@@ -625,7 +625,7 @@ observations; provider-call descriptions, the log relation and failure outcomes;
 history abstraction; and the I3 theorem statements. Then Senior workers: H1 codecs and
 classifier (syntax only); H2 reassembly and record rules (after the epoch and CCS rules are
 frozen); H3 negotiation (policy over H1's syntax); H4/H5 the client and server roles over
-shared record/event machinery. Briefs in `rattle/logs/tls-d2/`; slice 16-23 through
+shared record/event machinery. Briefs were kept outside this repository; builds serialised through
 `rattle-http/tools/slice-lock`; two output bases at most; plan review (this) and a fixed-revision
 conformance review recorded separately in `docs/REVIEWS.md`.
 
