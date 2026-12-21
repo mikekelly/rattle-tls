@@ -65,11 +65,12 @@ qualification.
   consumed, read in turn from the read epoch, per step and over runs (I3 (3)); an accepted
   `AppSend` sealed in order under the write epoch (I3 (4)). Over runs whose step relation is
   `step`'s contract.
+- **Proved, the server mirror (HIST).** Every server completion's facts over one decomposition of
+  its transcript, its one signature entry over the transcript through its Certificate, its
+  flight and the client Finished verified; over runs.
 - **Open.** An exact functional twin of `step`; the link from the consumed wire input to the
   handshake messages of the transcript (it is proved for the records after the completion); the
-  server's history over one decomposition (its state invariants are proved, and its
-  `SignOk` prefix is not shown to be the transcript through Certificate); the outbound queue's
-  correspondence for the handshake flights.
+  outbound queue's correspondence for the handshake flights.
 - **Reviewed.** That the twins say what the standards say
   ([docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md)), and that the matrix twin says what the plan says.
   Independent reviews by Astra 6.3 (GPT-6.3) and their dispositions are in

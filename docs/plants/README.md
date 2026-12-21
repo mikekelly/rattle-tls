@@ -11,6 +11,7 @@ lead's). The claims are in [../CLAIMS.md](../CLAIMS.md) and the test suites name
 - [D1: executable experiments](#d1-executable-experiments)
 - [D2](#d2)
 - [M6 (roadmap item 6)](#m6-roadmap-item-6)
+- [HIST (roadmap item 9)](#hist-roadmap-item-9)
 
 ## D1: proof plants
 
@@ -136,3 +137,21 @@ Not planted: an origin swapped between two kinds that one site's contract allows
 (`input` and `dispatch` record any `InputFailure`; a refusal recorded as `RefusedRecord` where the
 code's site is stage 2 inside `handshake` is refused by `handshake`'s `HandshakeFailure`, but the
 stage-1 sites in `input` and `dispatch` are bound only by `InputFailure`).
+
+## HIST (roadmap item 9)
+
+Planted with `tools/plants.py` (ids `HIST-*`) in a disposable worktree at 910a738 (the client)
+and at a later commit (the server mirror, [HIST-server.md](HIST-server.md)), one at a time,
+each file restored byte for byte; [HIST.md](HIST.md) has each exact replacement and the build's
+diagnostic. Target `//tls/engine:tls_engine`.
+
+| Plant (`tools/plants.py` id) | Outcome |
+|---|---|
+| The validation time recorded as 0 instead of the validating step's `now` (`HIST-validated-at`) | refused (`client_message`'s `vtime`; `CHist`'s validation at `validated_at`) |
+| The certificate scheme taken from ML-DSA-65 instead of the validated leaf (`HIST-cert-scheme`) | refused (`CHist`'s `W3`: `cert_scheme_spec` of the peer's leaf) |
+| The transcript started with our random instead of our ClientHello (`HIST-ch-transcript`) | refused (`Client::new`'s invariant: `CHist` at `AwaitServerHello`) |
+| The ClientHello's share all zeros instead of the kept private state's (`HIST-share-zero`) | refused (`ChSent`: the share and the private state are one key pair's) |
+| One-byte application records admitted but not delivered (`HIST-deliver-omit`) | refused (`dispatch`'s `app`: the delivered stream grows by exactly the admitted plaintext) |
+| The client reading application data under its own application key (`HIST-read-key`) | refused (`reads`, `ReadC`; `fresh`) |
+| A step that completes and then fails (`HIST-complete-fail`) | refused (`handshake`'s `clean`) |
+| D2's ***neither*** plant: the client's group from the constant 0x11EC instead of the ServerHello (`HIST-client-group-const`) | **accepted**: still ***neither***. `CFacts2` holds of the planted code, since the ServerHello the client accepts selects 0x11EC (row 8 of §4.3 admits no other group); the value is provably equal, as the D2 record says, and no theorem about values can tell them apart |
