@@ -512,7 +512,10 @@ Rattle publishes no binaries, so build its compiler from source: clone
 `../rattle/rattle/build/rattle` should have SHA-256
 `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`. Bazel fetches rattle-sha2
 (c8a2f37) and, for D2, rattle-x25519mlkem768 (0d2f618), rattle-mldsa (f36032f), rattle-mlkem,
-rattle-x25519 and rattle-sha3 (74185fa) at the commits pinned in `MODULE.bazel`.
+rattle-x25519 and rattle-sha3 (74185fa), and the programme's rattle-http shared crate and rattle-pki,
+at the commits pinned in `MODULE.bazel`. `tools/b` is the programme's build-host wrapper (it takes
+rattle-http's `tools/slice-lock`); elsewhere use `bazel` directly as below. Paths under
+`/home/ubuntu/code` in these documents refer to that build host and are not published.
 
 ```sh
 bazel build //...      # exit 0: every proof checks, and the driver has its verdict

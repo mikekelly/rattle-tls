@@ -60,18 +60,21 @@ git_override(
 )
 
 # D2: the programme's shared crate (I0/I1: DnsName, role keys, CryptoLog, sign/verify_tls_cv) and
-# B's PKI (I2: validate_server), unpublished siblings by local_path_override, at the revisions
-# recorded in SOURCES.md for each build (rattle-http fbe939b's shared/, rattle-pki d582498).
+# B's PKI (I2: validate_server), fetched from GitHub. shared/ at this rattle-http commit is unchanged
+# since fbe939b; D2 uses rattle-pki's decode, spec and validate, unchanged since d582498.
 bazel_dep(name = "rattle_http_shared")
-local_path_override(
+git_override(
     module_name = "rattle_http_shared",
-    path = "../rattle-http/shared",
+    commit = "bfbd2d467a771b83264cb9a32ebc3b33198af12c",
+    remote = "https://github.com/mikekelly/rattle-http.git",
+    strip_prefix = "shared",
 )
 
 bazel_dep(name = "rattle_pki")
-local_path_override(
+git_override(
     module_name = "rattle_pki",
-    path = "../rattle-pki",
+    commit = "3806e5d75a0bf83be76dfc8cdbd643ef2cf1466a",
+    remote = "https://github.com/mikekelly/rattle-pki.git",
 )
 
 bazel_dep(name = "rules_rust", version = "0.74.0")
