@@ -131,6 +131,9 @@ def main():
     pr = srv.check_history(False, fail=112, alert_sent=True, closed=True)
     if logs != "0" or back != str(cid):
         pr.append(f"server log {logs}, retire {back!r}")
+    # M6: the server decided it, refusing the ClientHello.
+    if st.get("failure") != "message-AwaitClientHello:112":
+        pr.append(f"state {st} (expected failure message-AwaitClientHello:112)")
     record("connection 3: SNI refused (112); the failed server gives the configuration back", pr,
            f"Fail({srv.fail}); server log {logs}; state {st}; retired, config {back}")
 

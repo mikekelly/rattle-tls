@@ -291,10 +291,14 @@ def main():
     d, cl, srv = pair(binary)
     cl.close_app()
     peers.relay_pair(cl, srv)
+    sst, cst = d.ask(f"state {srv.id}").split(" "), d.ask(f"state {cl.id}").split(" ")
     d.close()
     p = cl.check_history(False, closed=True) + srv.check_history(False, fail=10, alert_sent=False, closed=True)
     if srv.wire_out:
         p.append(f"the server wrote {len(srv.wire_out)} bytes")
+    # M6: the server refused the record at stage 1 (failure record:10); the client did not fail.
+    if "failure:record:10" not in sst or "failure:-" not in cst:
+        p.append(f"server state {sst}, client state {cst} (expected failure record:10 and -)")
     record("client AppClose before any key: client Closes; server refuses the plaintext close_notify (10), no alert",
            p, f"client closed {cl.closed}; server Fail({srv.fail}), wrote {len(srv.wire_out)} bytes")
     # (b) The client closes after the ServerHello: its close_notify is protected, and the
@@ -357,8 +361,12 @@ def main():
     n = len(cl.steps)
     rest = cl.feed(flight[len(flight) // 2:])
     later = cl.steps[n:]
+    cst = d.ask(f"state {cl.id}").split(" ")
     d.close()
     p = cl.check_history(False, fail=0, alert_sent=False, closed=True) + srv.check_history(False)
+    # M6: the transport's EOF decided it (failure eof:0).
+    if "failure:eof:0" not in cst:
+        p.append(f"client state {cst} (expected failure eof:0)")
     if any(c != 0 or acts for _, c, acts in later):
         p.append(f"later input: {later}")
     record("EOF mid-flight: client fails, no alert, no completion; later input not consumed", p,

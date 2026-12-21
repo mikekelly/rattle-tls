@@ -150,6 +150,7 @@ def rattle_rattle(binary):
     a.close()
     b.close()
     logs = (d.ask(f"log-len {cl.id}"), d.ask(f"log-len {srv.id}"))
+    states = (state_of(d, cl.id), state_of(d, srv.id))
     d.close()
     wp, info = wire_facts(cl.wire_out, srv.wire_out[:srv.complete_out or 0])
     p = (facts_problems(cl.facts, "client") + facts_problems(srv.facts, "server")
@@ -161,6 +162,12 @@ def rattle_rattle(binary):
         p.append(f"close_notify: client eof {cl.eof}, server eof {srv.eof}")
     if (cl.facts and cl.facts[8] != "2") or logs != ("3", "1"):
         p.append(f"logs {logs}, CV index {cl.facts and cl.facts[8]}")
+    # M6: no failure recorded, and the application byte counts are the bytes delivered and sent.
+    want = ({"failure": "-", "rx": str(len(resp)), "tx": str(len(req))},
+            {"failure": "-", "rx": str(len(req)), "tx": str(len(resp))})
+    for who, st, w in (("client", states[0], want[0]), ("server", states[1], want[1])):
+        if any(st.get(k) != v for k, v in w.items()):
+            p.append(f"{who} state {st} (expected {w})")
     if cl.wire_out != srv.wire_in or srv.wire_out != cl.wire_in:
         p.append("the bytes written and received differ")
     record("Rattle client <-> Rattle server (loopback TCP)", p,
@@ -305,6 +312,7 @@ def s_client_vs_rattle(binary, files, extra=None, servername="example.test", sen
     peers.tcp_relay(conn, srv, lambda x: x.closed or x.fails, timeout=5)
     conn.close()
     out = finish(p)
+    srv.state = state_of(d, srv.id)
     d.close()
     return srv, out
 
@@ -340,6 +348,11 @@ def plaintext_alert(a):
 def server_refuses(binary, files, name, args, alert, servername="example.test", keyupdate=False):
     srv, out = s_client_vs_rattle(binary, files, extra=args, servername=servername, keyupdate=keyupdate)
     p = srv.check_history(keyupdate, fail=alert, alert_sent=True, closed=True) + srv.transport_errors
+    # M6: the server decided it, refusing a message: the ClientHello, or after completion a
+    # KeyUpdate at stage 2 (a type not permitted in Connected).
+    want = "handshake" if keyupdate else "message-AwaitClientHello"
+    if srv.state.get("failure") != f"{want}:{alert}":
+        p.append(f"server state {srv.state} (expected failure {want}:{alert})")
     if keyupdate:
         if not sent_keyupdate(out):
             p.append("-msg does not show s_client sending the KeyUpdate")
@@ -356,6 +369,11 @@ def server_refuses(binary, files, name, args, alert, servername="example.test", 
            f"{grab(out, 'SSL alert number', 'KeyUpdate')}")
 
 
+def state_of(d, sid):
+    """`state ID` → {field: value}."""
+    return dict(f.split(":", 1) for f in d.ask(f"state {sid}").split(" "))
+
+
 def client_refuses(binary, name, root, alert, kind, expected=peers.NAME, srv_name=peers.NAME):
     d = peers.Driver(binary)
     c = peers.chain()
@@ -366,11 +384,18 @@ def client_refuses(binary, name, root, alert, kind, expected=peers.NAME, srv_nam
     peers.relay_pair(cl, srv)
     logs = d.ask(f"log-len {cl.id}")
     state = d.ask(f"state {cl.id}")
+    sstate = state_of(d, srv.id)
     d.close()
     p = cl.check_history(False, fail=alert, alert_sent=True, closed=True)
     # The failure category beyond the alert (F-CR9): B's ValidationError, by the projection.
     if f"validation:{kind}" not in state.split(" ") or "status:closed" not in state.split(" "):
         p.append(f"state {state!r} (expected validation:{kind})")
+    # M6: the client decided it, refusing the Certificate (validation_failure), and the server
+    # records the peer's alert.
+    if f"failure:message-AwaitCertificate:{alert}" not in state.split(" "):
+        p.append(f"state {state!r} (expected failure:message-AwaitCertificate:{alert})")
+    if sstate.get("failure") != f"peer:{alert}":
+        p.append(f"server state {sstate} (expected failure peer:{alert})")
     if not protected_alert_last(cl):
         p.append("the client's last record is not a protected alert")
     # The peer fails with the received alert, in a step that consumed input, and sends nothing.
@@ -401,8 +426,12 @@ def client_vs_keyupdate(binary, files):
         wait_for(p, "SSL alert number", "unexpected_message")
     s.close()
     out = finish(p, timeout=5)
+    st = state_of(d, cl.id)
     d.close()
     pr = cl.check_history(True, fail=10, alert_sent=True, closed=True) + cl.transport_errors
+    # M6: the client decided it at stage 2 (KeyUpdate is not permitted in Connected).
+    if st.get("failure") != "handshake:10":
+        pr.append(f"client state {st} (expected failure handshake:10)")
     if cl.data:
         pr.append(f"application data delivered: {cl.data[:20]!r}")
     if not protected_alert_last(cl):

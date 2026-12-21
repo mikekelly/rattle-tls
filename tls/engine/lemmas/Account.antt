@@ -14,6 +14,8 @@ from Rattle.tls_engine.specs use
     Acct, FailOp, Failure, Never, VLink, appdata, fails, mrefused, validation_failure,
     AlertFailure, HandshakeFailure, InputFailure, MessageFailure, PeerFailure, LocalFailure, failure,
     Origin, RefusedRecord, RefusedHandshake, RefusedMessage, PeerAlert, TransportEof, Local
+from Rattle.pki_validate.types use ValidationError
+from RattleGenerated.Prelude use ⊤
 from Rattle.tls_engine_spec.specs.Conn use
     Action, AppData, AppEof, Close, Conn, Fail, HandshakeComplete, NeedInput, NetWrite,
     accept, accept_alert, app_send, completed, fail, finish, queue_close, running, send_records, write_open,
@@ -269,4 +271,56 @@ app_send-consumed c b k acts =
           ]
         ]
       ]
+    ]
+
+-- ── Over a run ───────────────────────────────────────────────────────────────────────────
+
+-- A run seen through its recorded failure: each step's actions and the failure it ends with,
+-- related as every `Client::step` and `Server::step` guarantees (`failed`, whose kinds are
+-- forgotten here).
+abbrev pub FailRun : Option Failure → List (List Action × Option Failure) → Type 0
+FailRun f0 [] = ⊤
+FailRun f0 (st ∷ rest) = FailOp (λ _. ⊤) f0 st.1 [] st.0 × FailRun st.1 rest
+
+abbrev pub lastf : Option Failure → List (List Action × Option Failure) → Option Failure
+lastf f0 [] = f0
+lastf f0 (st ∷ rest) = lastf st.1 rest
+
+abbrev pub emittedf : List (List Action × Option Failure) → List Action
+emittedf [] = []
+emittedf (st ∷ rest) = st.0 ++ emittedf rest
+
+pub failop-shift : (P : Failure → Type 0) (f f' : Option Failure) (a e : List Action)
+    → FailOp P f f' [] e → FailOp P f f' a (a ++ e)
+failop-shift P f f' a e h =
+    elim h [
+      inl u ↦ inl (u.0, grind (fails-app a e, u.1, append-nil))
+    | inr r ↦ inr (r.0, r.1, r.2, grind (fails-app a e, r.3), r.4)
+    ]
+
+-- Over any finite run (from `new`, the failure is None): no `Fail` at all while none is
+-- recorded, and once one is, the run emitted exactly one `Fail`, of its alert.
+pub failure-run : (f0 : Option Failure) (ss : List (List Action × Option Failure)) → FailRun f0 ss
+    → FailOp (λ _. ⊤) f0 (lastf f0 ss) [] (emittedf ss)
+failure-run f0 [] h = inl (refl, refl)
+failure-run f0 (st ∷ rest) h =
+    failop-trans (λ _. ⊤) f0 st.1 (lastf st.1 rest) [] st.0 (st.0 ++ emittedf rest) h.0
+      (failop-shift (λ _. ⊤) st.1 (lastf st.1 rest) st.0 (emittedf rest) (failure-run st.1 rest h.1))
+
+-- The validation link as a state property: no refusal recorded, or a refusal e and the
+-- failure it reports (validation_failure e: refused while handling the Certificate, with
+-- `validation_alert e`).
+abbrev pub VState : Option ValidationError → Option Failure → Type 0
+VState r f = (r ≡ None) ⊎ ((e : ValidationError) × (r ≡ Some e) × (f ≡ Some (validation_failure e)))
+
+-- Every step keeps it (`failed` is Acct), and `new` starts it (`fresh`: no refusal).
+pub vstate-step : (P : Failure → Type 0) (f f' : Option Failure) (m m' : Machine) (a a' : List Action)
+    → VState (mrefused m) f → Acct P f f' m m' a a' → VState (mrefused m') f'
+vstate-step P f f' m m' a a' v h =
+    elim h.1 [
+      inl s ↦ elim v [
+          inl n ↦ inl (s ∙ n)
+        | inr c ↦ inr (c.0, s ∙ c.1, failop-keeps P f f' a a' (validation_failure c.0) h.0 c.2)
+        ]
+    | inr c ↦ inr c
     ]
