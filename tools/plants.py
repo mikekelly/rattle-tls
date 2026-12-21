@@ -107,6 +107,25 @@ PLANTS = [
     ("M6-server-th", "The server's transcript dropped when it retires", "tls/engine/src/lib.rt",
      "    s.phase = Phase::AwaitServerHello;\n    s.entropy = None;",
      "    s.phase = Phase::AwaitServerHello;\n    s.th = Transcript::new();\n    s.entropy = None;", "//tls/engine:tls_engine"),
+    # ── HIST (roadmap item 9): the client's history, the read epoch, I3 (3) and (4) ──────────
+    ("HIST-validated-at", "The validation time recorded as 0 instead of the validating step's now", "tls/engine/src/lib.rt",
+     "            c.validated_at = now;", "            c.validated_at = 0;", "//tls/engine:tls_engine"),
+    ("HIST-cert-scheme", "The certificate scheme taken from ML-DSA-65 instead of the validated leaf", "tls/engine/src/lib.rt",
+     "            c.cert_scheme = cert_scheme_of(peer.leaf_der());", "            c.cert_scheme = scheme_of_alg(65);", "//tls/engine:tls_engine"),
+    ("HIST-ch-transcript", "The transcript started with our random instead of our ClientHello", "tls/engine/src/lib.rt",
+     "                    th.absorb(ch.as_slice());", "                    th.absorb(&e.random);", "//tls/engine:tls_engine"),
+    ("HIST-share-zero", "The ClientHello's share all zeros instead of the kept private state's", "tls/engine/src/lib.rt",
+     "client_hello(&e.random, &kex.share, cfg.expected.as_slice())", "client_hello(&e.random, &[0u8; 1216], cfg.expected.as_slice())", "//tls/engine:tls_engine"),
+    ("HIST-deliver-omit", "One-byte application records admitted but not delivered", "tls/engine/src/lib.rt",
+     "                if d.len() > 0 {", "                if d.len() > 1 {", "//tls/engine:tls_engine"),
+    ("HIST-read-key", "The client reading application data under its own application key", "tls/engine/src/lib.rt",
+     "            set_read(conn, protection(&app.server_key, &app.server_iv), at_end);",
+     "            set_read(conn, protection(&app.client_key, &app.client_iv), at_end);", "//tls/engine:tls_engine"),
+    ("HIST-complete-fail", "A step that completes and then fails", "tls/engine/src/lib.rt",
+     "            if !was && self.conn.complete {\n                return;",
+     "            if !was && self.conn.complete {\n                self.fail(80, false, FailOrigin::Local, actions);\n                return;", "//tls/engine:tls_engine"),
+    ("HIST-client-group-const", "The client's group from the constant 0x11EC instead of the ServerHello (D2's neither plant)", "tls/engine/src/lib.rt",
+     "            c.group = group;", "            c.group = 0x11EC;", "//tls/engine:tls_engine"),
 ]
 
 
