@@ -13,11 +13,15 @@ from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
 from Rattle.tls_engine.crate.needs use impl-Client-new-invariant_of-result-2-goal, client_message-returns-in-Err-14-clause-hist-goal
-from Rattle.tls_engine.specs.Lemmas.Hist use five-split, read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
+from Rattle.tls_engine.specs.Lemmas.Hist use evadmits-frame, cat-snoc, cat-app, reads-snoc, reads-app, five-split, read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
 from Rattle.tls_engine.specs use RKeeps, CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
 from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
-from Rattle.tls_engine.crate.needs use impl-Engine-open-returns-clause-twin-goal
+from Rattle.tls_engine.crate.needs use impl-Engine-step-returns-clause-admitted-goal, impl-Engine-open-returns-clause-twin-goal, impl-Engine-input-records-preserved-goal
+from Rattle.tls_engine.specs use Reads, admitted, cat, open_record, Admits, VTime, mphase
+from native.List use take, take-add, length-drop
+from RattleGenerated.Prelude use ◌-◌
+from Rattle.tls_accept_spec.specs.Accept use Connected
 from Rattle.tls_engine.crate.needs use impl-Engine-apply-returns-clause-acct-goal, impl-Engine-on_message-returns-in-Fatal-clause-acct-goal
 from Rattle.tls_engine.specs use FailOp, InputFailure, MessageFailure, HandshakeFailure, AlertFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
 from Rattle.tls_engine_spec.specs.Conn use running
@@ -1232,5 +1236,66 @@ isserver-ext (S s) (S s') e h = tt
 pub server-config-run : (m0 : Machine) (k : ServerConfig) (ss : List (List Action × Machine))
     → StepsOk m0 ss → CfgIs m0 k → CfgIs (final m0 ss) k
 server-config-run m0 k ss h c = cfgis-ext m0 (final m0 ss) k (run-extends m0 ss h) c
+
+-- ── HIST: I3 (3), the records loop of `input` ──────────────────────────────────────────
+
+pub impl-Engine-input-records-preserved {𝓁} : impl-Engine-input-records-preserved-goal {𝓁}
+impl-Engine-input-records-preserved known =
+    let I = known.records.invariant in
+    let O = known.open-item.ensures in
+    let D = known.dispatch.ensures in
+    let notdone : known.dispatch.result ≡ false = known.if-dispatch.is in
+    let run0 : running known.records.self.conn ≡ true = grind (known.if-not-running.is, known.running.ensures.value) in
+    let cdone : known.borrow-dispatch-in-Record.new.conn.complete ≡ known.borrow-open.new.conn.complete = D.ret notdone in
+    let rest : known.index-rest.result.now ≡ drop known.records.pos known.args.b.now = grind (known.index-rest.ensures.value) in
+    let rec : known.index.result.now ≡ take known.in-Record.field-0 known.index-rest.result.now = grind (known.index.ensures.value) in
+    (extends-trans _ _ _ I.0 (subst (λ x. Extends x known.borrow-dispatch-in-Record.new.m) O.same D.ext),
+     λ h. D.hist (subst (λ x. AllDone (Pm x) known.records.actions) (sym O.same) (I.1 h)),
+     once-trans known.args.self.old.conn.complete known.records.self.conn.complete known.borrow-dispatch-in-Record.new.conn.complete
+       known.args.actions.old known.records.actions known.borrow-dispatch.new I.2 (subst (λ x. Once x known.borrow-dispatch-in-Record.new.conn.complete known.records.actions known.borrow-dispatch.new) O.done D.once),
+     grind (cdone, O.done, I.3),
+     apporder-trans known.args.self.old.conn.complete known.args.actions.old known.records.actions known.borrow-dispatch.new
+       I.4 (rw (← I.3, ← O.done) D.order),
+     acct-trans InputFailure known.args.self.old.failure known.records.self.failure known.borrow-dispatch-in-Record.new.failure
+       known.args.self.old.m known.records.self.m known.borrow-dispatch-in-Record.new.m
+       known.args.actions.old known.records.actions known.borrow-dispatch.new
+       I.5 (rw (← O.status.1, ← O.same) D.acct),
+     (let lr : length known.index-rest.result.now ≡ length known.args.b.now - known.records.pos =
+        grind only (rest, length-drop known.records.pos known.args.b.now) in
+      let l1 : known.len-else-n-lt5.result ≡ length known.index-rest.result.now = known.len-else-n-lt5.ensures.value in
+      let l2 : known.len.result ≡ length known.args.b.now = known.len.ensures.value in
+      omega only (known.pos.is, known.if-n-len.is, l1, lr, l2, known.records-test.is)),
+     vtime-trans known.args.now known.args.self.old.m known.records.self.m known.borrow-dispatch-in-Record.new.m I.7 (subst (λ x. VTime known.args.now x known.borrow-dispatch-in-Record.new.m) O.same D.vtime),
+     λ r. absurd (grind (I.8 r, run0)),
+     λ arun acn acp.
+       let pv = I.9 arun acn acp in
+       let rr = pv.6 run0 in
+       let tw = O.twin rr.1 in
+       let ex : known.open-item.result ≡ (open_record pv.1 tw.0 tw.1 false true tw.4).1 = grind (tw.5, rr.0) in
+       let rd : known.borrow-open.new.conn.read ≡ (open_record pv.1 tw.0 tw.1 false true tw.4).0 = grind (tw.5, rr.0) in
+       let cp : known.borrow-open.new.conn.complete ≡ true = grind (O.done, I.3, acp) in
+       let ph : mphase known.borrow-open.new.m ≡ Connected = grind (O.same, rr.1) in
+       let ap = D.app ph cp in
+       (pv.0 ++ (known.index.result.now ∷ []), (open_record pv.1 tw.0 tw.1 false true tw.4).0,
+        pv.2 ++ admitted known.open-item.result,
+        grind (cat-snoc pv.0 known.index.result.now, pv.3, rest, rec, known.pos.is, take-add),
+        rw ex (reads-snoc known.args.self.old.conn.read pv.1 pv.0 pv.2 known.index.result.now tw.0 tw.1 tw.4 pv.4 tw.2 tw.3),
+        grind (ap.0, pv.5, append_assoc),
+        λ r2. let a1 = ap.1 r2 in (grind (a1.0, rd), a1.1)))
+
+pub impl-Engine-step-returns-clause-admitted {𝓁} : impl-Engine-step-returns-clause-admitted-goal {𝓁}
+impl-Engine-step-returns-clause-admitted known =
+    let st = known.start-actions.ensures.quietd in
+    let fi = known.finish.ensures.quietd in
+    let en = known.end.ensures in
+    rw known.end-self
+      (evadmits-frame known.args.ev known.args.self.old.conn known.borrow-start.new.conn known.borrow-event-2.new.conn
+         known.borrow-end.new.conn known.args.self.old.m known.borrow-start.new.m known.borrow-event-2.new.m
+         known.borrow-end.new.m known.start-actions.result known.borrow-event.new known.borrow-finish.new
+         known.event-consumed.result st.1 st.2 st.0 fi.0
+         (λ r3. let r2 : running known.borrow-finish-2.new.conn ≡ true = grind (r3, en.once) in
+                let f = fi.2 r2 in
+                (f.1, grind (en.once, f.0), grind (en.quietd r3, fi.1)))
+         known.event-consumed.ensures.admitted)
 
 pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read)

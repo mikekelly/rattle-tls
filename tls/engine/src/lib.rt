@@ -649,6 +649,7 @@ impl Engine {
         ensures sent { self.new.tx ≡ (self.old.tx + specs.sent_by ev result.consumed) % specs.WRAP }
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
+        ensures admitted { specs.EvAdmits ev self.old.conn self.old.m self.new.conn self.new.m [] result.actions result.consumed }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -675,6 +676,7 @@ impl Engine {
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m [] result }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
         ensures clean { (specs.fails result ≡ []) ⊎ (sp.running self.new.conn ≡ false) }
+        ensures quietd { (specs.appdata result ≡ []) × (self.new.conn ≡ self.old.conn) × (self.new.m ≡ self.old.m) }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
@@ -694,6 +696,7 @@ impl Engine {
         ensures once { self.new.conn ≡ self.old.conn }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd { sp.running self.new.conn ≡ true → self.new.m ≡ self.old.m }
     {
         if !self.conn.running() {
             self.retire();
@@ -713,6 +716,7 @@ impl Engine {
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
         ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
+        ensures admitted { specs.EvAdmits ev self.old.conn self.old.m self.new.conn self.new.m actions.old actions.new result }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -763,6 +767,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         let was = self.conn.running();
         self.conn.completed(k, actions);
@@ -780,6 +788,10 @@ impl Engine {
         ensures consumed { (result ≡ 0) ⊎ (result ≡ length b.now) }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         let c = self.connected();
         let was = self.conn.running();
@@ -818,6 +830,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → (self.new.conn.read ≡ self.old.conn.read) × (sp.running self.old.conn ≡ true))
+        }
     {
         self.conn.finish(actions);
     }
@@ -873,6 +889,10 @@ impl Engine {
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
         ensures acct { specs.Acct specs.EofFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures quietd {
+            (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
+            × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
+        }
     {
         if !self.conn.running() {
             return;
@@ -937,6 +957,7 @@ impl Engine {
     fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
         requires running { sp.running self.old.conn ≡ true }
         ensures ret { result ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
+        ensures retc { result ≡ true → self.old.conn.complete ≡ false }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1001,6 +1022,8 @@ impl Engine {
         ensures vtime { specs.VTime now self.old.m self.new.m }
         ensures clean { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → specs.fails actions.new ≡ specs.fails actions.old }
         ensures idle { sp.running self.old.conn ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
+        // HIST, I3 (3): the delivered stream is the admitted plaintexts of the records consumed.
+        ensures admitted { specs.Admits self.old.conn self.old.m self.new.conn self.new.m actions.old actions.new result b.now }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1997,6 +2020,10 @@ impl Client {
         ensures validated { specs.VTime now self.old.e.m self.new.e.m }
         // HIST: no step both completes and fails (H4 (3)).
         ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
+        // HIST, I3 (3): on NetInput, from a running Connected engine that has completed, the
+        // delivered AppData is exactly the admitted plaintexts of the records consumed, read in
+        // turn from its read epoch (`Admits`); no other event delivers any or changes that epoch.
+        ensures admitted { specs.EvAdmits ev self.old.e.conn self.old.e.m self.new.e.conn self.new.e.m [] result.actions result.consumed }
     {
         self.e.step(ev, now)
     }
@@ -2172,6 +2199,10 @@ impl Server {
         ensures validated { specs.VTime now self.old.e.m self.new.e.m }
         // HIST: no step both completes and fails (H4 (3)).
         ensures clean { (specs.hcs result.actions ≡ 0) ⊎ (specs.fails result.actions ≡ []) }
+        // HIST, I3 (3): on NetInput, from a running Connected engine that has completed, the
+        // delivered AppData is exactly the admitted plaintexts of the records consumed, read in
+        // turn from its read epoch (`Admits`); no other event delivers any or changes that epoch.
+        ensures admitted { specs.EvAdmits ev self.old.e.conn self.old.e.m self.new.e.conn self.new.e.m [] result.actions result.consumed }
     {
         self.e.step(ev, now)
     }

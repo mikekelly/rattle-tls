@@ -33,6 +33,8 @@ from Rattle.tls_rec_spec.specs.Records use
 from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
+from Rattle.tls_engine_spec.specs.Conn use running as sp_running
+from native.List use take
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
 from Rattle.tls_engine.types use C, ClientConfig, ClientState, Machine, S, ServerConfig
@@ -924,3 +926,28 @@ Reads r (x ∷ xs) r' d =
     (h : List ℕ) × (body : List ℕ) × (x ≡ h ++ body) × (length h ≡ 5) × (p : Bool) × (d2 : List ℕ)
     × (d ≡ admitted (open_record r h body false true p).1 ++ d2)
     × Reads (open_record r h body false true p).0 xs r' d2
+
+-- I3 (3) for one engine operation on NetInput b that consumed k bytes: from a running engine
+-- that is Connected and has completed, the consumed bytes are records rs read in turn from its
+-- read epoch (`Reads`), the application data it delivered is exactly their admitted plaintexts,
+-- and a still running engine reads on from the epoch they leave, still Connected.
+abbrev pub Admits : Conn → Machine → Conn → Machine → List Action → List Action → ℕ → List ℕ → Type 0
+Admits c m c' m' acts acts' k b =
+    sp_running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → (rs : List (List ℕ)) × (r' : Option State) × (d : List ℕ)
+      × (cat rs ≡ take k b) × Reads c.read rs r' d × (appdata acts' ≡ appdata acts ++ d)
+      × (sp_running c' ≡ true → (c'.read ≡ r') × (mphase m' ≡ Connected))
+
+-- I3 (3) for one step on its event (it consumed k bytes): on NetInput b, `Admits`; on any other
+-- event, no application data delivered, and a still running engine keeps its read epoch and
+-- phase.
+abbrev pub EvAdmits : Event → Conn → Machine → Conn → Machine → List Action → List Action → ℕ → Type 0
+EvAdmits (ENetInput b) c m c' m' a a' k = Admits c m c' m' a a' k b
+EvAdmits ENetEof c m c' m' a a' k =
+    (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))
+EvAdmits (ENetWriteCompleted _) c m c' m' a a' k =
+    (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))
+EvAdmits (EAppSend _) c m c' m' a a' k =
+    (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))
+EvAdmits EAppClose c m c' m' a a' k =
+    (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))

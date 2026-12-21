@@ -8,19 +8,20 @@ from Rattle.pki_validate.specs use Peer
 from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
 from Rattle.tls_accept_spec.specs.Accept use Phase
 from Rattle.tls_engine.types use ClientState, Machine, C, S
-from RattleGenerated.Prelude use ⊤
+from RattleGenerated.Prelude use ⊤, length
+from Rattle.tls_engine_spec.specs.Conn use running as sp_running
 from Rattle.tls_engine_spec.specs.Conn use Conn, Action, accept, app_send, seal_all, MAX_FRAGMENT, keys_of
 from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases
 from Rattle.tls_engine.specs.Lemmas.Account use accept-status
 from Rattle.rfc9846record.specs.Record use State, fragments, nonce
 from Rattle.rfc9846record.specs.Protect use open_step, aead_open
-from Rattle.tls_engine.specs use ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
-from Rattle.tls_accept_spec.specs.Accept use AwaitFinished
+from Rattle.tls_engine.specs use EvAdmits, Admits, Event, ENetInput, ENetEof, ENetWriteCompleted, EAppSend, EAppClose, mphase, appdata, Reads, admitted, cat, open_record, ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
+from Rattle.tls_accept_spec.specs.Accept use AwaitFinished, Connected
 from native.List use drop, get_elem?
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
 from Rattle.tls_hscrypto.specs use ApSecrets
-from std.List use append_assoc
+from std.List use append_assoc, append-nil
 
 pub some-inj : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
 some-inj e = cc (e)
@@ -225,3 +226,55 @@ five-split (x0 ∷ x1 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h2)
 five-split (x0 ∷ x1 ∷ x2 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h3)
 five-split (x0 ∷ x1 ∷ x2 ∷ x3 ∷ []) a b c d e h0 h1 h2 h3 h4 = absurd (cc h4)
 five-split (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ r) a b c d e h0 h1 h2 h3 h4 = grind (h0, h1, h2, h3, h4)
+
+-- ── I3 (3): records read in turn ────────────────────────────────────────────────────────
+
+pub cat-snoc : (rs : List (List ℕ)) (x : List ℕ) → cat (rs ++ (x ∷ [])) ≡ cat rs ++ x
+cat-snoc [] x = grind (append-nil)
+cat-snoc (y ∷ ys) x = grind (append_assoc, cat-snoc ys x)
+
+pub cat-app : (rs ss : List (List ℕ)) → cat (rs ++ ss) ≡ cat rs ++ cat ss
+cat-app [] ss = refl
+cat-app (y ∷ ys) ss = grind (append_assoc, cat-app ys ss)
+
+-- One more record read after rs.
+pub reads-snoc : (r r1 : Option State) (rs : List (List ℕ)) (d1 : List ℕ) (x h body : List ℕ) (p : Bool)
+    → Reads r rs r1 d1 → x ≡ h ++ body → length h ≡ 5
+    → Reads r (rs ++ (x ∷ [])) (open_record r1 h body false true p).0 (d1 ++ admitted (open_record r1 h body false true p).1)
+reads-snoc r r1 [] d1 x h body p rd e l =
+    subst (λ q. Reads r ([] ++ (x ∷ [])) (open_record q h body false true p).0 (d1 ++ admitted (open_record q h body false true p).1))
+      (sym rd.0) (h, body, e, l, p, [], grind (rd.1, append-nil), (refl, refl))
+reads-snoc r r1 (y ∷ ys) d1 x h body p rd e l =
+    (rd.0, rd.1, rd.2, rd.3, rd.4, rd.5 ++ admitted (open_record r1 h body false true p).1,
+     grind (rd.6, append_assoc),
+     reads-snoc (open_record r rd.0 rd.1 false true rd.4).0 r1 ys rd.5 x h body p rd.7 e l)
+
+-- Reads compose.
+pub reads-app : (r r1 r2 : Option State) (rs ss : List (List ℕ)) (d1 d2 : List ℕ)
+    → Reads r rs r1 d1 → Reads r1 ss r2 d2 → Reads r (rs ++ ss) r2 (d1 ++ d2)
+reads-app r r1 r2 [] ss d1 d2 h1 h2 = grind (h1.0, h1.1, h2)
+reads-app r r1 r2 (y ∷ ys) ss d1 d2 h1 h2 =
+    (h1.0, h1.1, h1.2, h1.3, h1.4, h1.5 ++ d2, grind (h1.6, append_assoc),
+     reads-app (open_record r h1.0 h1.1 false true h1.4).0 r1 r2 ys ss h1.5 d2 h1.7 h2)
+
+
+-- One step's I3 (3) from its event's: `start` acts on neither the connection nor the machine
+-- and delivers nothing; `finish` and `end` deliver nothing, and a connection still running
+-- after them was running before, with the same read epoch and machine.
+pub evadmits-frame : (ev : Event) (c0 c1 c2 c3 : Conn) (m0 m1 m2 m3 : Machine) (a0 a1 a2 : List Action) (k : ℕ)
+    → c1 ≡ c0 → m1 ≡ m0 → appdata a0 ≡ [] → appdata a2 ≡ appdata a1
+    → (sp_running c3 ≡ true → (sp_running c2 ≡ true) × (c3.read ≡ c2.read) × (m3 ≡ m2))
+    → EvAdmits ev c1 m1 c2 m2 a0 a1 k → EvAdmits ev c0 m0 c3 m3 [] a2 k
+evadmits-frame (ENetInput b) c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
+    λ r ph cp.
+      let x = h (rw ec r) (rw em ph) (rw ec cp) in
+      (x.0, x.1, x.2, x.3, rw (← ec) x.4, grind (a21, x.5, a0n),
+       λ r3. let f = fr r3 in let y = x.6 f.0 in (f.1 ∙ y.0, rw f.2 y.1))
+evadmits-frame ENetEof c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
+    (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
+evadmits-frame (ENetWriteCompleted n) c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
+    (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
+evadmits-frame (EAppSend b) c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
+    (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
+evadmits-frame EAppClose c0 c1 c2 c3 m0 m1 m2 m3 a0 a1 a2 k ec em a0n a21 fr h =
+    (grind (a21, h.0, a0n), λ r3. let f = fr r3 in let y = h.1 f.0 in (f.1 ∙ y.0 ∙ ap (λ z. z.read) ec, ap mphase f.2 ∙ y.1 ∙ ap mphase em))
