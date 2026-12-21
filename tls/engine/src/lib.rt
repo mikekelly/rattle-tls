@@ -81,6 +81,15 @@ pub enum TlsEvent<'a> {
     AppClose,
 }
 
+impl<'a> Model for TlsEvent<'a> {
+    ghost Value = { specs.Event };
+    ghost NetInput = { λ b. specs.ENetInput b.now };
+    ghost NetEof = { specs.ENetEof };
+    ghost NetWriteCompleted = { λ k. specs.ENetWriteCompleted k };
+    ghost AppSend = { λ b. specs.EAppSend b.now };
+    ghost AppClose = { specs.EAppClose };
+}
+
 /// Which end of the connection.
 #[derive(Clone, Copy)]
 pub enum TlsRole {
@@ -194,6 +203,53 @@ impl Model for TlsAction {
     ghost AppEof = { λ close_notify. sp.AppEof close_notify };
     ghost Close = { sp.Close };
     ghost Fail = { λ a. sp.Fail a };
+}
+
+/// Who decided a connection's failure, and where (PLAN-D2 §11: "failed connections record the
+/// deciding endpoint and the refusal category"; F-CR9). `Client::failure` and
+/// `Server::failure` report it with the alert of the `Fail` it was reported by.
+#[derive(Clone, Copy)]
+pub enum FailOrigin {
+    /// This endpoint refused a record (PLAN-D2 §4.0 stage 1: framing, the plaintext-record
+    /// rules, the CCS rule, deprotection, application data out of place).
+    RefusedRecord,
+    /// This endpoint refused handshake content at stage 2 (the header, a type not permitted
+    /// now, the size cap).
+    RefusedHandshake,
+    /// This endpoint refused a whole handshake message that arrived in this phase (stages 3–6
+    /// of its table, the end-of-record rule at a read-key change, or an internal error decided
+    /// while handling it, 80).
+    RefusedMessage(Phase),
+    /// The peer's fatal alert, whose description `Fail` carries; no alert of ours.
+    PeerAlert,
+    /// The transport's EOF before the handshake completed (`Fail(0)`); no alert.
+    TransportEof,
+    /// A local failure that calls for no alert (`Fail(80)`): a log with entries at
+    /// construction, a refused seal, receive exhaustion, a driver error.
+    Local,
+}
+
+impl Model for FailOrigin {
+    ghost Value = { specs.Origin };
+    ghost RefusedRecord = { specs.RefusedRecord };
+    ghost RefusedHandshake = { specs.RefusedHandshake };
+    ghost RefusedMessage = { λ p. specs.RefusedMessage p };
+    ghost PeerAlert = { specs.PeerAlert };
+    ghost TransportEof = { specs.TransportEof };
+    ghost Local = { specs.Local };
+}
+
+/// A connection's failure: who decided it, and the alert of the `Fail(alert)` it was reported
+/// by (sent iff a `NetWrite` followed in that step).
+#[derive(Clone, Copy)]
+pub struct Failure {
+    pub origin: FailOrigin,
+    pub alert: u8,
+}
+
+impl Model for Failure {
+    ghost Value = { specs.Failure };
+    ghost Failure = { λ origin alert. specs.failure origin alert };
 }
 
 /// One step's outcome.
@@ -486,12 +542,22 @@ struct Engine {
     m: Machine,
     /// A failure at construction (a log with entries, or no ClientHello) still to be reported.
     report: bool,
+    /// The failure this connection reported with its `Fail`, and who decided it (M6).
+    failure: Option<Failure>,
+    /// The application bytes delivered as `AppData`, and those accepted by `AppSend`, so far,
+    /// modulo 2^64.
+    rx: u64,
+    tx: u64,
     ghost epochs: { specs.EngOk conn m },
     ghost completes: { specs.Completes m conn.complete },
+    ghost failing: { sp.running conn ≡ true → failure ≡ None },
+    ghost reported: { report ≡ true → (sp.running conn ≡ false) × (failure ≡ None) },
 }
 
 impl Engine {
-    fn phase(&self) -> Phase {
+    fn phase(&self) -> Phase
+        ensures { result ≡ specs.mphase self.now.m }
+    {
         match &self.m {
             Machine::C(c) => c.phase,
             Machine::S(s) => s.phase,
@@ -523,7 +589,9 @@ impl Engine {
         }
     }
 
-    fn log(&self) -> &CryptoLog {
+    fn log(&self) -> &CryptoLog
+        ensures { result.now ≡ specs.mlog self.now.m }
+    {
         match &self.m {
             Machine::C(c) => &c.log,
             Machine::S(s) => &s.log,
@@ -559,11 +627,25 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete [] result.actions }
         ensures order { specs.AppOrd self.old.conn.complete [] result.actions }
+        ensures acct { specs.Acct (specs.EventFailure ev) self.old.failure self.new.failure self.old.m self.new.m [] result.actions }
+        ensures consumed { specs.Consumes ev result.consumed }
+        ensures received { self.new.rx ≡ (self.old.rx + length (specs.appdata result.actions)) % specs.WRAP }
+        ensures sent { self.new.tx ≡ (self.old.tx + specs.sent_by ev result.consumed) % specs.WRAP }
     {
+        let sending = is_send(&ev);
+        let rx = self.rx;
+        let tx = self.tx;
         let mut actions = self.start();
         let consumed = self.event(ev, now, &mut actions);
         self.finish(&mut actions);
         self.end();
+        let n = app_bytes(actions.as_slice());
+        self.rx = rx.wrapping_add(n);
+        if sending {
+            self.tx = tx.wrapping_add(consumed as u64);
+        } else {
+            self.tx = tx;
+        }
         Step { consumed, actions }
     }
 
@@ -572,10 +654,12 @@ impl Engine {
         ensures hist { specs.AllDone (specs.Pm self.new.m) result }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { (self.new.conn.complete ≡ self.old.conn.complete) × (specs.hcs result ≡ 0) × (specs.apps result ≡ 0) }
+        ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m [] result }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
             self.report = false;
+            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });
             actions.push(TlsAction::Fail(80));
             return actions;
         }
@@ -588,6 +672,7 @@ impl Engine {
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { self.new.conn ≡ self.old.conn }
+        ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
     {
         if !self.conn.running() {
             self.retire();
@@ -602,6 +687,8 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
+        ensures acct { specs.Acct (specs.EventFailure ev) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures consumed { specs.Consumes ev result }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -632,6 +719,7 @@ impl Engine {
         ensures { (sp.running self.new.conn ≡ false) × specs.Scrubbed self.new.m }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures same { self.new.conn ≡ self.old.conn }
+        ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
     {
         match &mut self.m {
             Machine::C(c) => retire_client(c),
@@ -648,8 +736,13 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
+        let was = self.conn.running();
         self.conn.completed(k, actions);
+        if was && !self.conn.running() {
+            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });
+        }
     }
 
     fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize
@@ -657,9 +750,16 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures consumed { (result ≡ 0) ⊎ (result ≡ length b.now) }
     {
         let c = self.connected();
-        self.conn.app_send(b, c, actions)
+        let was = self.conn.running();
+        let n = self.conn.app_send(b, c, actions);
+        if was && !self.conn.running() {
+            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });
+        }
+        n
     }
 
     fn close(&mut self, actions: &mut Vec<TlsAction>)
@@ -668,8 +768,13 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.LocalFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
+        let was = self.conn.running();
         self.conn.queue_close(actions);
+        if was && !self.conn.running() {
+            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });
+        }
     }
 
     fn finish(&mut self, actions: &mut Vec<TlsAction>)
@@ -678,28 +783,41 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         self.conn.finish(actions);
     }
 
-    fn fail(&mut self, code: u8, send: bool, actions: &mut Vec<TlsAction>)
+    /// The failure rule (§5.5), recording who decided it if the connection was running.
+    fn fail(&mut self, code: u8, send: bool, origin: FailOrigin, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct (λ x. x ≡ specs.failure origin code) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures records { sp.running self.old.conn ≡ true → self.new.failure ≡ Some (specs.failure origin code) }
     {
+        if self.conn.running() {
+            self.failure = Some(Failure { origin, alert: code });
+        }
         self.conn.fail(code, send, actions);
     }
 
+    /// A stage-1 verdict: `Fatal` is a refusal of the record, `Silent` a local failure.
     fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>)
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
-        self.conn.apply(v, actions);
+        match v {
+            Verdict::Go => {}
+            Verdict::Fatal(a) => self.fail(a, true, FailOrigin::RefusedRecord, actions),
+            Verdict::Silent(a) => self.fail(a, false, FailOrigin::Local, actions),
+        }
     }
 
     /// Transport EOF (§4.8).
@@ -709,6 +827,7 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.EofFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         if !self.conn.running() {
             return;
@@ -720,7 +839,7 @@ impl Engine {
                     actions.push(TlsAction::AppEof { close_notify: false });
                     return;
                 } else if self.conn.write_open() {
-                    self.fail(0, false, actions);
+                    self.fail(0, false, FailOrigin::TransportEof, actions);
                     return;
                 } else {
                     // Our close_notify is queued or sent before completion: the handshake was
@@ -742,6 +861,7 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -755,7 +875,7 @@ impl Engine {
         } else if desc == 90 {
             return;
         } else {
-            self.fail(desc, false, actions);
+            self.fail(desc, false, FailOrigin::PeerAlert, actions);
             return;
         }
     }
@@ -765,11 +885,13 @@ impl Engine {
     /// when this record completed the handshake: the step then ends with it.
     #[partial]
     fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
+        requires running { sp.running self.old.conn ≡ true }
         ensures ret { result ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         match item {
             Item::Handshake(f) => {
@@ -790,7 +912,7 @@ impl Engine {
                         deliver(ph, self.conn.complete, d, actions);
                         return false;
                     } else {
-                        self.fail(10, true, actions);
+                        self.fail(10, true, FailOrigin::RefusedRecord, actions);
                         return false;
                     }
                 }
@@ -814,6 +936,8 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.AppOrd self.old.conn.complete actions.old actions.new }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures consumed { result ≤ length b.now }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -828,12 +952,12 @@ impl Engine {
             match split_record(rest, self.conn.read_protected()) {
                 Framing::NeedMore => break,
                 Framing::Overflow => {
-                    self.fail(22, true, actions);
+                    self.fail(22, true, FailOrigin::RefusedRecord, actions);
                     return pos;
                 }
                 Framing::Record(n) => {
                     if n < 5 || n > rest.len() {
-                        self.fail(80, false, actions);
+                        self.fail(80, false, FailOrigin::Local, actions);
                         return pos;
                     }
                     pos = pos + n;
@@ -856,6 +980,7 @@ impl Engine {
     fn open(&mut self, record: &[u8]) -> Item
         ensures same { self.new.m ≡ self.old.m }
         ensures done { self.new.conn.complete ≡ self.old.conn.complete }
+        ensures status { (self.new.conn.status ≡ self.old.conn.status) × (self.new.failure ≡ self.old.failure) }
     {
         if record.len() < 5 {
             return Item::Fail(Verdict::Silent(80));
@@ -874,10 +999,12 @@ impl Engine {
     /// changes the read key must end its record.
     #[partial]
     fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>)
+        requires running { sp.running self.old.conn ≡ true }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -891,12 +1018,12 @@ impl Engine {
             let (k, done) = match self.reasm.push_one(&f[i..], permitted.as_slice()) {
                 Ok(r) => r,
                 Err(a) => {
-                    self.fail(a, true, actions);
+                    self.fail(a, true, FailOrigin::RefusedHandshake, actions);
                     return;
                 }
             };
             if k == 0 || k > f.len() - i {
-                self.fail(80, false, actions);
+                self.fail(80, false, FailOrigin::Local, actions);
                 return;
             }
             i = i + k;
@@ -911,19 +1038,28 @@ impl Engine {
     /// failure, or the connection no longer running).
     #[partial]
     fn on_message(&mut self, done: Option<(u8, Vec<u8>)>, f: &[u8], i: usize, now: u64, actions: &mut Vec<TlsAction>) -> bool
+        requires running { sp.running self.old.conn ≡ true }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures go {
+            result ≡ false
+            → (sp.running self.new.conn ≡ true) × (self.new.failure ≡ self.old.failure)
+              × (specs.fails actions.new ≡ specs.fails actions.old)
+              × (specs.mrefused self.new.m ≡ specs.mrefused self.old.m)
+        }
     {
         match done {
             None => return false,
             Some((typ, bytes)) => {
                 let at_end = i == f.len() && self.reasm.at_record_end_is_empty();
+                let ph = self.phase();
                 match self.message(typ, bytes.as_slice(), f, i, at_end, now, actions) {
                     Handled::Go => return !self.conn.running(),
                     Handled::Fatal(a) => {
-                        self.fail(a, true, actions);
+                        self.fail(a, true, FailOrigin::RefusedMessage(ph), actions);
                         return true;
                     }
                 }
@@ -942,6 +1078,15 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+        ensures quiet {
+            (self.new.conn.status ≡ self.old.conn.status) × (self.new.failure ≡ self.old.failure)
+            × (specs.fails actions.new ≡ specs.fails actions.old)
+        }
+        ensures refused {
+            (specs.mrefused self.new.m ≡ specs.mrefused self.old.m)
+            ⊎ ((e : pvt.ValidationError) × (specs.mrefused self.new.m ≡ Some e)
+               × (result ≡ Fatal (acc.validation_alert e)) × (specs.mphase self.old.m ≡ acc.AwaitCertificate))
+        }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -951,6 +1096,33 @@ impl Engine {
             Machine::S(s) => server_message(s, &mut self.conn, typ, msg, at_end, actions),
         }
     }
+}
+
+/// Whether the event is an `AppSend`.
+fn is_send(ev: &TlsEvent) -> bool
+    ensures { (result ≡ true) → (n : ℕ) → specs.sent_by ev.now n ≡ n }
+    ensures not { (result ≡ false) → (n : ℕ) → specs.sent_by ev.now n ≡ 0 }
+{
+    match ev {
+        TlsEvent::AppSend(_) => true,
+        _ => false,
+    }
+}
+
+/// The total length of the `AppData` payloads among `actions`, modulo 2^64.
+fn app_bytes(actions: &[TlsAction]) -> u64
+    ensures { result ≡ length (specs.appdata actions.now) % specs.WRAP }
+{
+    let mut n: u64 = 0;
+    for a in actions {
+        match a {
+            TlsAction::AppData(d) => {
+                n = n.wrapping_add(d.len() as u64);
+            }
+            _ => {}
+        }
+    }
+    n
 }
 
 /// A handshake message: header and body, or None if the body is absent or too long.
@@ -1029,6 +1201,7 @@ fn set_read(conn: &mut Conn, p: Protection, at_end: bool)
 fn retire_client(c: &mut ClientState)
     ensures { (c.new.hs ≡ None) × (c.new.app ≡ None) × (c.new.peer ≡ None) × (c.new.private ≡ replicate 2432 0) }
     ensures keeps { (c.new.log ≡ c.old.log) × (c.new.th ≡ c.old.th) × (c.new.cfg ≡ c.old.cfg) }
+    ensures refused { c.new.refused ≡ c.old.refused }
     ensures dead { c.new.phase ≡ acc.AwaitClientHello }
 {
     c.phase = Phase::AwaitClientHello;
@@ -1118,6 +1291,7 @@ fn sent_cv_scheme(msg: &[u8]) -> Option<u16>
 /// The server's protected flight, each message accepted in turn (sealed under the write epoch).
 fn accept_flight(conn: &mut Conn, ee: &[u8], cert: &[u8], cv: &[u8], fin: &[u8]) -> bool
     ensures { conn.new.complete ≡ conn.old.complete }
+    ensures status { conn.new.status ≡ conn.old.status }
 {
     if !conn.accept(22, 3, ee) {
         return false;
@@ -1233,8 +1407,10 @@ fn client_message(
     requires completes { conn.old.complete ≡ true → (c.old.phase ≡ acc.Connected) ⊎ (c.old.phase ≡ acc.AwaitClientHello) }
     ensures refused {
         (c.new.refused ≡ c.old.refused)
-        ⊎ ((e : pvt.ValidationError) × (c.new.refused ≡ Some e) × (result ≡ Fatal (acc.validation_alert e)))
+        ⊎ ((e : pvt.ValidationError) × (c.new.refused ≡ Some e) × (result ≡ Fatal (acc.validation_alert e))
+           × (c.old.phase ≡ acc.AwaitCertificate))
     }
+    ensures quiet { (conn.new.status ≡ conn.old.status) × (specs.fails actions.new ≡ specs.fails actions.old) }
     ensures completes { conn.new.complete ≡ true → (c.new.phase ≡ acc.Connected) ⊎ (c.new.phase ≡ acc.AwaitClientHello) }
     ensures epoch { specs.EpochC conn.old c.old.phase c.old.app → specs.EpochC conn.new c.new.phase c.new.app }
     ensures hist { specs.AllDone (specs.Pm (C c.old)) actions.old → specs.AllDone (specs.Pm (C c.new)) actions.new }
@@ -1449,6 +1625,7 @@ fn server_message(
     ensures ext { specs.Extends (S s.old) (S s.new) }
     ensures once { specs.Once conn.old.complete conn.new.complete actions.old actions.new }
     ensures order { specs.apps actions.new ≡ specs.apps actions.old }
+    ensures quiet { (conn.new.status ≡ conn.old.status) × (specs.fails actions.new ≡ specs.fails actions.old) }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1597,6 +1774,9 @@ impl Client {
         ensures start {
             (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
         }
+        ensures fresh {
+            (result.e.failure ≡ None) × (result.e.rx ≡ 0) × (result.e.tx ≡ 0) × (specs.mrefused result.e.m ≡ None)
+        }
     {
         let kex = tls_hscrypto::client_share(&e.mlkem_seed, &e.x25519);
         let mut th = Transcript::new();
@@ -1624,6 +1804,9 @@ impl Client {
                 conn,
                 reasm: Reassembler::new(),
                 report,
+                failure: None,
+                rx: 0,
+                tx: 0,
                 m: Machine::C(ClientState {
                     phase: Phase::AwaitServerHello,
                     log,
@@ -1660,17 +1843,52 @@ impl Client {
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
         ensures once { specs.Once self.old.e.conn.complete self.new.e.conn.complete [] result.actions }
         ensures order { specs.AppOrd self.old.e.conn.complete [] result.actions }
+        // M6 (F-CR9): the failure this step reported, if any, with who decided it (`failure`);
+        // the client's validation refusal and the failure it reports; what the step consumed of
+        // its event; and the application byte counts.
+        ensures failed { specs.Acct (specs.EventFailure ev) self.old.e.failure self.new.e.failure self.old.e.m self.new.e.m [] result.actions }
+        ensures consumed { specs.Consumes ev result.consumed }
+        ensures received { self.new.e.rx ≡ (self.old.e.rx + length (specs.appdata result.actions)) % specs.WRAP }
+        ensures sent { self.new.e.tx ≡ (self.old.e.tx + specs.sent_by ev result.consumed) % specs.WRAP }
     {
         self.e.step(ev, now)
     }
 
     /// The queue: generated bytes not yet completed; `NetWrite(n)` exposes its first n.
-    pub fn output(&self) -> &[u8] {
+    pub fn output(&self) -> &[u8]
+        ensures { result.now ≡ self.now.e.conn.queue }
+    {
         self.e.conn.queue.as_slice()
     }
 
-    pub fn log(&self) -> &CryptoLog {
+    /// This connection's own log.
+    pub fn log(&self) -> &CryptoLog
+        ensures { result.now ≡ specs.mlog self.now.e.m }
+    {
         self.e.log()
+    }
+
+    /// The failure this connection reported with its `Fail`, if it did: who decided it, and
+    /// the alert (`Fail`'s). `step`'s `failed` ensures says that the step which records it emits
+    /// exactly that one `Fail`, and that no other step emits any.
+    pub fn failure(&self) -> Option<Failure>
+        ensures { result ≡ self.now.e.failure }
+    {
+        self.e.failure
+    }
+
+    /// The application bytes this connection has delivered as `AppData`, modulo 2^64.
+    pub fn app_received(&self) -> u64
+        ensures { result ≡ self.now.e.rx }
+    {
+        self.e.rx
+    }
+
+    /// The application bytes this connection has accepted by `AppSend`, modulo 2^64.
+    pub fn app_sent(&self) -> u64
+        ensures { result ≡ self.now.e.tx }
+    {
+        self.e.tx
     }
 
     /// Why the server's chain was refused, if it was (`validate_peer`'s `ValidationError`; the
@@ -1739,6 +1957,14 @@ impl Server {
     /// A server under `cfg`, owning `log`, awaiting a ClientHello. `retire` gives `cfg` back.
     pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> Server
         ensures config { specs.CfgIs result.e.m cfg }
+        // M6: as `Client::new`'s, the log's identity and starting length, no completion, and
+        // nothing failed or counted yet.
+        ensures start {
+            (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
+        }
+        ensures fresh {
+            (result.e.failure ≡ None) × (result.e.rx ≡ 0) × (result.e.tx ≡ 0) × (specs.mrefused result.e.m ≡ None)
+        }
     {
         let log_id = log.id();
         let log_start = log.len();
@@ -1753,6 +1979,9 @@ impl Server {
                 conn,
                 reasm: Reassembler::new(),
                 report,
+                failure: None,
+                rx: 0,
+                tx: 0,
                 m: Machine::S(ServerState {
                     phase: Phase::AwaitClientHello,
                     log,
@@ -1783,6 +2012,15 @@ impl Server {
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
+        // M6: the engine's completion and ordering ensures, exported for the server too (at most
+        // one completion and no AppData before it over any run: `client-at-most-once` and
+        // `client-no-early-appdata` are about any role's `once` and `order`), and as `Client::step`.
+        ensures once { specs.Once self.old.e.conn.complete self.new.e.conn.complete [] result.actions }
+        ensures order { specs.AppOrd self.old.e.conn.complete [] result.actions }
+        ensures failed { specs.Acct (specs.EventFailure ev) self.old.e.failure self.new.e.failure self.old.e.m self.new.e.m [] result.actions }
+        ensures consumed { specs.Consumes ev result.consumed }
+        ensures received { self.new.e.rx ≡ (self.old.e.rx + length (specs.appdata result.actions)) % specs.WRAP }
+        ensures sent { self.new.e.tx ≡ (self.old.e.tx + specs.sent_by ev result.consumed) % specs.WRAP }
     {
         self.e.step(ev, now)
     }
@@ -1796,19 +2034,46 @@ impl Server {
         ensures config { specs.CfgIs self.e.m result }
     {
         let Server { e } = self;
-        let Engine { conn: _conn, reasm: _reasm, m, report: _report } = e;
+        let Engine { conn: _conn, reasm: _reasm, m, report: _report, failure: _failure, rx: _rx, tx: _tx } = e;
         match m {
             Machine::S(s) => s.cfg,
             Machine::C(_c) => unreachable!(),
         }
     }
 
-    pub fn output(&self) -> &[u8] {
+    /// The queue: generated bytes not yet completed; `NetWrite(n)` exposes its first n.
+    pub fn output(&self) -> &[u8]
+        ensures { result.now ≡ self.now.e.conn.queue }
+    {
         self.e.conn.queue.as_slice()
     }
 
-    pub fn log(&self) -> &CryptoLog {
+    /// This connection's own log.
+    pub fn log(&self) -> &CryptoLog
+        ensures { result.now ≡ specs.mlog self.now.e.m }
+    {
         self.e.log()
+    }
+
+    /// The failure this connection reported with its `Fail`, if it did (as `Client::failure`).
+    pub fn failure(&self) -> Option<Failure>
+        ensures { result ≡ self.now.e.failure }
+    {
+        self.e.failure
+    }
+
+    /// The application bytes this connection has delivered as `AppData`, modulo 2^64.
+    pub fn app_received(&self) -> u64
+        ensures { result ≡ self.now.e.rx }
+    {
+        self.e.rx
+    }
+
+    /// The application bytes this connection has accepted by `AppSend`, modulo 2^64.
+    pub fn app_sent(&self) -> u64
+        ensures { result ≡ self.now.e.tx }
+    {
+        self.e.tx
     }
 
     /// The identity of the log this connection owns (`CryptoLog::id`), fixed at construction.

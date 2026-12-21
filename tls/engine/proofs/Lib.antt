@@ -11,12 +11,16 @@ from Rattle.rattle_http_shared.types use LOG_LIMIT, Sign, TlsServerCv, Verify
 from Rattle.rattle_http_shared.specs.Sig use entry
 from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
+from Rattle.tls_engine.crate.needs use impl-Engine-apply-returns-clause-acct-goal, impl-Engine-on_message-returns-in-Fatal-clause-acct-goal
+from Rattle.tls_engine.specs use FailOp, InputFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
+from Rattle.tls_engine_spec.specs.Conn use running
+from Rattle.tls_accept_spec.specs.Accept use validation_alert
 from Rattle.tls_engine.crate.needs use
     client_message-invariant_of-c-in-AwaitCertificateVerify-goal, client_message-invariant_of-c-in-AwaitFinished-goal,
     server_message-invariant_of-s-in-AwaitClientFinished-goal, server_message-invariant_of-s-in-AwaitClientHello-goal,
     client_message-invariant_of-c-in-AwaitServerHello-goal, client_message-invariant_of-c-in-AwaitEncryptedExtensions-goal,
     client_message-invariant_of-c-in-AwaitCertificate-goal, client_message-invariant_of-c-in-Err-2-goal,
-    client_message-complete_client-requires-goal, client_message-returns-in-AwaitServerHello-clause-ext-goal, client_message-returns-in-AwaitServerHello-clause-hist-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-ext-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-hist-goal, client_message-returns-in-Err-10-clause-ext-goal, client_message-returns-in-Err-10-clause-hist-goal, client_message-returns-in-AwaitCertificate-clause-ext-goal, client_message-returns-in-AwaitCertificate-clause-hist-goal, client_message-returns-in-Err-13-clause-ext-goal, client_message-returns-in-Err-13-clause-hist-goal, client_message-returns-in-AwaitCertificateVerify-clause-ext-goal, client_message-returns-in-AwaitCertificateVerify-clause-hist-goal, client_message-returns-then-not-accept-clause-ext-goal, client_message-returns-then-not-accept-clause-hist-goal, client_message-returns-in-AwaitFinished-clause-ext-goal, client_message-returns-in-AwaitFinished-clause-hist-goal, impl-Engine-completed-returns-clause-hist-goal, impl-Engine-send-returns-clause-hist-goal, impl-Engine-close-returns-clause-hist-goal, impl-Engine-finish-returns-clause-hist-goal, impl-Engine-fail-returns-clause-hist-goal, impl-Engine-apply-returns-clause-hist-goal, impl-Engine-send-invariant_of-self-goal
+    client_message-complete_client-requires-goal, client_message-returns-in-AwaitServerHello-clause-ext-goal, client_message-returns-in-AwaitServerHello-clause-hist-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-ext-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-hist-goal, client_message-returns-in-Err-10-clause-ext-goal, client_message-returns-in-Err-10-clause-hist-goal, client_message-returns-in-AwaitCertificate-clause-ext-goal, client_message-returns-in-AwaitCertificate-clause-hist-goal, client_message-returns-in-Err-13-clause-ext-goal, client_message-returns-in-Err-13-clause-hist-goal, client_message-returns-in-AwaitCertificateVerify-clause-ext-goal, client_message-returns-in-AwaitCertificateVerify-clause-hist-goal, client_message-returns-then-not-accept-clause-ext-goal, client_message-returns-then-not-accept-clause-hist-goal, client_message-returns-in-AwaitFinished-clause-ext-goal, client_message-returns-in-AwaitFinished-clause-hist-goal, impl-Engine-completed-returns-clause-hist-goal, impl-Engine-send-returns-clause-hist-goal, impl-Engine-close-returns-clause-hist-goal, impl-Engine-finish-returns-clause-hist-goal, impl-Engine-fail-returns-clause-hist-goal, impl-Engine-send-invariant_of-self-goal
 from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ChOk, AppOk, EngOk, CvEncodes, SentSh, SentEe, ClientHsOk, ServerHsOk
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 from Rattle.tls_engine.types use C, Machine, S, ServerConfig
@@ -26,7 +30,7 @@ from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases as opt-cases'
 from Rattle.tls_engine_spec.specs.Conn use MAX_FRAGMENT
 from Rattle.rfc9846record.specs.Record use fragments
 from Rattle.tls_hscrypto.types use AppSecrets
-from std.Path use subst, sym, ap
+from std.Path use subst, sym, ap, ◌∙◌
 from RattleGenerated.Prelude use Result, Err
 from Rattle.tls_msg_spec.specs.Msg use parse_client_hello
 from Rattle.tls_accept_spec.specs.Accept use server_accept
@@ -43,6 +47,11 @@ from Rattle.tls_engine.specs use CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 from Rattle.rattle_http_shared.specs.Sig use Log
+from Rattle.tls_engine.specs.Lemmas.Account use
+    fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, acct-trans,
+    acct-weaken, acct-frame, acct-is, failop-is, failop-trans, failop-weaken, failop-keeps, fail-stop, fail-idle, completed-idle,
+    completed-live, completed-stop, queue_close-idle, queue_close-live, queue_close-stop, app_send-idle, app_send-live,
+    app_send-stop, app_send-consumed, some-none
 
 -- The engine's write-epoch invariant survives every record-level operation that keeps the
 -- write epoch (Rattle.tls_engine_spec.specs.Lemmas.Keys).
@@ -577,7 +586,7 @@ impl-Engine-completed-returns-clause-hist known = λ h.
 
 pub impl-Engine-send-returns-clause-hist {𝓁} : impl-Engine-send-returns-clause-hist-goal {𝓁}
 impl-Engine-send-returns-clause-hist known = λ h.
-    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.2) known.app_send.ensures.value))
+    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.2) known.app_send-n.ensures.value))
       (app_send-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.b.now known.connected-c.result known.args.actions.old h))
 
 pub impl-Engine-close-returns-clause-hist {𝓁} : impl-Engine-close-returns-clause-hist-goal {𝓁}
@@ -594,11 +603,6 @@ pub impl-Engine-fail-returns-clause-hist {𝓁} : impl-Engine-fail-returns-claus
 impl-Engine-fail-returns-clause-hist known = λ h.
     rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.fail.ensures.value))
       (fail-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.code known.args.send known.args.actions.old h))
-
-pub impl-Engine-apply-returns-clause-hist {𝓁} : impl-Engine-apply-returns-clause-hist-goal {𝓁}
-impl-Engine-apply-returns-clause-hist known = λ h.
-    rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.apply.ensures.value))
-      (apply-acts (Pm known.args.self.old.m) known.args.self.old.conn known.args.v known.args.actions.old h))
 
 pub alldone-snoc : (P : Facts → Type 0) (xs : List Action) (a : Action) → AllDone P xs → done_ok P a → AllDone P (xs ++ (a ∷ []))
 alldone-snoc P xs a hx ha = alldone-app P xs (a ∷ []) hx (ha, tt)
@@ -749,6 +753,46 @@ client_message-returns-in-AwaitFinished-clause-hist known =
                               known.args.c.old.cv_index g.server_finished g.client_finished ])
             known.in-Some-hs.is dn)))
 
+-- ── M6: who decided a failure (F-CR9) ────────────────────────────────────────────────────
+
+pub impl-Engine-apply-returns-clause-acct {𝓁} : impl-Engine-apply-returns-clause-acct-goal {𝓁}
+impl-Engine-apply-returns-clause-acct known =
+    elim known.match-v.branch [
+      inl way ↦ rw (way.end-self, way.end-actions) (acct-refl InputFailure known.args.self.old.failure known.args.self.old.m known.args.actions.old)
+    | inr r ↦ elim r [
+        inl way ↦ acct-is InputFailure (failure RefusedRecord way.in-Fatal.field-0) known.args.self.old.failure
+                     known.args.self.new.failure known.args.self.old.m known.args.self.new.m known.args.actions.old
+                     known.args.actions.new way.fail.ensures.acct tt
+      | inr way ↦ acct-is InputFailure (failure Local way.in-Silent.field-0) known.args.self.old.failure
+                     known.args.self.new.failure known.args.self.old.m known.args.self.new.m known.args.actions.old
+                     known.args.actions.new way.fail-in-Silent.ensures.acct tt
+      ]
+    ]
+
+-- A refused message: the failure is recorded with the phase it arrived in; if the client's
+-- validation refused the chain in it, that failure is the validation's.
+pub impl-Engine-on_message-returns-in-Fatal-clause-acct {𝓁} : impl-Engine-on_message-returns-in-Fatal-clause-acct-goal {𝓁}
+impl-Engine-on_message-returns-in-Fatal-clause-acct known =
+    let q = known.message.ensures.quiet in
+    let fa = known.fail.ensures.acct in
+    let fo : FailOp InputFailure known.args.self.old.failure known.args.self.new.failure known.args.actions.old known.args.actions.new =
+      failop-trans InputFailure known.args.self.old.failure known.borrow-message-in-Some.new.failure known.args.self.new.failure
+        known.args.actions.old known.borrow-message.new known.args.actions.new (inl (q.1, q.2))
+        (failop-is InputFailure (failure (RefusedMessage known.phase-ph.result) known.in-Fatal.field-0)
+           known.borrow-message-in-Some.new.failure known.args.self.new.failure known.borrow-message.new known.args.actions.new
+           fa.0 tt) in
+    (fo, elim known.message.ensures.refused [
+        inl s ↦ elim fa.1 [ inl s2 ↦ inl (s2 ∙ s) | inr c2 ↦ inr c2 ]
+      | inr c ↦ elim fa.1 [
+          inl s2 ↦
+            let run : running known.borrow-message-in-Some.new.conn ≡ true = grind (q.0, known.requires.running) in
+            let rec = known.fail.ensures.records run in
+            let ae : known.in-Fatal.field-0 ≡ validation_alert c.0 = cc (known.in-Fatal.is, c.2) in
+            inr (c.0, s2 ∙ c.1, grind (rec, ae, known.phase-ph.ensures.value, c.3))
+        | inr c2 ↦ inr c2
+        ]
+      ])
+
 -- ── Completion counting (CR-6) ───────────────────────────────────────────────────────────
 
 pub hcs-app : (xs ys : List Action) → hcs (xs ++ ys) ≡ hcs xs + hcs ys
@@ -806,7 +850,7 @@ pub impl-Engine-send-invariant_of-self {𝓁} : impl-Engine-send-invariant_of-se
 impl-Engine-send-invariant_of-self known =
     let old = known.args.self.old.conn in
     let eq : known.borrow-app_send-2.new ≡ (app_send old known.args.b.now known.connected-c.result known.args.actions.old).0 =
-      grind (known.app_send.ensures.value) in
+      grind (known.app_send-n.ensures.value) in
     record {
       completes =
         let ceq : known.borrow-app_send-2.new.complete ≡ old.complete =
@@ -814,6 +858,23 @@ impl-Engine-send-invariant_of-self known =
         subst (λ b. Completes known.args.self.old.m b) (sym ceq) known.ranges.self-invariant.completes;
       epochs = eng-keeps old known.borrow-app_send-2.new known.args.self.old.m known.ranges.self-invariant.epochs
         (subst (λ x. Keeps old x) (sym eq) (app_send-keeps old known.args.b.now known.connected-c.result known.args.actions.old));
+      failing = λ r. elim known.after-if-was.branch [
+          inl way ↦ absurd (grind (r, way.if-not-running.is, way.running.ensures.value))
+        | inr way ↦ rw way.self-failure-is (elim way.not-then-was.branch [
+            inl w ↦
+              let idle = app_send-idle old known.args.b.now known.connected-c.result known.args.actions.old
+                           (grind (w.if-was.is, known.running-was.ensures.value)) in
+              absurd (grind (r, eq, idle.0))
+          | inr w ↦ known.ranges.self-invariant.failing (grind (w.if-was.is, known.running-was.ensures.value))
+          ])
+        ];
+      reported = λ rp.
+        let inv = known.ranges.self-invariant.reported rp in
+        let idle = app_send-idle old known.args.b.now known.connected-c.result known.args.actions.old inv.0 in
+        (grind (eq, idle.0), elim known.after-if-was.branch [
+            inl way ↦ absurd (grind (way.if-was.is, known.running-was.ensures.value, inv.0))
+          | inr way ↦ rw way.self-failure-is inv.1
+          ]);
     }
 
 -- ── History lemmas (CR-6): completions' facts are stable as the run goes on ───────────────
@@ -899,4 +960,4 @@ pub server-config-run : (m0 : Machine) (k : ServerConfig) (ss : List (List Actio
     → StepsOk m0 ss → CfgIs m0 k → CfgIs (final m0 ss) k
 server-config-run m0 k ss h c = cfgis-ext m0 (final m0 ss) k (run-extends m0 ss h) c
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl)
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl)

@@ -1,0 +1,229 @@
+-- The accounting of M6 (F-CR9): which failure a connection reported and who decided it, the
+-- client's validation link, and the application bytes delivered, as lemmas about the engine's
+-- vocabulary (specs/Lib.antt) and the record-level twin (tls_engine_spec's Conn). They cite no
+-- goal; the crate's proofs use them, and an adapter's fold can import them as
+-- `Rattle.tls_engine.specs.Lemmas.Account`.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr, length, ◌+◌, ◌%◌
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from std.List use append-nil, append_assoc
+from native.List use lengths
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use
+    Acct, FailOp, Failure, Never, VLink, appdata, fails, mrefused, validation_failure
+from Rattle.tls_engine_spec.specs.Conn use
+    Action, AppData, AppEof, Close, Conn, Fail, HandshakeComplete, NeedInput, NetWrite,
+    accept, accept_alert, app_send, completed, fail, finish, queue_close, running, send_records, write_open,
+    QUEUE_LIMIT, SEAL_OVERHEAD, fits, records_for
+from Rattle.rfc9846record.specs.Record use seals_left
+from RattleGenerated.Prelude use not, ltb, ◌||◌, ◌*◌, ◌≤◌
+from Rattle.tls_engine_spec.specs.Conn use MAX_FRAGMENT
+from Rattle.rfc9846record.specs.Record use fragments
+from Rattle.tls_engine_spec.specs.Conn use seal_all
+from Rattle.rfc9846record.specs.Protect use seal_step
+from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases, res-cases
+
+-- ── Lists of actions ─────────────────────────────────────────────────────────────────────
+
+pub fails-app : (xs ys : List Action) → fails (xs ++ ys) ≡ fails xs ++ fails ys
+fails-app [] ys = refl
+fails-app (NeedInput ∷ xs) ys = fails-app xs ys
+fails-app (NetWrite n ∷ xs) ys = fails-app xs ys
+fails-app (HandshakeComplete f ∷ xs) ys = fails-app xs ys
+fails-app (AppData d ∷ xs) ys = fails-app xs ys
+fails-app (AppEof b ∷ xs) ys = fails-app xs ys
+fails-app (Close ∷ xs) ys = fails-app xs ys
+fails-app (Fail a ∷ xs) ys = ap (λ l. a ∷ l) (fails-app xs ys)
+
+pub appdata-app : (xs ys : List Action) → appdata (xs ++ ys) ≡ appdata xs ++ appdata ys
+appdata-app [] ys = refl
+appdata-app (NeedInput ∷ xs) ys = appdata-app xs ys
+appdata-app (NetWrite n ∷ xs) ys = appdata-app xs ys
+appdata-app (HandshakeComplete f ∷ xs) ys = appdata-app xs ys
+appdata-app (AppData d ∷ xs) ys = grind (append_assoc, appdata-app xs ys)
+appdata-app (AppEof b ∷ xs) ys = appdata-app xs ys
+appdata-app (Close ∷ xs) ys = appdata-app xs ys
+appdata-app (Fail a ∷ xs) ys = appdata-app xs ys
+
+-- ── FailOp and Acct compose ──────────────────────────────────────────────────────────────
+
+pub some-none : {A : Type 0} {x : A} {o : Option A} → o ≡ Some x → o ≡ None → ⊥
+some-none e1 e2 = absurd (cc (sym e1 ∙ e2))
+
+pub failop-refl : (P : Failure → Type 0) (f : Option Failure) (a : List Action) → FailOp P f f a a
+failop-refl P f a = inl (refl, refl)
+
+pub failop-trans : (P : Failure → Type 0) (f1 f2 f3 : Option Failure) (a1 a2 a3 : List Action)
+    → FailOp P f1 f2 a1 a2 → FailOp P f2 f3 a2 a3 → FailOp P f1 f3 a1 a3
+failop-trans P f1 f2 f3 a1 a2 a3 h1 h2 =
+    elim h1 [
+      inl u1 ↦ elim h2 [
+          inl u2 ↦ inl (u2.0 ∙ u1.0, u2.1 ∙ u1.1)
+        | inr r2 ↦ inr (sym u1.0 ∙ r2.0, r2.1, r2.2, r2.3 ∙ ap (λ l. l ++ (r2.1.alert ∷ [])) u1.1, r2.4)
+        ]
+    | inr r1 ↦ elim h2 [
+          inl u2 ↦ inr (r1.0, r1.1, u2.0 ∙ r1.2, u2.1 ∙ r1.3, r1.4)
+        | inr r2 ↦ absurd (some-none r1.2 r2.0)
+        ]
+    ]
+
+pub failop-weaken : (P Q : Failure → Type 0) (g : (x : Failure) → P x → Q x) (f f' : Option Failure) (a a' : List Action)
+    → FailOp P f f' a a' → FailOp Q f f' a a'
+failop-weaken P Q g f f' a a' h = elim h [ inl u ↦ inl u | inr r ↦ inr (r.0, r.1, r.2, r.3, g r.1 r.4) ]
+
+-- A recorded failure stays.
+pub failop-is : (P : Failure → Type 0) (y : Failure) (f f' : Option Failure) (a a' : List Action)
+    → FailOp (λ x. x ≡ y) f f' a a' → P y → FailOp P f f' a a'
+failop-is P y f f' a a' h ok = failop-weaken (λ x. x ≡ y) P (λ x e. subst P (sym e) ok) f f' a a' h
+
+pub failop-keeps : (P : Failure → Type 0) (f f' : Option Failure) (a a' : List Action) (y : Failure)
+    → FailOp P f f' a a' → f ≡ Some y → f' ≡ Some y
+failop-keeps P f f' a a' y h e = elim h [ inl u ↦ u.0 ∙ e | inr r ↦ absurd (some-none e r.0) ]
+
+-- Nothing recorded, no Fail emitted.
+pub failop-none : (P : Failure → Type 0) (f f' : Option Failure) (a a' : List Action)
+    → FailOp Never f f' a a' → FailOp P f f' a a'
+failop-none P f f' a a' h = elim h [ inl u ↦ inl u | inr r ↦ absurd r.4 ]
+
+-- An operation that neither records a failure nor acts keeps any actions.
+pub failop-frame : (P : Failure → Type 0) (f f' : Option Failure) (a : List Action)
+    → FailOp Never f f' [] [] → FailOp P f f' a a
+failop-frame P f f' a h = elim h [ inl u ↦ inl (u.0, refl) | inr r ↦ absurd r.4 ]
+
+pub acct-refl : (P : Failure → Type 0) (f : Option Failure) (m : Machine) (a : List Action) → Acct P f f m m a a
+acct-refl P f m a = (inl (refl, refl), inl refl)
+
+pub acct-trans : (P : Failure → Type 0) (f1 f2 f3 : Option Failure) (m1 m2 m3 : Machine) (a1 a2 a3 : List Action)
+    → Acct P f1 f2 m1 m2 a1 a2 → Acct P f2 f3 m2 m3 a2 a3 → Acct P f1 f3 m1 m3 a1 a3
+acct-trans P f1 f2 f3 m1 m2 m3 a1 a2 a3 h1 h2 =
+    (failop-trans P f1 f2 f3 a1 a2 a3 h1.0 h2.0,
+     elim h2.1 [
+       inl s2 ↦ elim h1.1 [
+           inl s1 ↦ inl (s2 ∙ s1)
+         | inr c1 ↦ inr (c1.0, s2 ∙ c1.1, failop-keeps P f2 f3 a2 a3 (validation_failure c1.0) h2.0 c1.2)
+         ]
+     | inr c2 ↦ inr c2
+     ])
+
+pub acct-weaken : (P Q : Failure → Type 0) (g : (x : Failure) → P x → Q x) (f f' : Option Failure) (m m' : Machine)
+    (a a' : List Action) → Acct P f f' m m' a a' → Acct Q f f' m m' a a'
+acct-weaken P Q g f f' m m' a a' h = (failop-weaken P Q g f f' a a' h.0, h.1)
+
+pub acct-is : (P : Failure → Type 0) (y : Failure) (f f' : Option Failure) (m m' : Machine) (a a' : List Action)
+    → Acct (λ x. x ≡ y) f f' m m' a a' → P y → Acct P f f' m m' a a'
+acct-is P y f f' m m' a a' h ok = (failop-is P y f f' a a' h.0 ok, h.1)
+
+pub acct-frame : (P : Failure → Type 0) (f f' : Option Failure) (m m' : Machine) (a : List Action)
+    → Acct Never f f' m m' [] [] → Acct P f f' m m' a a
+acct-frame P f f' m m' a h = (failop-frame P f f' a h.0, h.1)
+
+-- ── The record-level twin's failures ─────────────────────────────────────────────────────
+
+pub fail-stop : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → running c ≡ true
+    → (running (fail c code send acts).0 ≡ false) × (fails (fail c code send acts).1 ≡ fails acts ++ (code ∷ []))
+fail-stop c code send acts h = (grind (h), grind (h, fails-app acts (Fail code ∷ [])))
+
+pub fail-idle : (c : Conn) (code : ℕ) (send : Bool) (acts : List Action) → running c ≡ false
+    → fail c code send acts ≡ (c, acts)
+fail-idle c code send acts h = grind (h)
+
+pub accept-status : (c : Conn) (t m : ℕ) (st : List ℕ) → (accept c t m st).0.status ≡ c.status
+accept-status c t m st =
+    elim (opt-cases (fragments st MAX_FRAGMENT)) [
+      inl n ↦ grind (n)
+    | inr x ↦ elim (opt-cases c.write) [
+        inl w ↦ grind (x.1, w)
+      | inr w ↦ elim (opt-cases (seal_all w.0 t x.0 []).1) [ inl o ↦ grind (x.1, w.1, o) | inr o ↦ grind (x.1, w.1, o.1) ]
+      ]
+    ]
+
+pub accept_alert-status : (c : Conn) (l d : ℕ) → (accept_alert c l d).0.status ≡ c.status
+accept_alert-status c l d =
+    elim (opt-cases c.write) [
+      inl n ↦ grind (n)
+    | inr w ↦ elim (res-cases (seal_step w.0 21 (l ∷ d ∷ []) 0).1) [
+        inl ok ↦ grind (w.1, ok.1)
+      | inr er ↦ grind (w.1, er.1)
+      ]
+    ]
+
+pub finish-fails : (c : Conn) (acts : List Action) → fails (finish c acts).1 ≡ fails acts
+finish-fails c acts =
+    grind (fails-app acts (Close ∷ []), fails-app acts (NetWrite (length c.queue) ∷ []), append-nil)
+
+-- `NetWriteCompleted`, `AppClose` and `AppSend` at the twin: not running, nothing happens; if
+-- it is still running after, no Fail; if it stopped, it emitted one Fail 80.
+pub completed-idle : (c : Conn) (k : ℕ) (acts : List Action) → running c ≡ false
+    → (running (completed c k acts).0 ≡ false) × (fails (completed c k acts).1 ≡ fails acts)
+completed-idle c k acts h = grind (h, fail-idle c 80 false acts h)
+
+pub completed-live : (c : Conn) (k : ℕ) (acts : List Action) → running (completed c k acts).0 ≡ true
+    → fails (completed c k acts).1 ≡ fails acts
+completed-live c k acts h = grind (h, fail-stop c 80 false acts, fail-idle c 80 false acts)
+
+pub completed-stop : (c : Conn) (k : ℕ) (acts : List Action) → running c ≡ true → running (completed c k acts).0 ≡ false
+    → fails (completed c k acts).1 ≡ fails acts ++ (80 ∷ [])
+completed-stop c k acts h1 h2 = grind (h1, h2, fail-stop c 80 false acts h1)
+
+pub queue_close-idle : (c : Conn) (acts : List Action) → running c ≡ false
+    → (running (queue_close c acts).0 ≡ false) × (fails (queue_close c acts).1 ≡ fails acts)
+queue_close-idle c acts h = grind (h)
+
+pub queue_close-live : (c : Conn) (acts : List Action) → running (queue_close c acts).0 ≡ true
+    → fails (queue_close c acts).1 ≡ fails acts
+queue_close-live c acts h =
+    grind (h, accept_alert-status c 1 0, fail-stop (accept_alert c 1 0).0 80 false acts,
+           fail-idle (accept_alert c 1 0).0 80 false acts)
+
+pub queue_close-stop : (c : Conn) (acts : List Action) → running c ≡ true → running (queue_close c acts).0 ≡ false
+    → fails (queue_close c acts).1 ≡ fails acts ++ (80 ∷ [])
+queue_close-stop c acts h1 h2 =
+    grind (h1, h2, accept_alert-status c 1 0, fail-stop (accept_alert c 1 0).0 80 false acts)
+
+pub app_send-idle : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → running c ≡ false
+    → (running (app_send c b k acts).0 ≡ false) × (fails (app_send c b k acts).2 ≡ fails acts)
+app_send-idle c b k acts h = grind (h)
+
+pub app_send-live : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → running (app_send c b k acts).0 ≡ true
+    → fails (app_send c b k acts).2 ≡ fails acts
+app_send-live c b k acts h =
+    grind (h, accept-status c 23 3 b, fail-stop (accept c 23 3 b).0 80 false acts, fail-idle (accept c 23 3 b).0 80 false acts)
+
+pub app_send-stop : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action) → running c ≡ true
+    → running (app_send c b k acts).0 ≡ false → fails (app_send c b k acts).2 ≡ fails acts ++ (80 ∷ [])
+app_send-stop c b k acts h1 h2 =
+    grind (h1, h2, accept-status c 23 3 b, fail-stop (accept c 23 3 b).0 80 false acts)
+
+pub bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+pub send_records-consumed : (c : Conn) (b : List ℕ) (acts : List Action)
+    → ((send_records c b acts).1 ≡ 0) ⊎ ((send_records c b acts).1 ≡ length b)
+send_records-consumed c b acts =
+    elim (bool-cases (accept c 23 3 b).1) [ inl t ↦ inr (grind (t)) | inr t ↦ inl (grind (t)) ]
+
+-- AppSend at the twin consumes all or nothing.
+pub app_send-consumed : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action)
+    → ((app_send c b k acts).1 ≡ 0) ⊎ ((app_send c b k acts).1 ≡ length b)
+app_send-consumed c b k acts =
+    elim (bool-cases (not (running c) || (not k || not (write_open c)))) [
+      inl b1 ↦ inl (grind (b1))
+    | inr b1 ↦ elim (bool-cases (ltb QUEUE_LIMIT (length b))) [
+        inl b2 ↦ inl (grind (b1, b2))
+      | inr b2 ↦ elim (opt-cases c.write) [
+          inl w ↦ inl (grind (b1, b2, w))
+        | inr w ↦ elim (bool-cases (ltb (seals_left w.0) (records_for (length b) + 1))) [
+            inl b3 ↦ inl (grind (b1, b2, w.1, b3))
+          | inr b3 ↦ elim (bool-cases (not (fits (length c.queue) (length b + SEAL_OVERHEAD * records_for (length b))))) [
+              inl b4 ↦ inl (grind (b1, b2, w.1, b3, b4))
+            | inr b4 ↦ elim (send_records-consumed c b acts) [
+                inl z ↦ inl (grind (b1, b2, w.1, b3, b4, z))
+              | inr z ↦ inr (grind (b1, b2, w.1, b3, b4, z))
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]

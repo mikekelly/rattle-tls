@@ -65,7 +65,10 @@
 //!   the configuration to its slot; the slot, or `refused`; events to it then answer `gone`;
 //! - `state ID`: the session's public observations, `complete:0|1 status:running|failed|closed
 //!   write:open|close-queued|close-sent read:open|peer-closed|eof log:ID start:N
-//!   validation:-|KIND` (KIND: the client's `ValidationError`), or `gone`;
+//!   validation:-|KIND failure:-|ORIGIN:ALERT rx:N tx:N` (KIND: the client's `ValidationError`;
+//!   ORIGIN: who decided the failure, `record`, `handshake`, `message-PHASE`, `peer`, `eof` or
+//!   `local`, and ALERT its `Fail`'s; rx and tx: the application bytes delivered and accepted),
+//!   or `gone`;
 //! - `log-len ID`: the number of entries in that session's `CryptoLog`;
 //! - `hs-header BYTES`, `parse-extensions BYTES`, `parse-finished BYTES`: `tls_msg`'s
 //!   `handshake_header` (`TYPE LENGTH` or `none`), `parse_extensions` (`ok TYPE:BODY…` or
@@ -482,7 +485,8 @@ mod sessions {
     use super::text;
     use rattle_http_shared::keys::{Entropy, FixtureEntropy};
     use rattle_http_shared::sig::{generate_tls_leaf, new_log, CryptoLog, LogIds};
-    use tls_engine::{Client, ClientConfig, ClientEntropy, Server, ServerConfig, ServerEntropy, Step, TlsAction, TlsEvent, TlsRole};
+    use tls_engine::{Client, ClientConfig, ClientEntropy, FailOrigin, Failure, Server, ServerConfig, ServerEntropy, Step, TlsAction, TlsEvent, TlsRole};
+    use tls_accept::Phase;
     use tls_engine::conn::{ReadSide, Status, WriteSide};
     use pki_validate::ValidationError;
 
@@ -647,9 +651,51 @@ mod sessions {
         }
     }
 
+    fn phase_name(p: Phase) -> &'static [u8] {
+        match p {
+            Phase::AwaitClientHello => b"AwaitClientHello",
+            Phase::AwaitClientFinished => b"AwaitClientFinished",
+            Phase::AwaitServerHello => b"AwaitServerHello",
+            Phase::AwaitEncryptedExtensions => b"AwaitEncryptedExtensions",
+            Phase::AwaitCertificate => b"AwaitCertificate",
+            Phase::AwaitCertificateVerify => b"AwaitCertificateVerify",
+            Phase::AwaitFinished => b"AwaitFinished",
+            Phase::Connected => b"Connected",
+        }
+    }
+
+    /// ` failure:-`, or ` failure:ORIGIN:ALERT` (ORIGIN `record`, `handshake`, `message-PHASE`,
+    /// `peer`, `eof` or `local`), then ` rx:N tx:N`, the application byte counts (M6).
+    fn push_failure(out: &mut Vec<u8>, f: Option<Failure>, rx: u64, tx: u64) {
+        out.extend_from_slice(b" failure:");
+        match f {
+            None => out.push(b'-'),
+            Some(x) => {
+                match x.origin {
+                    FailOrigin::RefusedRecord => out.extend_from_slice(b"record"),
+                    FailOrigin::RefusedHandshake => out.extend_from_slice(b"handshake"),
+                    FailOrigin::RefusedMessage(p) => {
+                        out.extend_from_slice(b"message-");
+                        out.extend_from_slice(phase_name(p));
+                    }
+                    FailOrigin::PeerAlert => out.extend_from_slice(b"peer"),
+                    FailOrigin::TransportEof => out.extend_from_slice(b"eof"),
+                    FailOrigin::Local => out.extend_from_slice(b"local"),
+                }
+                out.push(b':');
+                text::push_number(out, x.alert as u64);
+            }
+        }
+        out.extend_from_slice(b" rx:");
+        text::push_number(out, rx);
+        out.extend_from_slice(b" tx:");
+        text::push_number(out, tx);
+    }
+
     /// Session `id`'s public observations (F-CR9): completion, status, both closure sides, the
-    /// log's identity and starting length, and (a client) the validation error; `gone` once
-    /// retired; None if there is no such session.
+    /// log's identity and starting length, (a client) the validation error, and (M6) the
+    /// failure's origin and the application byte counts; `gone` once retired; None if there is
+    /// no such session.
     pub fn state(st: &Sessions, id: usize) -> Option<Vec<u8>> {
         if id >= st.list.len() {
             return None;
@@ -660,10 +706,12 @@ mod sessions {
                 push_state(&mut out, c.complete(), c.status(), c.write_side(), c.read_side(), c.log_id(), c.log_start());
                 out.extend_from_slice(b" validation:");
                 out.extend_from_slice(validation_name(&c.validation_error()));
+                push_failure(&mut out, c.failure(), c.app_received(), c.app_sent());
             }
             Session::S(srv, _slot) => {
                 push_state(&mut out, srv.complete(), srv.status(), srv.write_side(), srv.read_side(), srv.log_id(), srv.log_start());
                 out.extend_from_slice(b" validation:-");
+                push_failure(&mut out, srv.failure(), srv.app_received(), srv.app_sent());
             }
             Session::Done => out.extend_from_slice(b"gone"),
         }

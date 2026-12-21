@@ -14,10 +14,12 @@ local_path_override(
 
 # The published crypto libraries, from GitHub at pinned commits. D1 (AES-256-GCM, the key
 # schedule and record protection) uses only rattle-sha2; D2's handshake uses the others.
+# rattle-sha2 at the programme's pin (roadmap item 1): 917a2f2 adds SHA-256 to c8a2f37 and
+# leaves SHA-384, HMAC-SHA-384 and their contracts, which this repository uses, as they were.
 bazel_dep(name = "rattle_sha2")
 git_override(
     module_name = "rattle_sha2",
-    commit = "c8a2f372bf1d2ef11ce38808f30d88265876072d",
+    commit = "917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3",
     remote = "https://github.com/mikekelly/rattle-sha2.git",
 )
 

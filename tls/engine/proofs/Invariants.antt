@@ -1,8 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, impl-Engine-input-given, conn-plain_all-given, conn-seal_all-given
-from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌
+from Rattle.tls_engine.crate.given use impl-Engine-handshake-given, impl-Engine-input-given, conn-plain_all-given, conn-seal_all-given, app_bytes-given
+from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌, ◌+◌, ◌%◌, true
 use Rattle.tls_engine_spec.specs.Conn as sp
 use Rattle.tls_engine.specs as es
 
@@ -26,7 +26,10 @@ impl-Engine-handshake = record {
     × (es.apps now.actions.old ≡ es.apps now.args.actions.old)
     × es.Extends now.args.self.old.m now.self.old.m
     × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
-    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old;
+    × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old
+    × (sp.running now.self.old.conn ≡ true) × (now.self.old.failure ≡ now.args.self.old.failure)
+    × (es.fails now.actions.old ≡ es.fails now.args.actions.old)
+    × (es.mrefused now.self.old.m ≡ es.mrefused now.args.self.old.m);
 }
 
 abbrev pub impl-Engine-input {𝓁} : impl-Engine-input-given {𝓁, _}
@@ -35,5 +38,12 @@ impl-Engine-input = record {
     × (es.AllDone (es.Pm now.args.self.old.m) now.args.actions.old → es.AllDone (es.Pm now.self.old.m) now.actions.old)
     × es.Once now.args.self.old.conn.complete now.self.old.conn.complete now.args.actions.old now.actions.old
     × (now.self.old.conn.complete ≡ now.args.self.old.conn.complete)
-    × es.AppOrd now.args.self.old.conn.complete now.args.actions.old now.actions.old;
+    × es.AppOrd now.args.self.old.conn.complete now.args.actions.old now.actions.old
+    × es.Acct es.InputFailure now.args.self.old.failure now.self.old.failure now.args.self.old.m now.self.old.m now.args.actions.old now.actions.old
+    × (now.pos ≤ length now.b.now);
+}
+
+abbrev pub app_bytes {𝓁} : app_bytes-given {𝓁, _}
+app_bytes = record {
+  loop-a = λ now. (now.n + length (es.appdata now.a-iterator)) % es.WRAP ≡ length (es.appdata now.actions.now) % es.WRAP;
 }

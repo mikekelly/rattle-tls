@@ -49,6 +49,8 @@ from RattleGenerated.Prelude use Ok, [], ⊤, ◌∷◌
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient
 from Rattle.rattle_http_shared.specs.Sig use log
+from Rattle.tls_accept_spec.specs.Accept use AwaitCertificate, validation_alert
+from RattleGenerated.Prelude use ◌%◌, ◌≤◌
 
 -- The transcript T ends with a Certificate message cm whose body §4.5 accepted (the prefix
 -- through the actual Certificate, finding 2 of the D2 review).
@@ -496,3 +498,152 @@ mlog_start m = elim m [ C c ↦ c.log_start | S s ↦ s.log_start ]
 -- The client's recorded validation refusal (a server records none).
 abbrev pub mrefused : Machine → Option ValidationError
 mrefused m = elim m [ C c ↦ c.refused | S s ↦ None ]
+
+-- ── M6: who decided a failure, and the application byte counts (F-CR9; PLAN-D2 §11) ──────
+
+
+-- Who decided a connection's failure, and where (PLAN-D2 §11: "failed connections record the
+-- deciding endpoint and the refusal category"). This endpoint refused the peer's input at
+-- PLAN-D2 §4.0 stage 1 (framing, the record rules, deprotection, application data out of
+-- place), at stage 2 (the handshake header, the permitted type, the size cap), or while
+-- handling a whole handshake message that arrived in the given phase (stages 3–6, the
+-- end-of-record rule at a read-key change, and an internal error decided while handling it);
+-- the peer's fatal alert; the transport's EOF before completion; or a local failure that calls
+-- for no alert (a log with entries at construction, a refused seal, receive exhaustion, a
+-- driver error).
+pub data Origin : Type 0 where
+  RefusedRecord : Origin
+  RefusedHandshake : Origin
+  RefusedMessage : Phase → Origin
+  PeerAlert : Origin
+  TransportEof : Origin
+  Local : Origin
+
+-- A failure: its origin, and the alert of the `Fail(alert)` that reported it.
+pub record Failure : Type 0 where
+  pub origin : Origin
+  pub alert : ℕ
+
+abbrev pub failure : Origin → ℕ → Failure
+failure o a = record { origin = o; alert = a }
+
+-- The alerts of the `Fail` actions in a list of actions, in order.
+abbrev pub fails : List Action → List ℕ
+fails [] = []
+fails (NeedInput ∷ r) = fails r
+fails (NetWrite _ ∷ r) = fails r
+fails (HandshakeComplete _ ∷ r) = fails r
+fails (AppData _ ∷ r) = fails r
+fails (AppEof _ ∷ r) = fails r
+fails (Close ∷ r) = fails r
+fails (Fail a ∷ r) = a ∷ fails r
+
+-- The payloads of the `AppData` actions in a list of actions, concatenated in order.
+abbrev pub appdata : List Action → List ℕ
+appdata [] = []
+appdata (NeedInput ∷ r) = appdata r
+appdata (NetWrite _ ∷ r) = appdata r
+appdata (HandshakeComplete _ ∷ r) = appdata r
+appdata (AppData d ∷ r) = d ++ appdata r
+appdata (AppEof _ ∷ r) = appdata r
+appdata (Close ∷ r) = appdata r
+appdata (Fail _ ∷ r) = appdata r
+
+-- One engine operation's effect on the recorded failure f (its actions going from acts to
+-- acts'): either f is unchanged and no `Fail` is emitted, or none was recorded, one is now
+-- (x, of a kind that P allows), and exactly one `Fail`, of x's alert, is emitted.
+abbrev pub FailOp : (Failure → Type 0) → Option Failure → Option Failure → List Action → List Action → Type 0
+FailOp P f f' acts acts' =
+    ((f' ≡ f) × (fails acts' ≡ fails acts))
+    ⊎ ((f ≡ None) × (x : Failure) × (f' ≡ Some x) × (fails acts' ≡ fails acts ++ [ x.alert ]) × P x)
+
+-- The failures that each kind of event may record. A local failure (80, no alert) may be
+-- recorded at any event (a construction failure is reported at the first step); on input, a
+-- refusal of ours, or the peer's fatal alert (never close_notify 0 or user_canceled 90); on
+-- the transport's EOF, the EOF (0).
+abbrev pub LocalFailure : Failure → Type 0
+LocalFailure x = x ≡ failure Local 80
+
+abbrev pub EofFailure : Failure → Type 0
+EofFailure x = x ≡ failure TransportEof 0
+
+abbrev pub InputFailure : Failure → Type 0
+InputFailure x =
+    elim x.origin [
+      RefusedRecord ↦ ⊤
+    | RefusedHandshake ↦ ⊤
+    | RefusedMessage _ ↦ ⊤
+    | PeerAlert ↦ (x.alert ≡ 0 → ⊥) × (x.alert ≡ 90 → ⊥)
+    | TransportEof ↦ ⊥
+    | Local ↦ ⊤
+    ]
+
+-- The machine's phase.
+abbrev pub mphase : Machine → Phase
+mphase m = elim m [ C c ↦ c.phase | S s ↦ s.phase ]
+
+-- The machine's log.
+abbrev pub mlog : Machine → Log
+mlog m = elim m [ C c ↦ c.log | S s ↦ s.log ]
+
+-- The failure that the client's recorded validation refusal reports: refused while handling
+-- the Certificate, with `validation_alert e`.
+abbrev pub validation_failure : ValidationError → Failure
+validation_failure e = failure (RefusedMessage AwaitCertificate) (validation_alert e)
+
+-- The validation link (F-CR9 (1)): the recorded refusal is unchanged, or it is now e and the
+-- recorded failure is the one it reports.
+abbrev pub VLink : Option ValidationError → Option ValidationError → Option Failure → Type 0
+VLink r r' f' = (r' ≡ r) ⊎ ((e : ValidationError) × (r' ≡ Some e) × (f' ≡ Some (validation_failure e)))
+
+-- Counts of application bytes are kept modulo 2^64 (u64).
+abbrev pub WRAP : ℕ
+WRAP = 18446744073709551616
+
+-- No failure may be recorded.
+abbrev pub Never : Failure → Type 0
+Never _ = ⊥
+
+-- An event, as a step's contract sees it (`TlsEvent`'s model).
+pub data Event : Type 0 where
+  ENetInput : List ℕ → Event
+  ENetEof : Event
+  ENetWriteCompleted : ℕ → Event
+  EAppSend : List ℕ → Event
+  EAppClose : Event
+
+-- What a step consumes of its event (I3 "Consumption"; the header of tls/engine/src/lib.rt): at
+-- most the input presented; an AppSend all or nothing; nothing of the other events.
+abbrev pub Consumes : Event → ℕ → Type 0
+Consumes (ENetInput b) k = k ≤ length b
+Consumes ENetEof k = k ≡ 0
+Consumes (ENetWriteCompleted _) k = k ≡ 0
+Consumes (EAppSend b) k = (k ≡ 0) ⊎ (k ≡ length b)
+Consumes EAppClose k = k ≡ 0
+
+-- The application bytes that a step accepted to send: an AppSend's consumed bytes.
+abbrev pub sent_by : Event → ℕ → ℕ
+sent_by (ENetInput _) k = 0
+sent_by ENetEof k = 0
+sent_by (ENetWriteCompleted _) k = 0
+sent_by (EAppSend _) k = k
+sent_by EAppClose k = 0
+
+-- The failures that a step on an event may record (a construction failure is reported, as a
+-- local one, at whichever event comes first).
+abbrev pub EventFailure : Event → Failure → Type 0
+EventFailure ev x =
+    LocalFailure x
+    ⊎ elim ev [
+        ENetInput _ ↦ InputFailure x
+      | ENetEof ↦ EofFailure x
+      | ENetWriteCompleted _ ↦ ⊥
+      | EAppSend _ ↦ ⊥
+      | EAppClose ↦ ⊥
+      ]
+
+-- One engine operation's accounting of failures (its recorded failure f going to f', its
+-- machine m to m' and its actions acts to acts'): FailOp, and the validation link of the
+-- client's recorded refusal.
+abbrev pub Acct : (Failure → Type 0) → Option Failure → Option Failure → Machine → Machine → List Action → List Action → Type 0
+Acct P f f' m m' acts acts' = FailOp P f f' acts acts' × VLink (mrefused m) (mrefused m') f'
