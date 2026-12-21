@@ -12,6 +12,11 @@ from Rattle.rattle_http_shared.specs.Sig use entry
 from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
+from Rattle.tls_engine.crate.needs use impl-Client-new-invariant_of-result-2-goal, client_message-returns-in-Err-14-clause-hist-goal
+from Rattle.tls_engine.specs.Lemmas.Hist use chistc-at, chist-at, chist-done, cw0, some-inj
+from Rattle.tls_engine.specs use CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
+from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
+from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
 from Rattle.tls_engine.crate.needs use impl-Engine-apply-returns-clause-acct-goal, impl-Engine-on_message-returns-in-Fatal-clause-acct-goal
 from Rattle.tls_engine.specs use FailOp, InputFailure, MessageFailure, HandshakeFailure, AlertFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
 from Rattle.tls_engine_spec.specs.Conn use running
@@ -44,7 +49,7 @@ from RattleGenerated.Prelude use Option, None
 from Rattle.tls_msg_spec.specs.Msg use parse_server_hello, parse_encrypted_extensions
 from Rattle.tls_accept_spec.specs.Accept use client_accept_sh, client_accept_ee
 from RattleGenerated.Prelude use Ok, Bool, ⊤, cond, not, ◌&&◌
-from Rattle.tls_engine.specs use CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from Rattle.tls_engine.specs use CFacts2, CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc, emittedc, Completes, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 from Rattle.rattle_http_shared.specs.Sig use Log
@@ -140,6 +145,19 @@ client_message-invariant_of-c-in-AwaitServerHello known =
       verified = λ e. absurd (grind (e));
       done = λ e. absurd (grind (e));
       application = λ e. absurd (grind (e));
+      hist = elim (chistc-at known.args.c.old AwaitServerHello known.ranges.c-invariant.hist known.in-AwaitServerHello.is) [
+          inl z ↦ absurd (grind (z, known.if-len-eq0.is, known.len.ensures.value))
+        | inr r ↦
+            let w = record r.0 { sh = known.args.msg.now; h = known.handshake_secrets-s.result } in
+            let th1 : known.borrow-absorb.new ≡ t_sh w = grind (known.absorb.ensures.value, r.1) in
+            (w, th1, r.2, r.3, refl,
+             (r.4, known.in-Ok.field-0, parsed, known.in-Ok-client_accept_sh.field-0, acc,
+              grind (known.sh_selection.ensures.value, known.in-Ok-sh_selection.is, known.fields_of-sh.is),
+              grind (known.fields_of-sh.is),
+              known.in-Ok-client_finish.field-0, known.client_finish.ensures.value.0, known.client_finish.ensures.value.1,
+              grind (known.client_finish.ensures.value.3, known.in-Ok-client_finish.is),
+              rw (← th1) known.handshake_secrets-s.ensures.value))
+        ];
     }
 
 pub client_message-invariant_of-c-in-AwaitEncryptedExtensions {𝓁} : client_message-invariant_of-c-in-AwaitEncryptedExtensions-goal {𝓁}
@@ -169,6 +187,11 @@ client_message-invariant_of-c-in-AwaitEncryptedExtensions known =
       verified = λ e. absurd (grind (e));
       done = λ e. absurd (grind (e));
       application = λ e. absurd (grind (e));
+      hist =
+        let r = chistc-at known.args.c.old AwaitEncryptedExtensions known.ranges.c-invariant.hist ph in
+        let w = record r.0 { ee = known.args.msg.now } in
+        (w, grind (th1, r.1), r.2, r.3, r.4,
+         (r.5, exts, parsed, acc, grind (known.ee_alpn.ensures.value, known.in-Ok-ee_alpn.is, known.as_slice-in-AwaitEncryptedExtensions.ensures.value)));
     }
 
 pub client_message-invariant_of-c-in-AwaitCertificate {𝓁} : client_message-invariant_of-c-in-AwaitCertificate-goal {𝓁}
@@ -217,6 +240,16 @@ client_message-invariant_of-c-in-AwaitCertificate known =
       verified = λ e. absurd (grind (e));
       done = λ e. absurd (grind (e));
       application = λ e. absurd (grind (e));
+      hist =
+        let r = chistc-at known.args.c.old AwaitCertificate known.ranges.c-invariant.hist ph in
+        let p = known.in-Ok-validate_peer.field-0 in
+        let w = record r.0 { cert = known.args.msg.now; p = p; l1 = known.borrow-validate_peer.new.entries } in
+        (w, grind (th1, r.1), refl, refl, r.4, refl,
+         (r.5, cert, parsed, chain, acc, rw (← ex) none,
+          subst (λ l. Framed known.args.c.old.cfg.anchor chain known.args.c.old.cfg.expected l
+                        known.borrow-validate_peer.new.entries (Ok p) LOG_LIMIT) r.2
+            (rw (← ex) (rw (← known.in-Ok-validate_peer.is) framed)),
+          grind (known.cert_scheme_of-cert_scheme.ensures.value, known.leaf_der.ensures.value)));
     }
 
 pub client_message-invariant_of-c-in-AwaitCertificateVerify {𝓁} : client_message-invariant_of-c-in-AwaitCertificateVerify-goal {𝓁}
@@ -275,6 +308,26 @@ client_message-invariant_of-c-in-AwaitCertificateVerify known =
       ];
       done = λ e. absurd (grind (e));
       application = λ e. absurd (grind (e));
+      hist =
+        let r = chistc-at known.args.c.old AwaitCertificateVerify known.ranges.c-invariant.hist ph in
+        let w = record r.0 { cv = known.args.msg.now; s = known.from_bytes-signature.result } in
+        elim cases [
+          inr full ↦ absurd (grind (known.verify_server_cv.ensures.full full, known.in-Ok-verify_server_cv.is))
+        | inl lt ↦
+            let rm = known.verify_server_cv.ensures.room lt in
+            let okt : rm.0 ≡ true = grind (rm.3, known.in-Ok-verify_server_cv.is) in
+            let pe : known.in-Some.field-0 ≡ r.0.p = some-inj (sym known.in-Some.is ∙ r.5) in
+            let pbc : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
+            (w, grind (known.verify_server_cv.ensures.absorbed i known.in-Ok-verify_server_cv.is, r.1),
+             grind (rm.1, okt, r.2, r.1, pe),
+             r.3, r.4, r.5,
+             grind (known.to_vec.ensures.value, known.leaf_public.ensures.value, pe),
+             (r.6, grind (rm.2 okt, known.in-Ok-verify_server_cv.is, r.2),
+              (known.in-Ok-parse_certificate_verify.field-0,
+               grind (pbc, known.parse_certificate_verify.ensures.value, known.in-Ok-parse_certificate_verify.is),
+               grind (known.client_accept_cv.ensures.value, known.in-Ok-client_accept_cv.is, known.from_bytes-signature.ensures.value)),
+              grind (pbc, known.parse_certificate_verify.ensures.value, known.in-Ok-parse_certificate_verify.is, known.if-len-lt4.is)))
+        ];
     }
 
 pub client_message-invariant_of-c-in-AwaitFinished {𝓁} : client_message-invariant_of-c-in-AwaitFinished-goal {𝓁}
@@ -321,6 +374,13 @@ client_message-invariant_of-c-in-AwaitFinished known =
         rw known.in-Some-hs.is
           (known.borrow-verify_finished_message.new, known.finished_message-fin.result,
            known.finished_message-fin.ensures.absorbed, known.app_secrets-app.ensures.value);
+      hist =
+        let r = chistc-at known.args.c.old AwaitFinished known.ranges.c-invariant.hist ph in
+        let d = chist-done known.args.c.old r h known.in-Some-hs.is known.args.msg.now known.finished_message-fin.result
+                  known.app_secrets-app.result (ok.0 known.in-Ok-verify_finished_message.is)
+                  (grind (known.finished_message-fin.ensures.made, th1))
+                  (rw (← th1) known.app_secrets-app.ensures.value) in
+        (d.0, grind (th2, d.1, append_assoc), d.2, d.3, grind (known.in-Some-hs.is, d.4), grind (d.5), d.7, d.8);
     }
 
 pub server_message-invariant_of-s-in-AwaitClientFinished {𝓁} : server_message-invariant_of-s-in-AwaitClientFinished-goal {𝓁}
@@ -366,29 +426,19 @@ server_message-invariant_of-s-in-AwaitClientFinished known =
 
 pub client_message-invariant_of-c-in-Err-2 {𝓁} : client_message-invariant_of-c-in-Err-2-goal {𝓁}
 client_message-invariant_of-c-in-Err-2 known =
-    let ph = known.in-AwaitCertificateVerify.is in
-    let old = known.args.c.old.log.entries in
-    let thk : known.borrow-verify_server_cv-in-Some.new ≡ known.args.c.old.th =
-      known.verify_server_cv.ensures.kept known.in-Err-verify_server_cv.field-0 known.in-Err-verify_server_cv.is in
-    let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
-    let logeq : (x : List Entry) × (known.borrow-verify_server_cv.new.entries ≡ old ++ x) = elim cases [
-        inr full ↦ ([], grind (append-nil, known.verify_server_cv.ensures.full full))
-      | inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
-      ] in
     record {
       keys = known.ranges.c-invariant.keys;
-      derived = rw thk known.ranges.c-invariant.derived;
+      derived = inr (inl refl);
       ident = grind (known.verify_server_cv.ensures.id, known.ranges.c-invariant.ident);
-      fresh = inr (inr known.if-log_start-ne0.is);
-      hello = rw thk known.ranges.c-invariant.hello;
-      extensions = rw thk known.ranges.c-invariant.extensions;
-      validated = λ d. rw thk (rw logeq.1
-        (valok-log known.args.c.old.cfg.anchor known.args.c.old.cfg.expected known.args.c.old.validated_at
-           known.args.c.old.th old logeq.0 known.args.c.old.peer (known.ranges.c-invariant.validated d)));
-      ended = λ _. rw thk (known.ranges.c-invariant.ended ph);
-      verified = λ e. absurd (grind (e, ph));
-      done = λ e. absurd (grind (e, ph));
-      application = λ e. absurd (grind (e, ph));
+      fresh = inr (inl refl);
+      hello = inr (inl refl);
+      extensions = inr (inr (inl refl));
+      validated = λ d. elim d [ inl e ↦ absurd (grind (e)) | inr e ↦ absurd (grind (e)) ];
+      ended = λ e. absurd (grind (e));
+      verified = λ e. absurd (grind (e));
+      done = λ e. absurd (grind (e));
+      application = λ e. absurd (grind (e));
+      hist = tt;
     }
 
 pub client_message-complete_client-requires {𝓁} : client_message-complete_client-requires-goal {𝓁}
@@ -403,9 +453,21 @@ client_message-complete_client-requires known =
                  known.args.c.old.th (known.args.msg.now ++ known.finished_message-fin.result)
                  known.args.c.old.log.entries known.args.c.old.peer val0 in
     let key0 = (known.ranges.c-invariant.verified ph).1 in
+    let r = chistc-at known.args.c.old AwaitFinished known.ranges.c-invariant.hist ph in
+    let h = known.in-Some-hs.field-0 in
+    let d = chist-done known.args.c.old r h known.in-Some-hs.is known.args.msg.now known.finished_message-fin.result
+              known.app_secrets-app.result (known.verify_finished_message.ensures.accepted.0 known.in-Ok-verify_finished_message.is)
+              (grind (known.finished_message-fin.ensures.made, th1))
+              (rw (← th1) known.app_secrets-app.ensures.value) in
+    let al : known.copy.result ≡ known.args.c.old.alpn = grind (known.copy.ensures.value, known.as_slice-in-AwaitFinished-2.ensures.value) in
     (grind, refl, refl, refl, refl, refl,
      rw (known.take-peer.ensures.value, known.as_slice-in-AwaitFinished-4.ensures.value) key0,
-     rw (known.take-peer.ensures.value, known.as_slice-in-AwaitFinished-5.ensures.value, th2) val1)
+     rw (known.take-peer.ensures.value, known.as_slice-in-AwaitFinished-5.ensures.value, th2) val1,
+     (refl, grind (known.copy-in-AwaitFinished.ensures.value, known.as_slice-in-AwaitFinished-3.ensures.value,
+                   known.as_slice-in-AwaitFinished-5.ensures.value),
+      d.0, known.args.c.old.private, grind (known.take-peer.ensures.value, d.6),
+      [], grind (append-nil, th2, d.1, append_assoc), [], grind (append-nil, d.2),
+      rw (al, known.as_slice-in-AwaitFinished-5.ensures.value) d.8))
 
 pub server_message-invariant_of-s-in-AwaitClientHello {𝓁} : server_message-invariant_of-s-in-AwaitClientHello-goal {𝓁}
 server_message-invariant_of-s-in-AwaitClientHello known =
@@ -510,9 +572,17 @@ cfacts-grow a e lg lg' th ys xs f idq enq h =
     (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
      peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
 
+-- HIST: the one-decomposition facts survive the transcript's and the log's growth.
+pub cfacts2-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (t : ℕ)
+    (f : Facts) → lg'.entries ≡ lg.entries ++ xs → CFacts2 a e lg th t f → CFacts2 a e lg' (th ++ ys) t f
+cfacts2-grow a e lg lg' th ys xs t f enq h =
+    (h.0, h.1, h.2, h.3, h.4, h.5 ++ ys, grind (append_assoc, h.6), h.7 ++ xs, grind (append_assoc, enq, h.8), h.9)
+
 pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
 pm-grow (C c) (C c') f e h =
-    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
+    (rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h.0),
+     (e.6 h.1).0,
+     rw (e.0, e.5, (e.6 h.1).1) (cfacts2-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 c.validated_at f e.3 h.2))
 pm-grow (C c) (S s) f e h = absurd e
 pm-grow (S s) (C c) f e h = absurd e
 pm-grow (S s) (S s') f e h = tt
@@ -521,13 +591,14 @@ pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDo
 alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
 
 pub extends-refl : (m : Machine) → Extends m m
-extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
+extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil), λ v. (v, refl))
 extends-refl (S s) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
 
 pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
 extends-trans (C x) (C y) (C z) e1 e2 =
     (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
-     grind (append_assoc, e1.5, e2.5))
+     grind (append_assoc, e1.5, e2.5),
+     λ v. let a = e1.6 v in let b = e2.6 a.0 in (b.0, b.1 ∙ a.1))
 extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
 extends-trans (C x) (S y) d e1 e2 = absurd e1
 extends-trans (S x) (C y) d e1 e2 = absurd e1
@@ -624,7 +695,7 @@ framed-ext a ch e old new r limit h =
 
 pub client_message-returns-in-AwaitServerHello-clause-ext {𝓁} : client_message-returns-in-AwaitServerHello-clause-ext-goal {𝓁}
 client_message-returns-in-AwaitServerHello-clause-ext known =
-    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb.ensures.value)
+    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb.ensures.value, λ v. (v, refl))
 
 pub client_message-returns-in-AwaitServerHello-clause-hist {𝓁} : client_message-returns-in-AwaitServerHello-clause-hist-goal {𝓁}
 client_message-returns-in-AwaitServerHello-clause-hist known =
@@ -632,7 +703,7 @@ client_message-returns-in-AwaitServerHello-clause-hist known =
 
 pub client_message-returns-in-AwaitEncryptedExtensions-clause-ext {𝓁} : client_message-returns-in-AwaitEncryptedExtensions-clause-ext-goal {𝓁}
 client_message-returns-in-AwaitEncryptedExtensions-clause-ext known =
-    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb-in-AwaitEncryptedExtensions.ensures.value)
+    rw known.end-c (refl, refl, [], grind (append-nil), known.args.msg.now, known.absorb-in-AwaitEncryptedExtensions.ensures.value, λ v. (v, refl))
 
 pub client_message-returns-in-AwaitEncryptedExtensions-clause-hist {𝓁} : client_message-returns-in-AwaitEncryptedExtensions-clause-hist-goal {𝓁}
 client_message-returns-in-AwaitEncryptedExtensions-clause-hist known =
@@ -648,7 +719,7 @@ client_message-returns-in-Err-10-clause-ext known =
                    known.validate_peer.result LOG_LIMIT (known.validate_peer.ensures.signed n)
       | inr ks ↦ ([], grind (append-nil, (known.validate_peer.ensures.structural ks.0 ks.1).1))
       ] in
-    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, [], grind (append-nil))
+    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, [], grind (append-nil), λ v. (v, refl))
 
 pub client_message-returns-in-Err-10-clause-hist {𝓁} : client_message-returns-in-Err-10-clause-hist-goal {𝓁}
 client_message-returns-in-Err-10-clause-hist known =
@@ -664,7 +735,10 @@ client_message-returns-in-AwaitCertificate-clause-ext known =
                    known.validate_peer.result LOG_LIMIT (known.validate_peer.ensures.signed n)
       | inr ks ↦ ([], grind (append-nil, (known.validate_peer.ensures.structural ks.0 ks.1).1))
       ] in
-    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, known.args.msg.now, known.absorb-in-AwaitCertificate.ensures.value)
+    let vf : known.args.c.old.validated ≡ false =
+      (chistc-at known.args.c.old AwaitCertificate known.ranges.c-invariant.hist known.in-AwaitCertificate.is).3 in
+    rw known.end-c (refl, known.validate_peer.ensures.id, vx.0, vx.1, known.args.msg.now, known.absorb-in-AwaitCertificate.ensures.value,
+      λ v. absurd (grind (v, vf)))
 
 pub client_message-returns-in-AwaitCertificate-clause-hist {𝓁} : client_message-returns-in-AwaitCertificate-clause-hist-goal {𝓁}
 client_message-returns-in-AwaitCertificate-clause-hist known =
@@ -679,7 +753,7 @@ client_message-returns-in-Err-13-clause-ext known =
         inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
       | inr full ↦ ([], grind (append-nil, (known.verify_server_cv.ensures.full full).0))
       ] in
-    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, [], grind (append-nil, known.verify_server_cv.ensures.kept known.in-Err-verify_server_cv.field-0 known.in-Err-verify_server_cv.is))
+    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, [], grind (append-nil, known.verify_server_cv.ensures.kept known.in-Err-verify_server_cv.field-0 known.in-Err-verify_server_cv.is), λ v. (v, refl))
 
 pub client_message-returns-in-Err-13-clause-hist {𝓁} : client_message-returns-in-Err-13-clause-hist-goal {𝓁}
 client_message-returns-in-Err-13-clause-hist known =
@@ -694,7 +768,7 @@ client_message-returns-in-AwaitCertificateVerify-clause-ext known =
         inl lt ↦ (_, (known.verify_server_cv.ensures.room lt).1)
       | inr full ↦ ([], grind (append-nil, (known.verify_server_cv.ensures.full full).0))
       ] in
-    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, known.args.msg.now, known.verify_server_cv.ensures.absorbed known.in-Ok-verify_server_cv.field-0 known.in-Ok-verify_server_cv.is)
+    rw known.end-c (refl, known.verify_server_cv.ensures.id, vx.0, vx.1, known.args.msg.now, known.verify_server_cv.ensures.absorbed known.in-Ok-verify_server_cv.field-0 known.in-Ok-verify_server_cv.is, λ v. (v, refl))
 
 pub client_message-returns-in-AwaitCertificateVerify-clause-hist {𝓁} : client_message-returns-in-AwaitCertificateVerify-clause-hist-goal {𝓁}
 client_message-returns-in-AwaitCertificateVerify-clause-hist known =
@@ -706,7 +780,7 @@ client_message-returns-then-not-accept-clause-ext known =
       known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
     let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
       grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
-    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2)
+    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2, λ v. (v, refl))
 
 pub client_message-returns-then-not-accept-clause-hist {𝓁} : client_message-returns-then-not-accept-clause-hist-goal {𝓁}
 client_message-returns-then-not-accept-clause-hist known =
@@ -718,7 +792,7 @@ client_message-returns-in-AwaitFinished-clause-ext known =
       known.verify_finished_message.ensures.absorbed known.in-Ok-verify_finished_message.is in
     let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
       grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
-    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2)
+    rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2, λ v. (v, refl))
 
 pub client_message-returns-in-AwaitFinished-clause-hist {𝓁} : client_message-returns-in-AwaitFinished-clause-hist-goal {𝓁}
 client_message-returns-in-AwaitFinished-clause-hist known =
@@ -728,7 +802,7 @@ client_message-returns-in-AwaitFinished-clause-hist known =
     let th2 : known.borrow-finished_message.new ≡ known.args.c.old.th ++ (known.args.msg.now ++ known.finished_message-fin.result) =
       grind (append_assoc, known.finished_message-fin.ensures.absorbed, th1) in
     let ext : Extends (C known.args.c.old) (C known.args.c.new) =
-      rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2) in
+      rw known.end-c (refl, refl, [], grind (append-nil), (known.args.msg.now ++ known.finished_message-fin.result), th2, λ v. (v, refl)) in
     let h1 = alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old ext h in
     let inv = client_message-invariant_of-c-in-AwaitFinished known.at-invariant_of-c-in-AwaitFinished in
     let req = client_message-complete_client-requires known.at-complete_client-requires in
@@ -742,19 +816,69 @@ client_message-returns-in-AwaitFinished-clause-hist known =
     let hs : ClientHsOk known.borrow-finished_message.new known.args.c.old.private known.args.c.old.hs =
       elim inv.derived [ inl e ↦ absurd (grind (e)) | inr r ↦ elim r [ inl e ↦ absurd (grind (e)) | inr x ↦ x ] ] in
     let dn = inv.done refl in
+    let vd = (chistc-at known.args.c.old AwaitFinished known.ranges.c-invariant.hist known.in-AwaitFinished.is).3 in
     rw (known.end-c, known.complete_client.ensures.value)
       (alldone-snoc _ _ _ (subst (λ x. AllDone (Pm (C x)) known.args.actions.old) known.end-c h1)
-        (refl, sh, ee,
-         (known.args.c.old.validated_at, rw (← known.as_slice-in-AwaitFinished-5.ensures.value) req.7,
-          known.args.c.old.peer_key, rw (← known.as_slice-in-AwaitFinished-4.ensures.value) req.6,
-          known.in-Some-hs.field-0, known.args.c.old.private, subst (λ x. ClientHsOk known.borrow-finished_message.new known.args.c.old.private x) known.in-Some-hs.is hs,
-          [], known.borrow-finished_message.new, grind (append-nil),
-          known.args.c.old.log.entries, [], grind (append-nil),
-          subst (λ x. elim x as (λ _. Type 0) [
-                   None ↦ ⊥
-                 | Some g ↦ DoneOk known.args.c.old.log known.borrow-finished_message.new known.args.c.old.peer_key
-                              known.args.c.old.cv_index g.server_finished g.client_finished ])
-            known.in-Some-hs.is dn)))
+        ((refl, sh, ee,
+           (known.args.c.old.validated_at, rw (← known.as_slice-in-AwaitFinished-5.ensures.value) req.7,
+            known.args.c.old.peer_key, rw (← known.as_slice-in-AwaitFinished-4.ensures.value) req.6,
+            known.in-Some-hs.field-0, known.args.c.old.private,
+            subst (λ x. ClientHsOk known.borrow-finished_message.new known.args.c.old.private x) known.in-Some-hs.is hs,
+            [], known.borrow-finished_message.new, grind (append-nil),
+            known.args.c.old.log.entries, [], grind (append-nil),
+            subst (λ x. elim x as (λ _. Type 0) [
+                     None ↦ ⊥
+                   | Some g ↦ DoneOk known.args.c.old.log known.borrow-finished_message.new known.args.c.old.peer_key
+                                known.args.c.old.cv_index g.server_finished g.client_finished ])
+              known.in-Some-hs.is dn)),
+          vd,
+          rw (← known.as_slice-in-AwaitFinished-5.ensures.value) req.8))
+
+-- ── HIST: the client's construction and its Finished's failure ────────────────────────────
+
+pub impl-Client-new-invariant_of-result-2 {𝓁} : impl-Client-new-invariant_of-result-2-goal {𝓁}
+impl-Client-new-invariant_of-result-2 known =
+    record {
+      keys = tt;
+      derived = inl refl;
+      ident = grind (known.id-log_id.ensures.value);
+      fresh = inl refl;
+      hello = inl refl;
+      extensions = inl refl;
+      validated = λ d. elim d [ inl e ↦ absurd (grind (e)) | inr e ↦ absurd (grind (e)) ];
+      ended = λ e. absurd (grind (e));
+      verified = λ e. absurd (grind (e));
+      done = λ e. absurd (grind (e));
+      application = λ e. absurd (grind (e));
+      hist = elim known.if-log_start-ne0.branch [
+          inl way ↦ inl (grind (way.th-is, known.new-th.ensures.value))
+        | inr way ↦ elim way.match-hs_message.branch [
+            inl w2 ↦ inl (grind (way.th-is, w2.th-is, known.new-th.ensures.value))
+          | inr w2 ↦
+              let ch = w2.in-Some.field-0 in
+              let ks = known.client_share-kex.ensures.value in
+              let th0 : known.if-log_start-ne0.th ≡ ch =
+                grind (way.th-is, w2.th-is, w2.absorb.ensures.value, known.new-th.ensures.value, w2.as_slice-in-Some.ensures.value) in
+              let lg0 : known.args.log.entries ≡ [] =
+                is_nil known.args.log.entries (grind (way.if-log_start-ne0.is, known.len-log_start.ensures.value)) in
+              elim (opt-cases' way.client_hello.result) [
+                inl n ↦ absurd (grind (n, way.hs_message.ensures.value, w2.in-Some.is))
+              | inr b ↦
+                  inr (record cw0 { ch = ch }, th0, lg0, refl,
+                       (known.args.e.random, known.client_share-kex.result.share, ks.0, ks.1, known.args.e.x25519, ks.4,
+                        b.0, grind (b.1, way.client_hello.ensures.value, way.as_slice.ensures.value),
+                        grind (b.1, way.hs_message.ensures.value, w2.in-Some.is)))
+              ]
+          ]
+        ];
+    }
+
+pub client_message-returns-in-Err-14-clause-hist {𝓁} : client_message-returns-in-Err-14-clause-hist-goal {𝓁}
+client_message-returns-in-Err-14-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (C known.args.c.old) (C known.args.c.new) known.args.actions.old
+      (rw known.end-c (refl, refl, [], grind (append-nil), [],
+         grind (append-nil, known.verify_finished_message.ensures.kept known.in-Err-verify_finished_message.field-0
+                  known.in-Err-verify_finished_message.is), λ v. (v, refl))) h)
 
 -- ── M6: who decided a failure (F-CR9) ────────────────────────────────────────────────────
 

@@ -58,6 +58,7 @@ ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
 ghost { from Rattle.tls_engine.types use C, S, Fatal };
 ghost { from native.List use replicate };
+ghost { use Rattle.tls_msg_spec.specs.Msg as msgspec };
 
 pub mod conn;
 
@@ -434,6 +435,9 @@ struct ClientState {
     hs: Option<HandshakeSecrets>,
     peer: Option<ValidatedPeer>,
     peer_key: Vec<u8>,
+    /// The chain was validated (HIST): set once, with `validated_at`, by the step that
+    /// validated it.
+    validated: bool,
     validated_at: u64,
     cv_index: usize,
     version: u16,
@@ -476,6 +480,10 @@ struct ClientState {
         → elim hs [ None ↦ ⊥ | Some h ↦ specs.DoneOk log th peer_key cv_index h.server_finished h.client_finished ]
     },
     ghost application: { phase ≡ acc.Connected → elim hs [ None ↦ ⊥ | Some h ↦ specs.AppOk h.handshake th app ] },
+    ghost hist: {
+        specs.CHist phase th log cfg.anchor cfg.expected private hs app peer peer_key validated validated_at cv_index
+          version suite group alpn cv_scheme cert_scheme
+    },
 }
 
 #[derive(Drop)]
@@ -1129,7 +1137,9 @@ fn app_bytes(actions: &[TlsAction]) -> u64
 }
 
 /// A handshake message: header and body, or None if the body is absent or too long.
-fn hs_message(typ: u8, body: Option<Vec<u8>>) -> Option<Vec<u8>> {
+fn hs_message(typ: u8, body: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ elim body [ None ↦ None | Some b ↦ msgspec.handshake_message typ b ] }
+{
     match body {
         None => None,
         Some(b) => tls_msg::handshake_message(typ, b.as_slice()),
@@ -1205,6 +1215,7 @@ fn retire_client(c: &mut ClientState)
     ensures { (c.new.hs ≡ None) × (c.new.app ≡ None) × (c.new.peer ≡ None) × (c.new.private ≡ replicate 2432 0) }
     ensures keeps { (c.new.log ≡ c.old.log) × (c.new.th ≡ c.old.th) × (c.new.cfg ≡ c.old.cfg) }
     ensures refused { c.new.refused ≡ c.old.refused }
+    ensures vkeep { (c.new.validated ≡ c.old.validated) × (c.new.validated_at ≡ c.old.validated_at) }
     ensures dead { c.new.phase ≡ acc.AwaitClientHello }
 {
     c.phase = Phase::AwaitClientHello;
@@ -1228,7 +1239,9 @@ fn retire_server(s: &mut ServerState)
 
 /// The TLS signature scheme (RFC 9846 §4.3.3, RFC 10024) of an ML-DSA parameter set as
 /// rattle-pki names it: 65 → mldsa65 (0x0905), 87 → mldsa87 (0x0906), else 0.
-fn scheme_of_alg(alg: u64) -> u16 {
+fn scheme_of_alg(alg: u64) -> u16
+    ensures { result ≡ specs.scheme_alg alg }
+{
     if alg == 65 {
         0x0905
     } else if alg == 87 {
@@ -1239,7 +1252,9 @@ fn scheme_of_alg(alg: u64) -> u16 {
 }
 
 /// The certificate signature scheme of a DER certificate: its outer signature algorithm.
-fn cert_scheme_of(der: &[u8]) -> u16 {
+fn cert_scheme_of(der: &[u8]) -> u16
+    ensures { result ≡ specs.cert_scheme_spec der.now }
+{
     match pki_decode::decode_cert(der) {
         None => 0,
         Some((_tbs, alg, _sig)) => scheme_of_alg(alg),
@@ -1365,6 +1380,7 @@ fn complete_client(
         × (f.version ≡ version) × (f.suite ≡ suite) × (f.group ≡ group)
         × elim f.peer [ None ↦ ⊥ | Some p ↦ p.2 ≡ peer_key.now ]
         × specs.ValOk anchor.now expected.now at th.now log.now.entries f.peer
+        × specs.CFacts2 anchor.now expected.now log.now th.now at f
     }
     ensures { actions.new ≡ actions.old ++ [ sp.HandshakeComplete f ] }
 {
@@ -1435,6 +1451,10 @@ fn client_message(
             if typ != 2 {
                 return Handled::Fatal(10);
             }
+            // A client whose construction failed holds no ClientHello (and has already failed).
+            if c.th.len() == 0 {
+                return Handled::Fatal(80);
+            }
             // §4.6, stage 2: a message after which the read key changes must end its record.
             if !at_end {
                 return Handled::Fatal(10);
@@ -1457,7 +1477,12 @@ fn client_message(
             conn.write = Some(protection(&s.client_key, &s.client_iv));
             let (version, group) = match sh_selection(&sh) {
                 Ok(vg) => vg,
-                Err(a) => return Handled::Fatal(a),
+                Err(a) => {
+                    // Unreachable once `client_accept_sh` has accepted (§5.1); the state leaves
+                    // the handshake's phases, as on every failure after the transcript grew.
+                    c.phase = Phase::AwaitClientHello;
+                    return Handled::Fatal(a);
+                }
             };
             c.hs = Some(s);
             c.version = version;
@@ -1503,12 +1528,15 @@ fn client_message(
                 Ok(p) => p,
                 Err(e) => {
                     c.refused = Some(e);
+                    // The log may have grown: the state leaves the handshake's phases.
+                    c.phase = Phase::AwaitClientHello;
                     return Handled::Fatal(tls_accept::validation_alert(e));
                 }
             };
             c.th.absorb(msg);
             c.cert_scheme = cert_scheme_of(peer.leaf_der());
             c.peer = Some(peer);
+            c.validated = true;
             c.validated_at = now;
             c.phase = Phase::AwaitCertificateVerify;
             return Handled::Go;
@@ -1529,7 +1557,11 @@ fn client_message(
                 None => return Handled::Fatal(80),
                 Some(p) => match tls_hscrypto::verify_server_cv(&mut c.log, p, &mut c.th, msg, &signature) {
                     Ok(i) => (i, p.leaf_public().to_vec()),
-                    Err(a) => return Handled::Fatal(a),
+                    Err(a) => {
+                        // The log has grown (or was full): the state leaves the handshake's phases.
+                        c.phase = Phase::AwaitClientHello;
+                        return Handled::Fatal(a);
+                    }
                 },
             };
             c.cv_index = index;
@@ -1821,6 +1853,7 @@ impl Client {
                     hs: None,
                     peer: None,
                     peer_key: Vec::new(),
+                    validated: false,
                     validated_at: 0,
                     cv_index: 0,
                     version: 0,

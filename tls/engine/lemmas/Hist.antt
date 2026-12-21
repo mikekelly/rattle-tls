@@ -1,0 +1,73 @@
+-- HIST (roadmap item 9): lemmas about the client's history over one transcript decomposition
+-- (specs/Lib.antt, `CHist`, `CFacts2`). They cite no goal.
+
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from Rattle.rattle_http_shared.specs.Sig use Log
+from Rattle.pki_validate.specs use Peer
+from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
+from Rattle.tls_accept_spec.specs.Accept use Phase
+from Rattle.tls_engine.types use ClientState
+from Rattle.tls_engine.specs use CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
+from Rattle.tls_accept_spec.specs.Accept use AwaitFinished
+from native.List use drop
+from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
+from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
+from Rattle.tls_hscrypto.specs use ApSecrets
+from std.List use append_assoc
+
+pub some-inj : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+some-inj e = cc (e)
+
+-- A CW with every part empty, to be updated part by part.
+abbrev pub hs0 : HandshakeSecrets
+hs0 = record { handshake = []; client = []; server = []; client_key = []; client_iv = []; server_key = [];
+               server_iv = []; client_finished = []; server_finished = [] }
+
+abbrev pub as0 : AppSecrets
+as0 = record { main = []; client = []; server = []; client_key = []; client_iv = []; server_key = []; server_iv = [] }
+
+abbrev pub peer0 : Peer
+peer0 = ([], [], [], [], [], (0, 0), (0, 0))
+
+abbrev pub cw0 : CW
+cw0 = record { ch = []; sh = []; ee = []; cert = []; cv = []; sfin = []; cfin = []; h = hs0; p = peer0; l1 = [];
+               s = []; a = as0 }
+
+-- The history at a phase that the state is known to be in.
+pub chist-at : {ph : Phase} {th : List ℕ} {lg : Log} {an : List ℕ × List ℕ × List ℕ} {e pv : List ℕ}
+    {hs : Option HandshakeSecrets} {ap : Option AppSecrets} {pr : Option Peer} {pk : List ℕ} {vd : Bool}
+    {t i v su g : ℕ} {al : List ℕ} {cvs cs : ℕ} (q : Phase)
+    → CHist ph th lg an e pv hs ap pr pk vd t i v su g al cvs cs → ph ≡ q
+    → CHist q th lg an e pv hs ap pr pk vd t i v su g al cvs cs
+chist-at {ph} {th} {lg} {an} {e} {pv} {hs} {ap} {pr} {pk} {vd} {t} {i} {v} {su} {g} {al} {cvs} {cs} q h eq =
+    subst (λ x. CHist x th lg an e pv hs ap pr pk vd t i v su g al cvs cs) eq h
+
+-- The same, for a client state's own history.
+pub chistc-at : (c : ClientState) (q : Phase) → CHistC c → c.phase ≡ q
+    → CHist q c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated c.validated_at
+        c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme
+chistc-at c q h eq =
+    subst (λ x. CHist x c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated
+                  c.validated_at c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme) eq h
+
+-- The client Finished's step (AwaitFinished → Connected): from the history at AwaitFinished
+-- and what the step established of the server Finished msg, our Finished fin and the
+-- application secrets a, the one decomposition through cfin.
+pub chist-done : (c : ClientState)
+    → CHist AwaitFinished c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated
+        c.validated_at c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme
+    → (h : HandshakeSecrets) → c.hs ≡ Some h → (msg fin : List ℕ) (a : AppSecrets)
+    → drop 4 msg ≡ verify_data_h h.server_finished (transcript_hash c.th)
+    → fin ≡ finished_message h.client_finished (c.th ++ msg)
+    → ApSecrets h.handshake (c.th ++ msg) a
+    → (w : CW) × (c.th ++ msg ++ fin ≡ t_all w) × (c.log.entries ≡ w.l1 ++ [ cv_entry w ]) × (c.validated ≡ true)
+      × (h ≡ w.h) × (a ≡ w.a) × (c.peer ≡ Some w.p) × (c.peer_key ≡ w.p.2)
+      × W5 c.cfg.anchor c.cfg.expected c.private c.version c.suite c.group c.alpn c.validated_at c.cert_scheme c.cv_index
+          c.cv_scheme w
+chist-done c o h eh msg fin a d4 cf aps =
+    let w = record o.0 { sfin = msg; cfin = fin; a = a } in
+    let hw : h ≡ o.0.h = some-inj (sym eh ∙ o.4) in
+    let tcv : c.th ≡ t_cv o.0 = o.1 in
+    (w, grind (tcv), o.2, o.3, hw, refl, o.5, o.6,
+     (o.7, rw (← hw, ← tcv) d4, rw (← hw, ← tcv) cf, rw (← hw, ← tcv) aps))

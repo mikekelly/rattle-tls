@@ -15,10 +15,10 @@ from Rattle.rattle_http_shared.specs.Sig use entry, Entry, log, Log
 from Rattle.tls_engine.specs use ShOk, EeOk, ValOk, ClientHsOk
 from Rattle.tls_hscrypto.types use HandshakeSecrets
 from Rattle.tls_engine.types use C, Machine, S, ServerConfig
-from std.Path use subst, sym, ap
+from std.Path use subst, sym, ap, ◌∙◌
 from RattleGenerated.Prelude use Result, Err, Option, None, Ok, Bool, ⊤, cond, not, ◌&&◌
 from Rattle.pki_validate.specs use Peer
-from Rattle.tls_engine.specs use CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc, emittedc, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
+from Rattle.tls_engine.specs use CFacts2, CfgIs, IsServer, AppRun, AppOrd, OnceRun, lastc, emittedc, Once, hcs, apps, AllDone, CFacts, DoneOk, Extends, PeerFacts, Pm, done_ok, StepsOk, final, emitted
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
 
 pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
@@ -88,9 +88,17 @@ cfacts-grow a e lg lg' th ys xs f idq enq h =
     (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
      peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
 
+-- HIST: the one-decomposition facts survive the transcript's and the log's growth.
+pub cfacts2-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (t : ℕ)
+    (f : Facts) → lg'.entries ≡ lg.entries ++ xs → CFacts2 a e lg th t f → CFacts2 a e lg' (th ++ ys) t f
+cfacts2-grow a e lg lg' th ys xs t f enq h =
+    (h.0, h.1, h.2, h.3, h.4, h.5 ++ ys, grind (append_assoc, h.6), h.7 ++ xs, grind (append_assoc, enq, h.8), h.9)
+
 pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
 pm-grow (C c) (C c') f e h =
-    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
+    (rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h.0),
+     (e.6 h.1).0,
+     rw (e.0, e.5, (e.6 h.1).1) (cfacts2-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 c.validated_at f e.3 h.2))
 pm-grow (C c) (S s) f e h = absurd e
 pm-grow (S s) (C c) f e h = absurd e
 pm-grow (S s) (S s') f e h = tt
@@ -99,13 +107,14 @@ pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDo
 alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
 
 pub extends-refl : (m : Machine) → Extends m m
-extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
+extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil), λ v. (v, refl))
 extends-refl (S s) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
 
 pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
 extends-trans (C x) (C y) (C z) e1 e2 =
     (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
-     grind (append_assoc, e1.5, e2.5))
+     grind (append_assoc, e1.5, e2.5),
+     λ v. let a = e1.6 v in let b = e2.6 a.0 in (b.0, b.1 ∙ a.1))
 extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
 extends-trans (C x) (S y) d e1 e2 = absurd e1
 extends-trans (S x) (C y) d e1 e2 = absurd e1

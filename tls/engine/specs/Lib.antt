@@ -35,7 +35,7 @@ from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
-from Rattle.tls_engine.types use C, ClientConfig, Machine, S, ServerConfig
+from Rattle.tls_engine.types use C, ClientConfig, ClientState, Machine, S, ServerConfig
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
 from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
@@ -51,6 +51,9 @@ from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_accept_spec.specs.Accept use AwaitCertificate, validation_alert
 from RattleGenerated.Prelude use ◌%◌, ◌≤◌
+from Rattle.tls_msg_spec.specs.Msg use client_hello_out
+from Rattle.tls_accept_spec.specs.Accept use AwaitEncryptedExtensions, AwaitCertificateVerify, AwaitFinished
+from RattleGenerated.Prelude use false
 
 -- The transcript T ends with a Certificate message cm whose body §4.5 accepted (the prefix
 -- through the actual Certificate, finding 2 of the D2 review).
@@ -369,9 +372,163 @@ CFacts anchor expected lg th f =
     (f.role ≡ RoleClient) × ShOk th f.version f.suite f.group × EeOk th
     × PeerFacts anchor expected lg th f.cv_index f.peer
 
--- What a role machine's completion facts are checked against: the client's own state.
+-- ── HIST (roadmap item 9): the client's history over one transcript decomposition ───────
+
+-- What one client connection's handshake consists of (R-TLS-HIST): its messages, in order (our
+-- ClientHello ch, the ServerHello sh, EncryptedExtensions ee, Certificate cert,
+-- CertificateVerify cv, the server Finished sfin and ours, cfin), the handshake secrets h, the
+-- validated peer p, the entries l1 that validation appended to the connection's log, the
+-- CertificateVerify signature s, and the application secrets a.
+pub record CW : Type 0 where
+  pub ch : List ℕ
+  pub sh : List ℕ
+  pub ee : List ℕ
+  pub cert : List ℕ
+  pub cv : List ℕ
+  pub sfin : List ℕ
+  pub cfin : List ℕ
+  pub h : HandshakeSecrets
+  pub p : Peer
+  pub l1 : List Entry
+  pub s : List ℕ
+  pub a : AppSecrets
+
+-- The transcript through each message.
+abbrev pub t_sh : CW → List ℕ
+t_sh w = w.ch ++ w.sh
+
+abbrev pub t_cert : CW → List ℕ
+t_cert w = w.ch ++ w.sh ++ w.ee ++ w.cert
+
+abbrev pub t_cv : CW → List ℕ
+t_cv w = t_cert w ++ w.cv
+
+abbrev pub t_sfin : CW → List ℕ
+t_sfin w = t_cv w ++ w.sfin
+
+abbrev pub t_all : CW → List ℕ
+t_all w = t_sfin w ++ w.cfin
+
+-- The log entry of the CertificateVerify's verification (I3 client (1)(c)).
+abbrev pub cv_entry : CW → Entry
+cv_entry w = entry Verify TlsServerCv w.p.2 (tls_cv (transcript_hash (t_cert w))) w.s true
+
+-- RFC 9846 §4.2.3 / RFC 10024: the TLS signature scheme of an ML-DSA parameter set (65 →
+-- mldsa65 0x0905, 87 → mldsa87 0x0906), and a certificate's, from its outer signature algorithm
+-- (rattle-pki's exact decoder); 0 if neither.
+abbrev pub scheme_alg : ℕ → ℕ
+scheme_alg a = cond (eqb a 65) 2309 (cond (eqb a 87) 2310 0)
+
+abbrev pub cert_scheme_spec : List ℕ → ℕ
+cert_scheme_spec der = elim (decode_cert der) [ None ↦ 0 | Some t ↦ scheme_alg t.1 ]
+
+-- Our ClientHello ch (§4.9): H1's ClientHello message for our random and the hybrid share
+-- whose private part (`private`, kept for client_finish) is the same key pair's (RFC 10024 §4:
+-- the share is ML-KEM-768's ek and X25519's public value; the private part dk and the X25519
+-- secret), for the configured name.
+abbrev pub ChSent : List ℕ → List ℕ → List ℕ → Type 0
+ChSent expected private ch =
+    (random : List ℕ) × (share : List ℕ) × (ek : List ℕ) × (dk : List ℕ) × (x : List ℕ)
+    × ((share, private) ≡ hy.client_share ek dk x)
+    × (body : List ℕ) × (client_hello_out random share expected ≡ Some body) × (handshake_message 1 body ≡ Some ch)
+
+-- Stage by stage, what the client has established of w (each stage includes the ones before).
+-- 1: ch is ours; sh is a ServerHello that §4.3 accepted, with the facts' version, suite and
+-- group, and h the handshake secrets of the hybrid exchange on the private part kept and sh's
+-- share, over exactly ch ‖ sh.
+abbrev pub W1 : List ℕ → List ℕ → ℕ → ℕ → ℕ → CW → Type 0
+W1 e pv v su g w =
+    ChSent e pv w.ch
+    × (m : ServerHello) × (parse_server_hello (drop 4 w.sh) ≡ Ok m) × (ssh : List ℕ) × (client_accept_sh m [] ≡ Ok ssh)
+    × (sh_selection m ≡ Ok (v, g)) × (m.cipher_suite ≡ su)
+    × (shared : List ℕ) × (acc : Bool) × (k : List ℕ) × (finish_result (hy.client_finish acc k pv ssh) ≡ Ok shared)
+    × HsSecrets shared (t_sh w) w.h
+
+-- 2: ee is an EncryptedExtensions that §4.4 accepted, selecting the ALPN protocol al.
+abbrev pub W2 : List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ → CW → Type 0
+W2 e pv v su g al w =
+    W1 e pv v su g w
+    × (exts : List (ℕ × List ℕ)) × (parse_encrypted_extensions (drop 4 w.ee) ≡ Ok exts)
+    × (client_accept_ee exts ≡ Ok tt) × (ee_alpn exts ≡ Ok al)
+
+-- 3: cert is a Certificate that §4.5 accepted, and p is the Ok of validate_server on exactly its
+-- chain, the configured anchor and name, and the time t of the step that validated, framed in
+-- this connection's log from empty to l1 (I2); cs is the scheme of p's leaf.
+abbrev pub W3 : List ℕ × List ℕ × List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → ℕ → CW → Type 0
+W3 an e pv v su g al t cs w =
+    W2 e pv v su g al w
+    × (c : Certificate) × (parse_certificate (drop 4 w.cert) ≡ Ok c) × (chain : List (List ℕ)) × (client_accept_cert c ≡ Ok chain)
+    × (check an chain e t ≡ None) × Framed an chain e [] w.l1 (Ok w.p) LOG_LIMIT
+    × (cert_scheme_spec w.p.0 ≡ cs)
+
+-- 4: cv carries the signature s with the scheme cvs (§4.5: 0x0905), and its verification is the
+-- log's entry just after validation's, at index i (`cv_entry`: ok, under p's key, over the
+-- transcript through cert).
+abbrev pub W4 : List ℕ × List ℕ × List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → CW → Type 0
+W4 an e pv v su g al t cs i cvs w =
+    W3 an e pv v su g al t cs w × (i ≡ length w.l1) × CvEncodes w.cv w.s × (sent_cv_scheme w.cv ≡ Some cvs)
+
+-- 5: sfin's verify_data is the server finished key's over the transcript through cv (I3 (1)(d));
+-- cfin is our Finished under the client finished key over the transcript through sfin (I3 (2));
+-- and a are the application secrets of h's Handshake Secret over that same transcript (I3 (4)).
+abbrev pub W5 : List ℕ × List ℕ × List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → CW → Type 0
+W5 an e pv v su g al t cs i cvs w =
+    W4 an e pv v su g al t cs i cvs w
+    × (drop 4 w.sfin ≡ verify_data_h w.h.server_finished (transcript_hash (t_cv w)))
+    × (w.cfin ≡ finished_message w.h.client_finished (t_sfin w))
+    × ApSecrets w.h.handshake (t_sfin w) w.a
+
+-- The client's history, by phase, over one decomposition w of its transcript th (exactly) and
+-- of its log lg (exactly): what each phase has established (the stages above), with the
+-- state's secrets, peer, peer key, validation flag and time, CertificateVerify index and the
+-- negotiation it holds. A phase that permits nothing (after a failure) holds nothing.
+abbrev pub CHist : Phase → List ℕ → Log → List ℕ × List ℕ × List ℕ → List ℕ → List ℕ → Option HandshakeSecrets
+    → Option AppSecrets → Option Peer → List ℕ → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+CHist ph th lg an e pv hs ap pr pk vd t i v su g al cvs cs =
+    elim ph [
+      AwaitServerHello ↦ (th ≡ []) ⊎ ((w : CW) × (th ≡ w.ch) × (lg.entries ≡ []) × (vd ≡ false) × ChSent e pv w.ch)
+    | AwaitEncryptedExtensions ↦
+        (w : CW) × (th ≡ t_sh w) × (lg.entries ≡ []) × (vd ≡ false) × (hs ≡ Some w.h) × W1 e pv v su g w
+    | AwaitCertificate ↦
+        (w : CW) × (th ≡ t_sh w ++ w.ee) × (lg.entries ≡ []) × (vd ≡ false) × (hs ≡ Some w.h) × W2 e pv v su g al w
+    | AwaitCertificateVerify ↦
+        (w : CW) × (th ≡ t_cert w) × (lg.entries ≡ w.l1) × (vd ≡ true) × (hs ≡ Some w.h) × (pr ≡ Some w.p)
+        × W3 an e pv v su g al t cs w
+    | AwaitFinished ↦
+        (w : CW) × (th ≡ t_cv w) × (lg.entries ≡ w.l1 ++ [ cv_entry w ]) × (vd ≡ true) × (hs ≡ Some w.h)
+        × (pr ≡ Some w.p) × (pk ≡ w.p.2) × W4 an e pv v su g al t cs i cvs w
+    | Connected ↦
+        (w : CW) × (th ≡ t_all w) × (lg.entries ≡ w.l1 ++ [ cv_entry w ]) × (vd ≡ true) × (hs ≡ Some w.h)
+        × (ap ≡ Some w.a) × (pk ≡ w.p.2) × W5 an e pv v su g al t cs i cvs w
+    | AwaitClientHello ↦ ⊤
+    | AwaitClientFinished ↦ ⊤
+    ]
+
+-- A client state's history (its ghost field `hist`).
+abbrev pub CHistC : ClientState → Type 0
+CHistC c =
+    CHist c.phase c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated c.validated_at
+      c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme
+
+-- The facts of a client completion f over one decomposition w (R-TLS-HIST; I3 client (1)(a)–(d),
+-- (2) and (4)): the transcript th begins with exactly ClientHello … client Finished and the log
+-- lg with exactly validation's entries and the CertificateVerify's; f's version, suite and group
+-- are the ServerHello's, its ALPN the EncryptedExtensions', its peer the validation's Ok at the
+-- time t, its certificate scheme that peer leaf's, its CertificateVerify scheme and index the
+-- CertificateVerify's and its entry's, its SNI the configured name. Every part is stable as the
+-- log and transcript grow.
+abbrev pub CFacts2 : List ℕ × List ℕ × List ℕ → List ℕ → Log → List ℕ → ℕ → Facts → Type 0
+CFacts2 an e lg th t f =
+    (f.role ≡ RoleClient) × (f.sni ≡ e) × (w : CW) × (pv : List ℕ) × (f.peer ≡ Some w.p)
+    × (rest : List ℕ) × (th ≡ t_all w ++ rest) × (more : List Entry) × (lg.entries ≡ w.l1 ++ [ cv_entry w ] ++ more)
+    × W5 an e pv f.version f.suite f.group f.alpn t f.cert_scheme f.cv_index f.cv_scheme w
+
+-- What a role machine's completion facts are checked against: the client's own state (since
+-- HIST, also `CFacts2`: one decomposition, at the state's validation time).
 abbrev pub Pm : Machine → Facts → Type 0
-Pm (C c) f = CFacts c.cfg.anchor c.cfg.expected c.log c.th f
+Pm (C c) f =
+    CFacts c.cfg.anchor c.cfg.expected c.log c.th f
+    × (c.validated ≡ true) × CFacts2 c.cfg.anchor c.cfg.expected c.log c.th c.validated_at f
 Pm (S s) f = ⊤
 
 -- m' extends m: the same role and configuration, the same log id, the log and the transcript
@@ -380,6 +537,7 @@ abbrev pub Extends : Machine → Machine → Type 0
 Extends (C c) (C c') =
     (c'.cfg ≡ c.cfg) × (c'.log.id ≡ c.log.id) × (xs : List Entry) × (c'.log.entries ≡ c.log.entries ++ xs)
     × (ys : List ℕ) × (c'.th ≡ c.th ++ ys)
+    × (c.validated ≡ true → (c'.validated ≡ true) × (c'.validated_at ≡ c.validated_at))
 Extends (C c) (S s) = ⊥
 Extends (S s) (C c) = ⊥
 Extends (S s) (S s') =
