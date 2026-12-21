@@ -11,8 +11,9 @@ from Rattle.rattle_http_shared.types use LOG_LIMIT, Sign, TlsServerCv, Verify
 from Rattle.rattle_http_shared.specs.Sig use entry
 from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
+from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
 from Rattle.tls_engine.crate.needs use impl-Engine-apply-returns-clause-acct-goal, impl-Engine-on_message-returns-in-Fatal-clause-acct-goal
-from Rattle.tls_engine.specs use FailOp, InputFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
+from Rattle.tls_engine.specs use FailOp, InputFailure, MessageFailure, HandshakeFailure, AlertFailure, Acct, fails, mrefused, mphase, validation_failure, failure, RefusedRecord, RefusedMessage, Local
 from Rattle.tls_engine_spec.specs.Conn use running
 from Rattle.tls_accept_spec.specs.Accept use validation_alert
 from Rattle.tls_engine.crate.needs use
@@ -51,7 +52,7 @@ from Rattle.tls_engine.specs.Lemmas.Account use
     fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, acct-trans,
     acct-weaken, acct-frame, acct-is, failop-is, failop-trans, failop-weaken, failop-keeps, fail-stop, fail-idle, completed-idle,
     completed-live, completed-stop, queue_close-idle, queue_close-live, queue_close-stop, app_send-idle, app_send-live,
-    app_send-stop, app_send-consumed, some-none
+    app_send-stop, app_send-consumed, some-none, alert-input, message-input, handshake-input, message-handshake
 
 -- The engine's write-epoch invariant survives every record-level operation that keeps the
 -- write epoch (Rattle.tls_engine_spec.specs.Lemmas.Keys).
@@ -521,7 +522,7 @@ alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs
 
 pub extends-refl : (m : Machine) → Extends m m
 extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
-extends-refl (S s) = refl
+extends-refl (S s) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
 
 pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
 extends-trans (C x) (C y) (C z) e1 e2 =
@@ -531,7 +532,9 @@ extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
 extends-trans (C x) (S y) d e1 e2 = absurd e1
 extends-trans (S x) (C y) d e1 e2 = absurd e1
 extends-trans (S x) (S y) (C z) e1 e2 = absurd e2
-extends-trans (S x) (S y) (S z) e1 e2 = grind (e1, e2)
+extends-trans (S x) (S y) (S z) e1 e2 =
+    (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
+     grind (append_assoc, e1.5, e2.5))
 
 -- The record-level operations append only NetWrite, Close and Fail.
 pub fail-acts : (P : Facts → Type 0) (c : Conn) (code : ℕ) (send : Bool) (acts : List Action)
@@ -775,10 +778,10 @@ pub impl-Engine-on_message-returns-in-Fatal-clause-acct {𝓁} : impl-Engine-on_
 impl-Engine-on_message-returns-in-Fatal-clause-acct known =
     let q = known.message.ensures.quiet in
     let fa = known.fail.ensures.acct in
-    let fo : FailOp InputFailure known.args.self.old.failure known.args.self.new.failure known.args.actions.old known.args.actions.new =
-      failop-trans InputFailure known.args.self.old.failure known.borrow-message-in-Some.new.failure known.args.self.new.failure
+    let fo : FailOp MessageFailure known.args.self.old.failure known.args.self.new.failure known.args.actions.old known.args.actions.new =
+      failop-trans MessageFailure known.args.self.old.failure known.borrow-message-in-Some.new.failure known.args.self.new.failure
         known.args.actions.old known.borrow-message.new known.args.actions.new (inl (q.1, q.2))
-        (failop-is InputFailure (failure (RefusedMessage known.phase-ph.result) known.in-Fatal.field-0)
+        (failop-is MessageFailure (failure (RefusedMessage known.phase-ph.result) known.in-Fatal.field-0)
            known.borrow-message-in-Some.new.failure known.args.self.new.failure known.borrow-message.new known.args.actions.new
            fa.0 tt) in
     (fo, elim known.message.ensures.refused [
@@ -792,6 +795,135 @@ impl-Engine-on_message-returns-in-Fatal-clause-acct known =
         | inr c2 ↦ inr c2
         ]
       ])
+
+
+-- ── M6: the server's Extends keeps its log id and appends to its log and transcript ──────
+
+pub err-elim : {A E : Type 0} (P : A → Type 0) (Q : E → Type 0) (r : Result A E) (x : E) → r ≡ Err x
+    → elim r as (λ _. Type 0) [ Ok o ↦ P o | Err e ↦ Q e ] → Q x
+err-elim P Q r x eq h = subst (λ y. elim y as (λ _. Type 0) [ Ok o ↦ P o | Err e ↦ Q e ]) eq h
+
+pub server_message-returns-in-Err-3-clause-ext {𝓁} : server_message-returns-in-Err-3-clause-ext-goal {𝓁}
+server_message-returns-in-Err-3-clause-ext known =
+    let th : known.borrow-server_hello.new ≡ known.borrow-absorb.new =
+      err-elim _ _ known.server_hello.result known.in-Err-server_hello.field-0 known.in-Err-server_hello.is
+        known.server_hello.ensures.absorbed in
+    rw known.end-s (refl, refl, [], grind (append-nil), known.args.msg.now, grind (th, known.absorb.ensures.value))
+
+pub server_message-returns-in-Err-4-clause-ext {𝓁} : server_message-returns-in-Err-4-clause-ext-goal {𝓁}
+server_message-returns-in-Err-4-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new ≡ known.borrow-server_hello.new =
+      err-elim _ _ known.server_auth.result known.in-Err-server_auth.field-0 known.in-Err-server_auth.is
+        known.server_auth.ensures.absorbed in
+    let v = err-elim _ _ known.server_auth.result known.in-Err-server_auth.field-0 known.in-Err-server_auth.is
+              known.server_auth.ensures.failed in
+    let lx : (xs : List Entry) × (known.borrow-server_auth.new.entries ≡ known.args.s.old.log.entries ++ xs) =
+      elim v.1 [
+        inl u ↦ ([], grind (append-nil, u.1))
+      | inr w ↦ elim w.6 [ inl f ↦ ([], grind (append-nil, f.1)) | inr g ↦ (_, g.3) ]
+      ] in
+    rw known.end-s (refl, known.server_auth.ensures.id, lx.0, lx.1, known.args.msg.now ++ o.message,
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-in-None-2-clause-ext {𝓁} : server_message-returns-in-None-2-clause-ext-goal {𝓁}
+server_message-returns-in-None-2-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-in-None-4-clause-ext {𝓁} : server_message-returns-in-None-4-clause-ext-goal {𝓁}
+server_message-returns-in-None-4-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-then-not-accept-clause-ext {𝓁} : server_message-returns-then-not-accept-clause-ext-goal {𝓁}
+server_message-returns-then-not-accept-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-then-not-accept_ccs_if-clause-ext {𝓁} : server_message-returns-then-not-accept_ccs_if-clause-ext-goal {𝓁}
+server_message-returns-then-not-accept_ccs_if-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-then-not-accept_flight-clause-ext {𝓁} : server_message-returns-then-not-accept_flight-clause-ext-goal {𝓁}
+server_message-returns-then-not-accept_flight-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-in-AwaitClientHello-clause-ext {𝓁} : server_message-returns-in-AwaitClientHello-clause-ext-goal {𝓁}
+server_message-returns-in-AwaitClientHello-clause-ext known =
+    let o = known.in-Ok-server_hello.field-0 in
+    let a = known.in-Ok-server_auth.field-0 in
+    let tha : known.borrow-absorb.new ≡ known.args.s.old.th ++ known.args.msg.now = known.absorb.ensures.value in
+    let thb : known.borrow-server_hello.new ≡ known.borrow-absorb.new ++ o.message =
+      ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.absorbed in
+    let thc : known.borrow-server_auth-in-AwaitClientHello.new
+        ≡ known.borrow-server_hello.new ++ a.encrypted_extensions ++ a.certificate ++ a.certificate_verify ++ a.finished =
+      ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.absorbed in
+    let sg = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.signed in
+    rw known.end-s (refl, known.server_auth.ensures.id, _, sg.3,
+      known.args.msg.now ++ (o.message ++ (a.encrypted_extensions ++ (a.certificate ++ (a.certificate_verify ++ a.finished)))),
+      grind (tha, thb, thc, append_assoc))
+
+pub server_message-returns-in-AwaitClientFinished-clause-ext {𝓁} : server_message-returns-in-AwaitClientFinished-clause-ext-goal {𝓁}
+server_message-returns-in-AwaitClientFinished-clause-ext known =
+    let th : known.borrow-verify_finished_message.new ≡ known.args.s.old.th ++ known.args.msg.now =
+      known.verify_finished_message.ensures.absorbed (grind (known.in-Ok-verify_finished_message.is)) in
+    rw known.end-s (refl, refl, [], grind (append-nil), known.args.msg.now, th)
 
 -- ── Completion counting (CR-6) ───────────────────────────────────────────────────────────
 
@@ -947,7 +1079,7 @@ client-no-early-appdata pre st post ho ha napp =
 pub cfgis-ext : (m m' : Machine) (k : ServerConfig) → Extends m m' → CfgIs m k → CfgIs m' k
 cfgis-ext (C c) m' k e h = absurd h
 cfgis-ext (S s) (C c) k e h = absurd e
-cfgis-ext (S s) (S s') k e h = grind (e, h)
+cfgis-ext (S s) (S s') k e h = grind (e.0, h)
 
 pub isserver-ext : (m m' : Machine) → Extends m m' → IsServer m → IsServer m'
 isserver-ext (C c) m' e h = absurd h

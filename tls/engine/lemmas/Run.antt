@@ -100,7 +100,7 @@ alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs
 
 pub extends-refl : (m : Machine) → Extends m m
 extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
-extends-refl (S s) = refl
+extends-refl (S s) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
 
 pub extends-trans : (a b d : Machine) → Extends a b → Extends b d → Extends a d
 extends-trans (C x) (C y) (C z) e1 e2 =
@@ -110,7 +110,9 @@ extends-trans (C x) (C y) (S z) e1 e2 = absurd e2
 extends-trans (C x) (S y) d e1 e2 = absurd e1
 extends-trans (S x) (C y) d e1 e2 = absurd e1
 extends-trans (S x) (S y) (C z) e1 e2 = absurd e2
-extends-trans (S x) (S y) (S z) e1 e2 = grind (e1, e2)
+extends-trans (S x) (S y) (S z) e1 e2 =
+    (grind (e1.0, e2.0), grind (e1.1, e2.1), e1.2 ++ e2.2, grind (append_assoc, e1.3, e2.3), e1.4 ++ e2.4,
+     grind (append_assoc, e1.5, e2.5))
 
 
 pub run-extends : (m0 : Machine) (ss : List (List Action × Machine)) → StepsOk m0 ss → Extends m0 (final m0 ss)
@@ -212,7 +214,7 @@ client-no-early-appdata pre st post ho ha napp =
 pub cfgis-ext : (m m' : Machine) (k : ServerConfig) → Extends m m' → CfgIs m k → CfgIs m' k
 cfgis-ext (C c) m' k e h = absurd h
 cfgis-ext (S s) (C c) k e h = absurd e
-cfgis-ext (S s) (S s') k e h = grind (e, h)
+cfgis-ext (S s) (S s') k e h = grind (e.0, h)
 
 pub isserver-ext : (m m' : Machine) → Extends m m' → IsServer m → IsServer m'
 isserver-ext (C c) m' e h = absurd h

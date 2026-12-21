@@ -375,14 +375,16 @@ Pm (C c) f = CFacts c.cfg.anchor c.cfg.expected c.log c.th f
 Pm (S s) f = ⊤
 
 -- m' extends m: the same role and configuration, the same log id, the log and the transcript
--- only appended to.
+-- only appended to (for the server too since M6; it was the configuration alone before).
 abbrev pub Extends : Machine → Machine → Type 0
 Extends (C c) (C c') =
     (c'.cfg ≡ c.cfg) × (c'.log.id ≡ c.log.id) × (xs : List Entry) × (c'.log.entries ≡ c.log.entries ++ xs)
     × (ys : List ℕ) × (c'.th ≡ c.th ++ ys)
 Extends (C c) (S s) = ⊥
 Extends (S s) (C c) = ⊥
-Extends (S s) (S s') = s'.cfg ≡ s.cfg
+Extends (S s) (S s') =
+    (s'.cfg ≡ s.cfg) × (s'.log.id ≡ s.log.id) × (xs : List Entry) × (s'.log.entries ≡ s.log.entries ++ xs)
+    × (ys : List ℕ) × (s'.th ≡ s.th ++ ys)
 
 -- Every completion in a list of actions satisfies P.
 abbrev pub done_ok : (Facts → Type 0) → Action → Type 0
@@ -576,6 +578,28 @@ InputFailure x =
     | PeerAlert ↦ (x.alert ≡ 0 → ⊥) × (x.alert ≡ 90 → ⊥)
     | TransportEof ↦ ⊥
     | Local ↦ ⊤
+    ]
+
+-- The failures that one site may record: the peer's fatal alert d (never close_notify or
+-- user_canceled), or a local failure (`alert`); a message's refusal (`on_message`); a refusal at
+-- stage 2 or of a message, or a local failure (`handshake`).
+abbrev pub PeerFailure : ℕ → Failure → Type 0
+PeerFailure d x = (x ≡ failure PeerAlert d) × (d ≡ 0 → ⊥) × (d ≡ 90 → ⊥)
+
+abbrev pub AlertFailure : ℕ → Failure → Type 0
+AlertFailure d x = PeerFailure d x ⊎ LocalFailure x
+
+abbrev pub MessageFailure : Failure → Type 0
+MessageFailure x =
+    elim x.origin [
+      RefusedRecord ↦ ⊥ | RefusedHandshake ↦ ⊥ | RefusedMessage _ ↦ ⊤ | PeerAlert ↦ ⊥ | TransportEof ↦ ⊥ | Local ↦ ⊥
+    ]
+
+abbrev pub HandshakeFailure : Failure → Type 0
+HandshakeFailure x =
+    elim x.origin [
+      RefusedRecord ↦ ⊥ | RefusedHandshake ↦ ⊤ | RefusedMessage _ ↦ ⊤ | PeerAlert ↦ ⊥ | TransportEof ↦ ⊥
+    | Local ↦ x.alert ≡ 80
     ]
 
 -- The machine's phase.

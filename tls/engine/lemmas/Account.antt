@@ -11,7 +11,9 @@ from std.List use append-nil, append_assoc
 from native.List use lengths
 from Rattle.tls_engine.types use Machine
 from Rattle.tls_engine.specs use
-    Acct, FailOp, Failure, Never, VLink, appdata, fails, mrefused, validation_failure
+    Acct, FailOp, Failure, Never, VLink, appdata, fails, mrefused, validation_failure,
+    AlertFailure, HandshakeFailure, InputFailure, MessageFailure, PeerFailure, LocalFailure, failure,
+    Origin, RefusedRecord, RefusedHandshake, RefusedMessage, PeerAlert, TransportEof, Local
 from Rattle.tls_engine_spec.specs.Conn use
     Action, AppData, AppEof, Close, Conn, Fail, HandshakeComplete, NeedInput, NetWrite,
     accept, accept_alert, app_send, completed, fail, finish, queue_close, running, send_records, write_open,
@@ -117,6 +119,47 @@ acct-is P y f f' m m' a a' h ok = (failop-is P y f f' a a' h.0 ok, h.1)
 pub acct-frame : (P : Failure → Type 0) (f f' : Option Failure) (m m' : Machine) (a : List Action)
     → Acct Never f f' m m' [] [] → Acct P f f' m m' a a
 acct-frame P f f' m m' a h = (failop-frame P f f' a h.0, h.1)
+
+-- Each site's failures are failures on input.
+pub alert-input : (d : ℕ) (x : Failure) → AlertFailure d x → InputFailure x
+alert-input d x h =
+    elim h [
+      inl p ↦ subst InputFailure (sym p.0) (p.1, p.2)
+    | inr l ↦ subst InputFailure (sym l) tt
+    ]
+
+mi : (o : Origin) (a : ℕ) → MessageFailure (failure o a) → InputFailure (failure o a)
+mi RefusedRecord a h = absurd h
+mi RefusedHandshake a h = absurd h
+mi (RefusedMessage p) a h = tt
+mi PeerAlert a h = absurd h
+mi TransportEof a h = absurd h
+mi Local a h = absurd h
+
+pub message-input : (x : Failure) → MessageFailure x → InputFailure x
+message-input x h = mi x.origin x.alert h
+
+hi : (o : Origin) (a : ℕ) → HandshakeFailure (failure o a) → InputFailure (failure o a)
+hi RefusedRecord a h = absurd h
+hi RefusedHandshake a h = tt
+hi (RefusedMessage p) a h = tt
+hi PeerAlert a h = absurd h
+hi TransportEof a h = absurd h
+hi Local a h = tt
+
+pub handshake-input : (x : Failure) → HandshakeFailure x → InputFailure x
+handshake-input x h = hi x.origin x.alert h
+
+mh : (o : Origin) (a : ℕ) → MessageFailure (failure o a) → HandshakeFailure (failure o a)
+mh RefusedRecord a h = absurd h
+mh RefusedHandshake a h = absurd h
+mh (RefusedMessage p) a h = tt
+mh PeerAlert a h = absurd h
+mh TransportEof a h = absurd h
+mh Local a h = absurd h
+
+pub message-handshake : (x : Failure) → MessageFailure x → HandshakeFailure x
+message-handshake x h = mh x.origin x.alert h
 
 -- ── The record-level twin's failures ─────────────────────────────────────────────────────
 

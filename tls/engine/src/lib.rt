@@ -861,7 +861,7 @@ impl Engine {
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
         ensures kept { self.new.conn.complete ≡ self.old.conn.complete }
-        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures acct { specs.Acct (specs.AlertFailure desc) self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -1004,7 +1004,7 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
-        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures acct { specs.Acct specs.HandshakeFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -1043,7 +1043,7 @@ impl Engine {
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
         ensures order { specs.apps actions.new ≡ specs.apps actions.old }
-        ensures acct { specs.Acct specs.InputFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
+        ensures acct { specs.Acct specs.MessageFailure self.old.failure self.new.failure self.old.m self.new.m actions.old actions.new }
         ensures go {
             result ≡ false
             → (sp.running self.new.conn ≡ true) × (self.new.failure ≡ self.old.failure)
@@ -1213,7 +1213,7 @@ fn retire_client(c: &mut ClientState)
 
 /// The server's terminal state (see `Engine::retire`): AwaitServerHello is no server phase.
 fn retire_server(s: &mut ServerState)
-    ensures keeps { s.new.cfg ≡ s.old.cfg }
+    ensures keeps { (s.new.cfg ≡ s.old.cfg) × (s.new.log ≡ s.old.log) × (s.new.th ≡ s.old.th) }
     ensures { (s.new.entropy ≡ None) × (s.new.secrets ≡ None) × (s.new.app ≡ None) }
     ensures dead { s.new.phase ≡ acc.AwaitServerHello }
 {
