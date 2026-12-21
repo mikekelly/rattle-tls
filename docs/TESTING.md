@@ -29,6 +29,11 @@ python3 -I tests/scripted.py bazel-bin/cli/tlscli            # needs openssl 3.5
 python3 -I tests/reuse.py bazel-bin/cli/tlscli
 ```
 
+`tools/test-all [DRIVER]` runs the fourteen commands above, in that order, against the built
+driver (default `bazel-bin/cli/tlscli`; it does not build), prints each suite's last line, and
+exits 0 only if all fourteen pass; a missing `openssl` (3.5 or later) or `cryptography` is a
+failure, not a skip.
+
 `tools/b` is an optional helper that checks the compiler's digest before running Bazel, and pins
 Bazel to the CPUs listed in `RATTLE_CPUS` when that variable is set (through the sibling checkout's
 `../rattle-http/tools/slice-lock`, if present); with the variable unset it runs `bazel` directly.
@@ -56,6 +61,14 @@ at 3806e5d (whose `decode`, `spec` and `validate` are unchanged since d582498, a
 driver hash above was re-measured with those GitHub pins on 21 December 2026, at publication
 (`0bb89a1`) and again from a fresh GitHub clone: `tlscli` was `138830c9…` both times, and every
 suite passed.
+
+At roadmap item 6 (M6, tag `roadmap-m6`, 21 December 2026) `MODULE.bazel` moved `rattle_sha2`
+to the programme's pin 917a2f2 (it adds SHA-256 to c8a2f37; SHA-384, HMAC-SHA-384 and their
+contracts are as they were), and the engines gained M6's accessors and contracts. `bazel build
+//...` passes, with no axiom printed by the verdict, and the driver `tlscli` (and its
+`tlscli.verdict`) has SHA-256 `f53db1c2d6b0dcbc612454cc41bc2bc7f93c59fdf4bf7138a5d9adfcd805fd45`;
+`tools/test-all` passes all fourteen commands with the counts below (OpenSSL 3.5.5,
+`cryptography` 46.0.5). Rattle's `core` and `std` came from the programme's shared disk cache.
 
 ## D1 tests
 
@@ -213,6 +226,13 @@ Every scenario checks the history of each session that took part.
   refused; `state` shows each connection's closure and log identity. 6 of 6.
 - `handshakes.py`'s client refusals also check `state`'s `validation:` kind: `WrongAnchor` (48),
   `BadSignature` (42) and `WrongName` (42), the last two sharing their alert.
+- Since M6, `state` also prints `failure:-|ORIGIN:ALERT rx:N tx:N`, and the suites check it:
+  `handshakes.py`'s client refusals (`message-AwaitCertificate:A` at the client, `peer:A` at the
+  Rattle server that received the alert), its server refusals (`message-AwaitClientHello:A`) and
+  both KeyUpdate rows (`handshake:10`, refused at stage 2), and the Rattle pairing's counts (no
+  failure, `rx` and `tx` the request's and response's lengths, crosswise); `engine_events.py`'s
+  plaintext `close_notify` in the server's protected epoch (`record:10`) and EOF mid-flight
+  (`eof:0`); `reuse.py`'s SNI refusal (`message-AwaitClientHello:112`).
 
 Not exercised by any executable test, with what covers them instead:
 - receive exhaustion and the last-seal reservation: D1's proved `Protection` transitions and

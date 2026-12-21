@@ -347,3 +347,33 @@ coordinator's CR-9 rulings:
 | 13 | Plant evidence relies on hand-back reports; the nonce-offset executable run used a surrogate | should-fix | **Partly fixed** (Astra's re-review, L13): D2 worker records are reproduced verbatim as prose; exact diffs were not retained. The D1 records are exact: the D1 plants re-run with exact replacements by `tools/plants.py` in a disposable worktree (`docs/plants/D1.md`, diagnostics included); the D2 workers' records reproduced verbatim (`docs/plants/D2-records.md`) and the lead's (`docs/plants/D2-lead.md`); the README separates the historical executable experiments, naming the IV-byte surrogate |
 | 14 | Reproduction and status records | should-fix | **Fixed**: both differential seeds' commands; `tools/b` uses the sibling `../rattle-http/tools/slice-lock`; the D1 section's stale protocol count corrected; historical driver hashes labelled as such |
 | 15 | Donor register incomplete | should-fix | **Fixed**: NOTICE reproduces Verilith's MIT notice and lists RFC 6066 and RFC 7301 under the IETF Trust's terms; SOURCES gives the upstream Git blob IDs of every copied file (Verilith, Wycheproof, The Illustrated TLS 1.3, rattle-pki), each equal to the local file's |
+
+## 20. Roadmap item 6 (M6): what the adapter needs, 21 December 2026
+
+Roadmap item 6 (`/home/ubuntu/code/rattle-roadmap.md`) asked for F-CR9's remainder and finding 6
+of §19. Done additively, with no change to `Step`, `Fail`'s payload or any existing public
+signature (no review round; the programme's next independent review covers it):
+
+- **The failure's origin** (PLAN-D2 §11's "deciding endpoint and refusal category"; rattle-cat
+  HANDOFF item 9): `Client::failure` and `Server::failure` return `Failure { origin, alert }`;
+  `step`'s `failed` ensures (`Acct (EventFailure ev)`) says that the step recording it emits exactly
+  that one `Fail` and no other step emits any (`failure-run` over runs). The origin names our
+  refusal's stage (record, handshake content, or a message with the phase it arrived in), the
+  peer's alert, the transport's EOF, or a local failure. The split of a message's refusal into its
+  framing, version, extension and negotiation stages is not exported: the acceptance matrix
+  returns only the alert.
+- **F-CR9 (1)**, the validation link at `Client::step`: `failed` includes `VLink`, so the step that
+  records `validation_error() ≡ Some e` records `validation_failure e` and emits
+  `Fail(validation_alert e)`; `vstate-step` keeps it over later steps.
+- **F-CR9 (3)**, counts: `app_received`, `app_sent` (modulo 2^64) with `received` and `sent` ensures.
+  That the counted `AppData` bytes are the admitted plaintexts of records opened under the
+  application key is I3 (3), still tested only.
+- **Finding 6**: `consumed` (`Consumes`), `output()` and `log()` projections, `Server::new`'s `start`
+  and `fresh`, and the server's `Extends` widened to the client's (log id, log and transcript
+  appended). `Server::step` also exports `once` and `order`, so the run lemmas give the server's
+  at most one completion and no early `AppData` over runs.
+- Hygiene: `rattle_sha2` at the programme's pin 917a2f2 (adds SHA-256 only); SOURCES says
+  `git_override`; PROFILE revision 7 cited; `tools/test-all`.
+
+Plants (`tools/plants.py`, ids `M6-*`, in a disposable worktree): see
+[plants/README.md](plants/README.md).

@@ -22,6 +22,9 @@
 //!   same step); for a failure that calls for no alert, a is the peer's fatal alert, 0 for a
 //!   transport EOF before the handshake completed, or 80 for a local failure. `Close` follows
 //!   once the closure output (our close_notify or the fatal alert) has completed, or at once.
+//!   `failure()` says who decided it (M6, `FailOrigin`): the step that emits the one `Fail` of a
+//!   connection records it (`step`'s `failed` ensures). `app_received()` and `app_sent()` count
+//!   the application bytes delivered and accepted (`received`, `sent`).
 //!
 //! What is proved (contracts, invariants, preconditions of the only emitting functions):
 //! - `conn`: every queue, closure, failure and AppSend function equals the twin

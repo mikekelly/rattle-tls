@@ -10,6 +10,7 @@ lead's). The claims are in [../CLAIMS.md](../CLAIMS.md) and the test suites name
 - [D1: proof plants](#d1-proof-plants)
 - [D1: executable experiments](#d1-executable-experiments)
 - [D2](#d2)
+- [M6 (roadmap item 6)](#m6-roadmap-item-6)
 
 ## D1: proof plants
 
@@ -113,3 +114,25 @@ neither refused it:
 | The end-of-record check at a read-key change removed | refused (`set_read`'s `requires`) | — |
 | The end-of-record flag computed as `true` | refused (`message`'s `requires`; it was not refused before the review) | — |
 | A protected dummy CCS passed to `open` | refused (`open_record` equals its twin; it was not refused before the review) | `handshakes.py`: both OpenSSL pairings and both KeyUpdate rows fail (OpenSSL sends a dummy CCS in the protected epoch, which the planted engine opens: `bad_record_mac`) |
+
+## M6 (roadmap item 6)
+
+Planted with `tools/plants.py` (ids `M6-*`) in a disposable worktree at 5bc643d, one at a time,
+each file restored byte for byte; [M6.md](M6.md) has each exact replacement and the build's
+diagnostic. All eight refused (`//tls/engine:tls_engine`):
+
+| Plant (`tools/plants.py` id) | Refused by |
+|---|---|
+| Transport EOF recorded as a local failure (`M6-eof-origin`) | `eof`'s `acct` (`EofFailure`) |
+| The peer's fatal alert recorded as our refusal of the record (`M6-peer-origin`) | `alert`'s `acct` (`AlertFailure`) |
+| A refused message recorded with the phase `Connected` instead of the phase it arrived in (`M6-message-phase`) | `on_message`'s `acct`: its `VLink` needs the validation failure's phase, `AwaitCertificate` (the diagnostic is the explicit answer's type mismatch at that term; no answer exists, since a refusal recorded in `Connected` is not `validation_failure e`) |
+| A failure not recorded: `Fail` emitted, the failure left `None` (`M6-unrecorded`) | `Engine::fail`'s `acct` and `records` |
+| The delivered count one more than the `AppData` bytes (`M6-rx-off`) | `step`'s `received` |
+| The accepted count advanced by every event's consumption (`M6-tx-any`) | `step`'s `sent` |
+| `AppSend` reporting half of what it consumed (`M6-send-half`) | `send`'s `consumed` |
+| The server's transcript dropped when it retires (`M6-server-th`) | `retire_server`'s `keeps` (the widened server `Extends`) |
+
+Not planted: an origin swapped between two kinds that one site's contract allows together
+(`input` and `dispatch` record any `InputFailure`; a refusal recorded as `RefusedRecord` where the
+code's site is stage 2 inside `handshake` is refused by `handshake`'s `HandshakeFailure`, but the
+stage-1 sites in `input` and `dispatch` are bound only by `InputFailure`).
