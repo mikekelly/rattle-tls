@@ -350,7 +350,7 @@ coordinator's CR-9 rulings:
 
 ## 20. Roadmap item 6 (M6): what the adapter needs, 21 December 2026
 
-Roadmap item 6 (`/home/ubuntu/code/rattle-roadmap.md`) asked for F-CR9's remainder and finding 6
+Roadmap item 6 (the programme's roadmap of 21 December 2026, not published) asked for F-CR9's remainder and finding 6
 of §19. Done additively, with no change to `Step`, `Fail`'s payload or any existing public
 signature (no review round; the programme's next independent review covers it):
 
