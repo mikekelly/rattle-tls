@@ -62,7 +62,7 @@ from Rattle.tls_engine.specs.Lemmas.Account use
     fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, acct-trans,
     acct-weaken, acct-frame, acct-is, failop-is, failop-trans, failop-weaken, failop-keeps, fail-stop, fail-idle, completed-idle,
     completed-live, completed-stop, queue_close-idle, queue_close-live, queue_close-stop, app_send-idle, app_send-live,
-    app_send-stop, app_send-consumed, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, some-none, alert-input, message-input, handshake-input, message-handshake
+    app_send-stop, app_send-consumed, app_send-sealed, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, some-none, alert-input, message-input, handshake-input, message-handshake
 
 -- The engine's write-epoch invariant survives every record-level operation that keeps the
 -- write epoch (Rattle.tls_engine_spec.specs.Lemmas.Keys).
@@ -1299,4 +1299,4 @@ impl-Engine-step-returns-clause-admitted known =
                 (f.1, grind (en.once, f.0), grind (en.quietd r3, fi.1)))
          known.event-consumed.ensures.admitted)
 
-pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read)
+pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, app_send-sealed)

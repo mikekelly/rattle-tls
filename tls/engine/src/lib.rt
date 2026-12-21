@@ -655,6 +655,7 @@ impl Engine {
             → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.conn ≡ false)
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        ensures sends { sp.running self.new.conn ≡ true → specs.EvSends ev self.old.conn self.new.conn result.consumed }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -727,6 +728,7 @@ impl Engine {
             → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        ensures sends { specs.EvSends ev self.old.conn self.new.conn result }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -804,6 +806,7 @@ impl Engine {
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
         ensures stays { sp.running self.old.conn ≡ false → (sp.running self.new.conn ≡ false) × (result ≡ 0) }
+        ensures sends { result ≡ length b.now → 0 < length b.now → specs.Sealed self.old.conn b.now self.new.conn }
     {
         let c = self.connected();
         let was = self.conn.running();
@@ -847,6 +850,7 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → (self.new.conn.read ≡ self.old.conn.read) × (sp.running self.old.conn ≡ true))
         }
+        ensures keepq { sp.running self.new.conn ≡ true → (self.new.conn.queue ≡ self.old.conn.queue) × (self.new.conn.write ≡ self.old.conn.write) }
     {
         self.conn.finish(actions);
     }
@@ -2065,6 +2069,9 @@ impl Client {
             self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → sp.running self.new.e.conn ≡ true
             → specs.FreshRead self.new.e.conn self.new.e.m
         }
+        // I3 (4), sending: an AppSend that consumed all of a non-empty b sealed exactly b, in
+        // order, under the write epoch (whose key `EngOk` gives), onto the queue.
+        ensures sends { sp.running self.new.e.conn ≡ true → specs.EvSends ev self.old.e.conn self.new.e.conn result.consumed }
     {
         self.e.step(ev, now)
     }
@@ -2254,6 +2261,9 @@ impl Server {
             self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → sp.running self.new.e.conn ≡ true
             → specs.FreshRead self.new.e.conn self.new.e.m
         }
+        // I3 (4), sending: an AppSend that consumed all of a non-empty b sealed exactly b, in
+        // order, under the write epoch (whose key `EngOk` gives), onto the queue.
+        ensures sends { sp.running self.new.e.conn ≡ true → specs.EvSends ev self.old.e.conn self.new.e.conn result.consumed }
     {
         self.e.step(ev, now)
     }

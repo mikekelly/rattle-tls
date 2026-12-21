@@ -34,6 +34,9 @@ from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, Ope
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_engine_spec.specs.Conn use running as sp_running
+from Rattle.tls_engine_spec.specs.Conn use seal_all, MAX_FRAGMENT
+from Rattle.rfc9846record.specs.Record use fragments
+from RattleGenerated.Prelude use ◌<◌
 from native.List use take
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
@@ -961,3 +964,23 @@ FreshRead c m =
       C x ↦ elim x.app [ None ↦ ⊥ | Some a ↦ c.read ≡ Some (fresh a.server_key a.server_iv) ]
     | S x ↦ elim x.app [ None ↦ ⊥ | Some a ↦ c.read ≡ Some (fresh a.client_key a.client_iv) ]
     ]
+
+
+-- ── HIST: I3 (4), sending: an accepted AppSend is sealed, in order, under the write epoch ──
+
+-- c' is c with b fragmented (≤ 2^14 bytes each) and each fragment sealed in turn as an
+-- application_data record (padding 0) under c's write epoch, the records appended to c's
+-- queue and the epoch advanced (PLAN-D2 §5.5: sealing on acceptance).
+abbrev pub Sealed : Conn → List ℕ → Conn → Type 0
+Sealed c b c' =
+    (w : State) × (c.write ≡ Some w) × (ps : List (List ℕ)) × (fragments b MAX_FRAGMENT ≡ Some ps)
+    × (w' : State) × (out : List ℕ) × (seal_all w 23 ps [] ≡ (w', Some out))
+    × (c'.queue ≡ c.queue ++ out) × (c'.write ≡ Some w')
+
+-- I3 (4) for one step: an AppSend that consumed all of a non-empty b sealed exactly b.
+abbrev pub EvSends : Event → Conn → Conn → ℕ → Type 0
+EvSends (ENetInput _) c c' k = ⊤
+EvSends ENetEof c c' k = ⊤
+EvSends (ENetWriteCompleted _) c c' k = ⊤
+EvSends (EAppSend b) c c' k = k ≡ length b → 0 < length b → Sealed c b c'
+EvSends EAppClose c c' k = ⊤

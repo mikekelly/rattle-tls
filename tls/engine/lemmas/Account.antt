@@ -13,7 +13,7 @@ from Rattle.tls_engine.types use Machine
 from Rattle.tls_engine.specs use
     Acct, FailOp, Failure, Never, VLink, appdata, fails, mrefused, validation_failure,
     AlertFailure, HandshakeFailure, InputFailure, MessageFailure, PeerFailure, LocalFailure, failure,
-    Origin, RefusedRecord, RefusedHandshake, RefusedMessage, PeerAlert, TransportEof, Local
+    Origin, RefusedRecord, RefusedHandshake, RefusedMessage, PeerAlert, TransportEof, Local, Sealed
 from Rattle.pki_validate.types use ValidationError
 from RattleGenerated.Prelude use ⊤
 from Rattle.tls_engine_spec.specs.Conn use
@@ -21,7 +21,7 @@ from Rattle.tls_engine_spec.specs.Conn use
     accept, accept_alert, app_send, completed, fail, finish, queue_close, running, send_records, write_open,
     QUEUE_LIMIT, SEAL_OVERHEAD, fits, records_for
 from Rattle.rfc9846record.specs.Record use seals_left
-from RattleGenerated.Prelude use not, ltb, ◌||◌, ◌*◌, ◌≤◌
+from RattleGenerated.Prelude use not, ltb, ◌||◌, ◌*◌, ◌≤◌, ◌<◌
 from Rattle.tls_engine_spec.specs.Conn use MAX_FRAGMENT
 from Rattle.rfc9846record.specs.Record use fragments
 from Rattle.tls_engine_spec.specs.Conn use seal_all
@@ -346,3 +346,36 @@ accept_alert-read c l d =
 pub queue_close-read : (c : Conn) (acts : List Action) → running (queue_close c acts).0 ≡ true → (queue_close c acts).0.read ≡ c.read
 queue_close-read c acts h =
     grind (h, accept_alert-status c 1 0, accept_alert-read c 1 0, fail-stop (accept_alert c 1 0).0 80 false acts)
+
+
+-- An AppSend that the twin accepted (all of a non-empty b) sealed b under the write epoch.
+pub app_send-sealed : (c : Conn) (b : List ℕ) (k : Bool) (acts : List Action)
+    → (app_send c b k acts).1 ≡ length b → 0 < length b → Sealed c b (app_send c b k acts).0
+app_send-sealed c b k acts e nz =
+    elim (bool-cases (not (running c) || (not k || not (write_open c)))) [
+      inl b1 ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, e) in omega (z, e, nz))
+    | inr b1 ↦ elim (bool-cases (ltb QUEUE_LIMIT (length b))) [
+        inl b2 ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, b2, e) in omega (z, e, nz))
+      | inr b2 ↦ elim (opt-cases c.write) [
+          inl w ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, b2, w, e) in omega (z, e, nz))
+        | inr w ↦ elim (bool-cases (ltb (seals_left w.0) (records_for (length b) + 1))) [
+            inl b3 ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, b2, w.1, b3, e) in omega (z, e, nz))
+          | inr b3 ↦ elim (bool-cases (not (fits (length c.queue) (length b + SEAL_OVERHEAD * records_for (length b))))) [
+              inl b4 ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, b2, w.1, b3, b4, e) in omega (z, e, nz))
+            | inr b4 ↦ elim (bool-cases (accept c 23 3 b).1) [
+                inr t ↦ absurd (let z : (app_send c b k acts).1 ≡ 0 = grind (b1, b2, w.1, b3, b4, t, e) in omega (z, e, nz))
+              | inl t ↦ elim (opt-cases (fragments b MAX_FRAGMENT)) [
+                  inl n ↦ absurd (grind (t, n))
+                | inr ps ↦ elim (opt-cases (seal_all w.0 23 ps.0 []).1) [
+                    inl o ↦ absurd (grind (t, w.1, ps.1, o))
+                  | inr o ↦
+                      (w.0, w.1, ps.0, ps.1, (seal_all w.0 23 ps.0 []).0, o.0, grind (o.1),
+                       grind (b1, b2, w.1, b3, b4, t, ps.1, o.1), grind (b1, b2, w.1, b3, b4, t, ps.1, o.1))
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
