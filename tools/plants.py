@@ -83,6 +83,30 @@ PLANTS = [
      "    [ 0, 0, 0, 0,\n      seq / 2 ^ 56 % 256, seq / 2 ^ 48 % 256, seq / 2 ^ 40 % 256, seq / 2 ^ 32 % 256,\n      seq / 2 ^ 24 % 256, seq / 2 ^ 16 % 256, seq / 2 ^ 8 % 256, seq % 256 ]",
      "    [ seq / 2 ^ 56 % 256, seq / 2 ^ 48 % 256, seq / 2 ^ 40 % 256, seq / 2 ^ 32 % 256,\n      seq / 2 ^ 24 % 256, seq / 2 ^ 16 % 256, seq / 2 ^ 8 % 256, seq % 256,\n      0, 0, 0, 0 ]",
      "//rfc9846/record:rfc9846record"),
+    # ── M6 (roadmap item 6): the failure origin, the counts, the server's Extends ────────────
+    ("M6-eof-origin", "Transport EOF recorded as a local failure", "tls/engine/src/lib.rt",
+     "                    self.fail(0, false, FailOrigin::TransportEof, actions);",
+     "                    self.fail(0, false, FailOrigin::Local, actions);", "//tls/engine:tls_engine"),
+    ("M6-peer-origin", "The peer's fatal alert recorded as our refusal of the record", "tls/engine/src/lib.rt",
+     "            self.fail(desc, false, FailOrigin::PeerAlert, actions);",
+     "            self.fail(desc, false, FailOrigin::RefusedRecord, actions);", "//tls/engine:tls_engine"),
+    ("M6-message-phase", "A refused message recorded with the phase Connected instead of the one it arrived in", "tls/engine/src/lib.rt",
+     "                        self.fail(a, true, FailOrigin::RefusedMessage(ph), actions);",
+     "                        self.fail(a, true, FailOrigin::RefusedMessage(Phase::Connected), actions);", "//tls/engine:tls_engine"),
+    ("M6-unrecorded", "A failure not recorded (Fail emitted, failure left None)", "tls/engine/src/lib.rt",
+     "            self.failure = Some(Failure { origin, alert: code });",
+     "            self.failure = None;", "//tls/engine:tls_engine"),
+    ("M6-rx-off", "The delivered count one more than the AppData bytes", "tls/engine/src/lib.rt",
+     "        self.rx = rx.wrapping_add(n);", "        self.rx = rx.wrapping_add(n).wrapping_add(1);", "//tls/engine:tls_engine"),
+    ("M6-tx-any", "The accepted count advanced by every event's consumption", "tls/engine/src/lib.rt",
+     "        if sending {\n            self.tx = tx.wrapping_add(consumed as u64);",
+     "        if true {\n            self.tx = tx.wrapping_add(consumed as u64);", "//tls/engine:tls_engine"),
+    ("M6-send-half", "AppSend reporting half of what it consumed", "tls/engine/src/lib.rt",
+     "            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });\n        }\n        n\n",
+     "            self.failure = Some(Failure { origin: FailOrigin::Local, alert: 80 });\n        }\n        n / 2\n", "//tls/engine:tls_engine"),
+    ("M6-server-th", "The server's transcript dropped when it retires", "tls/engine/src/lib.rt",
+     "    s.phase = Phase::AwaitServerHello;\n    s.entropy = None;",
+     "    s.phase = Phase::AwaitServerHello;\n    s.th = Transcript::new();\n    s.entropy = None;", "//tls/engine:tls_engine"),
 ]
 
 
@@ -113,7 +137,7 @@ def main():
             continue
         open(path, "w").write(text.replace(old, new))
         t0 = time.time()
-        r = subprocess.run(["tools/b", "build", "--jobs=8", target], cwd=wt, capture_output=True, text=True)
+        r = subprocess.run(["tools/b", "build", f"--jobs={os.environ.get('PLANT_JOBS', '4')}", target], cwd=wt, capture_output=True, text=True)
         secs = time.time() - t0
         open(path, "w").write(text)
         if sha(path) != before:
