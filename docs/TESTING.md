@@ -53,7 +53,9 @@ as `--jobs`, go in an untracked `user.bazelrc`.
 Since that record was written, `MODULE.bazel` fetches both from GitHub by `git_override` instead:
 rattle-http's `shared/` at bfbd2d4 (unchanged since fbe939b, as `MODULE.bazel` notes) and rattle-pki
 at 3806e5d (whose `decode`, `spec` and `validate` are unchanged since d582498, as it notes). The
-driver hash above is the one recorded for the build described; it has not been re-measured here.
+driver hash above was re-measured with those GitHub pins on 21 December 2026, at publication
+(`0bb89a1`) and again from a fresh GitHub clone: `tlscli` was `138830c9…` both times, and every
+suite passed.
 
 ## D1 tests
 
