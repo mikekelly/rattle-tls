@@ -654,6 +654,7 @@ impl Engine {
             sp.running self.old.conn ≡ false
             → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.conn ≡ false)
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -725,6 +726,7 @@ impl Engine {
             sp.running self.old.conn ≡ false
             → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -985,6 +987,7 @@ impl Engine {
               × (sp.running self.new.conn ≡ true
                  → (self.new.conn.read ≡ self.old.conn.read) × (specs.mphase self.new.m ≡ acc.Connected))
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         match item {
             Item::Handshake(f) => {
@@ -1040,6 +1043,7 @@ impl Engine {
             sp.running self.old.conn ≡ false
             → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1122,6 +1126,7 @@ impl Engine {
             × (specs.mphase self.old.m ≡ acc.Connected
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -1183,6 +1188,7 @@ impl Engine {
             × (specs.mphase self.old.m ≡ acc.Connected
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         match done {
             None => return false,
@@ -1227,6 +1233,7 @@ impl Engine {
             × (specs.mphase self.old.m ≡ acc.Connected
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
+        ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -1576,6 +1583,10 @@ fn client_message(
         (specs.appdata actions.new ≡ specs.appdata actions.old)
         × (c.old.phase ≡ acc.Connected → (c.new.phase ≡ acc.Connected) × (conn.new.read ≡ conn.old.read))
     }
+    ensures fresh {
+        conn.old.complete ≡ false → conn.new.complete ≡ true
+        → elim c.new.app [ None ↦ ⊥ | Some a ↦ conn.new.read ≡ Some (rec.fresh a.server_key a.server_iv) ]
+    }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1806,6 +1817,10 @@ fn server_message(
     ensures quietd {
         (specs.appdata actions.new ≡ specs.appdata actions.old)
         × (s.old.phase ≡ acc.Connected → (s.new.phase ≡ acc.Connected) × (conn.new.read ≡ conn.old.read))
+    }
+    ensures fresh {
+        conn.old.complete ≡ false → conn.new.complete ≡ true
+        → elim s.new.app [ None ↦ ⊥ | Some a ↦ conn.new.read ≡ Some (rec.fresh a.client_key a.client_iv) ]
     }
 {
     if msg.len() < 4 {
@@ -2044,6 +2059,12 @@ impl Client {
             sp.running self.old.e.conn ≡ false
             → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.e.conn ≡ false)
         }
+        // The step that completes leaves a running engine reading from sequence number 0 under
+        // the peer's application key and IV (I3 (3)'s key).
+        ensures fresh {
+            self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → sp.running self.new.e.conn ≡ true
+            → specs.FreshRead self.new.e.conn self.new.e.m
+        }
     {
         self.e.step(ev, now)
     }
@@ -2226,6 +2247,12 @@ impl Server {
         ensures dead {
             sp.running self.old.e.conn ≡ false
             → (specs.appdata result.actions ≡ []) × (result.consumed ≡ 0) × (sp.running self.new.e.conn ≡ false)
+        }
+        // The step that completes leaves a running engine reading from sequence number 0 under
+        // the peer's application key and IV (I3 (3)'s key).
+        ensures fresh {
+            self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → sp.running self.new.e.conn ≡ true
+            → specs.FreshRead self.new.e.conn self.new.e.m
         }
     {
         self.e.step(ev, now)

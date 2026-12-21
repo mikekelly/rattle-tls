@@ -30,7 +30,7 @@ from Rattle.tls_rec_spec.specs.Records use
     Inner, InnerAlert, InnerAppData, InnerHandshake, InnerRefuse, OuterDropCcs, OuterOpen, OuterRefuse,
     PlainAlert, PlainDropCcs, PlainHandshake, PlainRecord, PlainRefuse, classify_inner, classify_plaintext,
     classify_protected_outer
-from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code
+from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, OpenError, State, alert_code, fresh
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_engine_spec.specs.Conn use running as sp_running
@@ -951,3 +951,13 @@ EvAdmits (EAppSend _) c m c' m' a a' k =
     (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))
 EvAdmits EAppClose c m c' m' a a' k =
     (appdata a' ≡ appdata a) × (sp_running c' ≡ true → (c'.read ≡ c.read) × (mphase m' ≡ mphase m))
+
+-- At the completion the read epoch is fresh (sequence number 0) under the peer's application
+-- traffic key and IV: the client reads under its application secrets' server key, the server
+-- under their client key.
+abbrev pub FreshRead : Conn → Machine → Type 0
+FreshRead c m =
+    elim m [
+      C x ↦ elim x.app [ None ↦ ⊥ | Some a ↦ c.read ≡ Some (fresh a.server_key a.server_iv) ]
+    | S x ↦ elim x.app [ None ↦ ⊥ | Some a ↦ c.read ≡ Some (fresh a.client_key a.client_iv) ]
+    ]
