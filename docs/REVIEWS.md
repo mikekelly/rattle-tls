@@ -395,5 +395,9 @@ implementation refinements"). Done additively on top of `roadmap-m6` (no review 
 - **I3 (3)**: per step (`Admits`, `EvAdmits`) and over runs (`admits-run`), the delivered stream
   is the admitted plaintexts of the records consumed after the completion, read in turn from the
   read epoch.
-- Still open: the functional step twin; the wire link for the handshake messages; the server's
-  history over one decomposition and the flights' queue correspondence (CLAIMS.md).
+- **The server mirror** over one decomposition (`SHist`, `SFacts2` in `Pm`, `Server::step`'s
+  `history`): its one signature entry over the transcript through its Certificate, its flight,
+  the client Finished verified. Server failure paths that grew the transcript or log leave the
+  handshake phases (`AwaitServerHello`).
+- Still open: the functional step twin; the wire link for the handshake messages; the flights'
+  queue correspondence (CLAIMS.md).

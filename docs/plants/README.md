@@ -141,7 +141,7 @@ stage-1 sites in `input` and `dispatch` are bound only by `InputFailure`).
 ## HIST (roadmap item 9)
 
 Planted with `tools/plants.py` (ids `HIST-*`) in a disposable worktree at 910a738 (the client)
-and at a later commit (the server mirror, [HIST-server.md](HIST-server.md)), one at a time,
+and at 0f8db10 (the server mirror, [HIST-server.md](HIST-server.md)), one at a time,
 each file restored byte for byte; [HIST.md](HIST.md) has each exact replacement and the build's
 diagnostic. Target `//tls/engine:tls_engine`.
 
@@ -155,3 +155,6 @@ diagnostic. Target `//tls/engine:tls_engine`.
 | The client reading application data under its own application key (`HIST-read-key`) | refused (`reads`, `ReadC`; `fresh`) |
 | A step that completes and then fails (`HIST-complete-fail`) | refused (`handshake`'s `clean`) |
 | D2's ***neither*** plant: the client's group from the constant 0x11EC instead of the ServerHello (`HIST-client-group-const`) | **accepted**: still ***neither***. `CFacts2` holds of the planted code, since the ServerHello the client accepts selects 0x11EC (row 8 of §4.3 admits no other group); the value is provably equal, as the D2 record says, and no theorem about values can tell them apart |
+| The server's CertificateVerify index 1 instead of its log entry's (`HIST-server-cv-index`) | refused (`SHist`: the index is 0, the log exactly its one entry) |
+| The server facts' SNI from the configured name instead of the accepted ClientHello's (`HIST-server-sni-config`) | refused by the build, but only by proof search: §4.2 row 20 accepts only when the lowered SNI is the configured name (`name_ok`: `same (lowered sni) name`), so the two values are equal and this is not a semantic catch |
+| D2's ***neither*** plants: the server state's ALPN from the constant `http/1.1`, and its CertificateVerify scheme from the constant 0x0905 (`HIST-server-alpn-const`, `HIST-server-cvscheme-const`) | **accepted**: still ***neither***. `SFlight` reads them back from the messages we sent (`sent_alpn`, `sent_cv_scheme`), and our serializers send exactly those constants, so the values are provably equal |
