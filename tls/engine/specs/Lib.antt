@@ -40,7 +40,7 @@ from RattleGenerated.Prelude use ◌<◌
 from native.List use take
 from Rattle.tls_accept_spec.specs.Accept use AwaitClientFinished, AwaitClientHello, AwaitServerHello, Connected, Phase
 from Rattle.tls_hscrypto.types use AppSecrets
-from Rattle.tls_engine.types use C, ClientConfig, ClientState, Machine, S, ServerConfig
+from Rattle.tls_engine.types use C, ClientConfig, ClientState, Machine, S, ServerConfig, ServerState
 from Rattle.tls_hscrypto.specs use ApSecrets, HsSecrets, finish_result, respond_result
 from Rattle.tls_msg_spec.specs.Msg use server_hello_out
 from Rattle.tls_hscrypto.types use HandshakeSecrets
@@ -56,7 +56,7 @@ from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_accept_spec.specs.Accept use AwaitCertificate, validation_alert
 from RattleGenerated.Prelude use ◌%◌, ◌≤◌
-from Rattle.tls_msg_spec.specs.Msg use client_hello_out
+from Rattle.tls_msg_spec.specs.Msg use client_hello_out, ee_body, certificate_out
 from Rattle.tls_accept_spec.specs.Accept use AwaitEncryptedExtensions, AwaitCertificateVerify, AwaitFinished
 from RattleGenerated.Prelude use false
 
@@ -528,13 +528,111 @@ CFacts2 an e lg th t f =
     × (rest : List ℕ) × (th ≡ t_all w ++ rest) × (more : List Entry) × (lg.entries ≡ w.l1 ++ [ cv_entry w ] ++ more)
     × W5 an e pv f.version f.suite f.group f.alpn t f.cert_scheme f.cv_index f.cv_scheme w
 
+-- ── HIST, the server mirror over one transcript decomposition ───────────────────────────
+
+-- One server connection's handshake: the ClientHello ch it accepted, its own ServerHello sh,
+-- EncryptedExtensions ee, Certificate cert, CertificateVerify cv and Finished sfin, the client
+-- Finished cfin, its CertificateVerify signature s, and the handshake and application secrets.
+pub record SW : Type 0 where
+  pub ch : List ℕ
+  pub sh : List ℕ
+  pub ee : List ℕ
+  pub cert : List ℕ
+  pub cv : List ℕ
+  pub sfin : List ℕ
+  pub cfin : List ℕ
+  pub s : List ℕ
+  pub h : HandshakeSecrets
+  pub a : AppSecrets
+
+abbrev pub s_cert : SW → List ℕ
+s_cert w = w.ch ++ w.sh ++ w.ee ++ w.cert
+
+abbrev pub s_cv : SW → List ℕ
+s_cv w = s_cert w ++ w.cv
+
+abbrev pub s_sfin : SW → List ℕ
+s_sfin w = s_cv w ++ w.sfin
+
+abbrev pub s_all : SW → List ℕ
+s_all w = s_sfin w ++ w.cfin
+
+-- The server's one log entry: its `sign_tls_cv` by the configured key over the transcript
+-- through its Certificate (TH_cert), the signature s (I3's server mirror).
+abbrev pub sign_entry : List ℕ → SW → Entry
+sign_entry key w = entry Sign TlsServerCv key (tls_cv (transcript_hash (s_cert w))) w.s true
+
+-- The server's flight over w: ch a ClientHello that §4.2 accepted for the configured name,
+-- selecting the SNI and session id; sh H1's ServerHello echoing it with the share of the hybrid
+-- exchange on the client's share, carrying the facts' version, group and suite; h the handshake
+-- secrets over exactly ch ‖ sh; ee ours, carrying the ALPN protocol; cert ours, the configured
+-- chain; cv ours, carrying s, with the CertificateVerify scheme; sfin ours, under the server
+-- finished key over the transcript through cv; a the application secrets over the transcript
+-- through sfin.
+abbrev pub SFlight : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → SW → Type 0
+SFlight name leaf int sni sid v su g cvs al w =
+    (m : ClientHello) × (parse_client_hello (drop 4 w.ch) ≡ Ok m) × (sel : Selection) × (server_accept m name ≡ Ok sel)
+    × (sel.2 ≡ sni) × (sel.0 ≡ sid)
+    × (ss : List ℕ) × (shared : List ℕ) × (acc : Bool) × (ct : List ℕ) × (k : List ℕ) × (x : List ℕ)
+    × (respond_result (hy.server_respond acc ct k sel.1 x) ≡ Ok (ss, shared))
+    × (r : List ℕ) × (body : List ℕ) × (server_hello_out r sid ss ≡ Some body) × (handshake_message 2 body ≡ Some w.sh)
+    × HsSecrets shared (w.ch ++ w.sh) w.h × (sent_hello w.sh ≡ Some (v, g, su))
+    × (handshake_message 8 ee_body ≡ Some w.ee) × (sent_alpn w.ee ≡ Some al)
+    × (cb : List ℕ) × (certificate_out leaf int ≡ Some cb) × (handshake_message 11 cb ≡ Some w.cert)
+    × (handshake_message 15 (cv_body w.s) ≡ Some w.cv) × (sent_cv_scheme w.cv ≡ Some cvs)
+    × (w.sfin ≡ finished_message w.h.server_finished (s_cv w))
+    × ApSecrets w.h.handshake (s_sfin w) w.a
+
+-- The server's history, by phase: nothing before the ClientHello (an empty transcript, and an
+-- empty log unless the log was not empty at construction, when the server fails at once); from
+-- its flight on, one decomposition w of the transcript (exactly) with the log exactly its one
+-- signature entry at index 0 (`sign_entry`); once Connected, also the client Finished verified
+-- under the client finished key over the transcript through sfin.
+abbrev pub SHist : Phase → List ℕ → Log → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Option HandshakeSecrets
+    → Option AppSecrets → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+SHist ph th lg ls name key leaf int hs ap sni sid i v su g cvs al =
+    elim ph [
+      AwaitClientHello ↦ (th ≡ []) × ((lg.entries ≡ []) ⊎ (ls ≡ 0 → ⊥))
+    | AwaitClientFinished ↦
+        (w : SW) × (th ≡ s_sfin w) × (lg.entries ≡ [ sign_entry key w ]) × (i ≡ 0) × (hs ≡ Some w.h) × (ap ≡ Some w.a)
+        × SFlight name leaf int sni sid v su g cvs al w
+    | Connected ↦
+        (w : SW) × (th ≡ s_all w) × (lg.entries ≡ [ sign_entry key w ]) × (i ≡ 0) × (hs ≡ Some w.h) × (ap ≡ Some w.a)
+        × SFlight name leaf int sni sid v su g cvs al w
+        × (drop 4 w.cfin ≡ verify_data_h w.h.client_finished (transcript_hash (s_sfin w)))
+    | AwaitServerHello ↦ ⊤
+    | AwaitEncryptedExtensions ↦ ⊤
+    | AwaitCertificate ↦ ⊤
+    | AwaitCertificateVerify ↦ ⊤
+    | AwaitFinished ↦ ⊤
+    ]
+
+-- A server state's history (its ghost field `shist`).
+abbrev pub SHistS : ServerState → Type 0
+SHistS s =
+    SHist s.phase s.th s.log s.log_start s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.secrets s.app s.sni
+      s.session_id s.cv_index s.version s.suite s.group s.cv_scheme s.alpn
+
+-- The facts of a server completion f over one decomposition w (the server mirror of I3): the
+-- transcript begins with exactly ClientHello … client Finished, the log with exactly the one
+-- signature entry, at index 0; f's version, suite and group are those of the ServerHello sent,
+-- its ALPN the EncryptedExtensions', its CertificateVerify scheme the CertificateVerify's, its
+-- SNI the accepted ClientHello's, its certificate scheme the configuration's; the client
+-- Finished verified. Every part is stable as the log and transcript grow.
+abbrev pub SFacts2 : List ℕ → List ℕ → List ℕ → List ℕ → ℕ → Log → List ℕ → Facts → Type 0
+SFacts2 name key leaf int cs lg th f =
+    (f.cert_scheme ≡ cs) × (f.cv_index ≡ 0) × (f.peer ≡ None) × (w : SW) × (sid : List ℕ)
+    × (rest : List ℕ) × (th ≡ s_all w ++ rest) × (more : List Entry) × (lg.entries ≡ [ sign_entry key w ] ++ more)
+    × SFlight name leaf int f.sni sid f.version f.suite f.group f.cv_scheme f.alpn w
+    × (drop 4 w.cfin ≡ verify_data_h w.h.client_finished (transcript_hash (s_sfin w)))
+
 -- What a role machine's completion facts are checked against: the client's own state (since
 -- HIST, also `CFacts2`: one decomposition, at the state's validation time).
 abbrev pub Pm : Machine → Facts → Type 0
 Pm (C c) f =
     CFacts c.cfg.anchor c.cfg.expected c.log c.th f
     × (c.validated ≡ true) × CFacts2 c.cfg.anchor c.cfg.expected c.log c.th c.validated_at f
-Pm (S s) f = ⊤
+Pm (S s) f = SFacts2 s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.cfg.cert_scheme s.log s.th f
 
 -- m' extends m: the same role and configuration, the same log id, the log and the transcript
 -- only appended to (for the server too since M6; it was the configuration alone before).

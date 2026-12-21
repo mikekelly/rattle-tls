@@ -7,7 +7,7 @@ from Rattle.rattle_http_shared.specs.Sig use Log
 from Rattle.pki_validate.specs use Peer
 from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
 from Rattle.tls_accept_spec.specs.Accept use Phase
-from Rattle.tls_engine.types use ClientState, Machine, C, S
+from Rattle.tls_engine.types use ClientState, ServerState, Machine, C, S
 from RattleGenerated.Prelude use ⊤, length
 from Rattle.tls_engine_spec.specs.Conn use running as sp_running
 from Rattle.tls_engine_spec.specs.Conn use Conn, Action, accept, app_send, seal_all, MAX_FRAGMENT, keys_of
@@ -15,7 +15,7 @@ from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases
 from Rattle.tls_engine.specs.Lemmas.Account use accept-status, appdata-app
 from Rattle.rfc9846record.specs.Record use State, fragments, nonce
 from Rattle.rfc9846record.specs.Protect use open_step, aead_open
-from Rattle.tls_engine.specs use EvAdmits, Admits, Event, ENetInput, ENetEof, ENetWriteCompleted, EAppSend, EAppClose, mphase, appdata, Reads, admitted, cat, open_record, ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
+from Rattle.tls_engine.specs use SHist, SHistS, EvAdmits, Admits, Event, ENetInput, ENetEof, ENetWriteCompleted, EAppSend, EAppClose, mphase, appdata, Reads, admitted, cat, open_record, ReadOk, ReadKC, ReadKS, RKeeps, VTime, VKeep, CHistC, CHist, CW, W5, t_all, t_cv, cv_entry
 from Rattle.tls_accept_spec.specs.Accept use AwaitFinished, Connected
 from native.List use drop, get_elem?, take
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
@@ -361,3 +361,12 @@ admits-run c m (st ∷ rest) h r p cp =
         (s1.0, s1.1, grind (s1.2, dd.1, append-nil),
          rw (appdata-app st.2 (emitted3 rest), dd.0, append-nil) s1.3)
     ]
+
+-- ── The server's history ─────────────────────────────────────────────────────────────────
+
+pub shists-at : (s : ServerState) (q : Phase) → SHistS s → s.phase ≡ q
+    → SHist q s.th s.log s.log_start s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.secrets s.app s.sni
+        s.session_id s.cv_index s.version s.suite s.group s.cv_scheme s.alpn
+shists-at s q h eq =
+    subst (λ x. SHist x s.th s.log s.log_start s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.secrets s.app
+                  s.sni s.session_id s.cv_index s.version s.suite s.group s.cv_scheme s.alpn) eq h

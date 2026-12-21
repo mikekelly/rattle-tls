@@ -13,11 +13,13 @@ from Rattle.rattle_http_shared.specs.Msg use tls_cv
 from Rattle.rfc9846keys.specs.KeySchedule use transcript_hash, verify_data_h
 from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-ext-goal, server_message-returns-in-Err-4-clause-ext-goal, server_message-returns-in-None-2-clause-ext-goal, server_message-returns-in-None-4-clause-ext-goal, server_message-returns-then-not-accept-clause-ext-goal, server_message-returns-then-not-accept_ccs_if-clause-ext-goal, server_message-returns-then-not-accept_flight-clause-ext-goal, server_message-returns-in-AwaitClientHello-clause-ext-goal, server_message-returns-in-AwaitClientFinished-clause-ext-goal
 from Rattle.tls_engine.crate.needs use impl-Client-new-invariant_of-result-2-goal, client_message-returns-in-Err-14-clause-hist-goal
-from Rattle.tls_engine.specs.Lemmas.Hist use evadmits-frame, cat-snoc, cat-app, reads-snoc, reads-app, five-split, read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
-from Rattle.tls_engine.specs use RKeeps, CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
+from Rattle.tls_engine.specs.Lemmas.Hist use shists-at, evadmits-frame, cat-snoc, cat-app, reads-snoc, reads-app, five-split, read-keeps, accept-read, app_send-rkeeps, open_step-keeps, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, chistc-at, chist-at, chist-done, cw0, some-inj
+from Rattle.tls_hscrypto.specs use HsSecrets, ApSecrets
+from Rattle.tls_engine.specs use SW, s_sfin, s_cv, s_cert, RKeeps, CHist, CW, t_sh, t_cert, t_cv, t_sfin, t_all, cv_entry
 from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
-from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
-from Rattle.tls_engine.crate.needs use impl-Engine-step-returns-clause-admitted-goal, impl-Engine-open-returns-clause-twin-goal, impl-Engine-input-records-preserved-goal
+from Rattle.tls_accept_spec.specs.Accept use AwaitClientHello, AwaitClientFinished, AwaitServerHello, AwaitEncryptedExtensions, AwaitCertificate, AwaitCertificateVerify, AwaitFinished
+from Rattle.tls_engine.crate.needs use server_message-returns-in-Err-3-clause-hist-goal, server_message-returns-in-Err-4-clause-hist-goal, server_message-returns-in-None-2-clause-hist-goal, server_message-returns-in-None-4-clause-hist-goal, server_message-returns-then-not-accept-clause-hist-goal, server_message-returns-then-not-accept_ccs_if-clause-hist-goal, server_message-returns-then-not-accept_flight-clause-hist-goal, server_message-returns-in-AwaitClientHello-clause-hist-goal
+from Rattle.tls_engine.crate.needs use server_message-returns-in-AwaitClientFinished-clause-hist-goal, impl-Engine-step-returns-clause-admitted-goal, impl-Engine-open-returns-clause-twin-goal, impl-Engine-input-records-preserved-goal
 from Rattle.tls_engine.specs use Reads, admitted, cat, open_record, Admits, VTime, mphase
 from native.List use take, take-add, length-drop
 from RattleGenerated.Prelude use ◌-◌
@@ -427,6 +429,13 @@ server_message-invariant_of-s-in-AwaitClientFinished known =
           subst (λ x. elim x as (λ _. Type 0) [ None ↦ ⊥ | Some h' ↦ AppOk h'.handshake known.args.s.old.th known.args.s.old.app ])
             known.in-Some-secrets.is ap0 in
         rw known.in-Some-secrets.is (rw th1 (appok-grow h.handshake known.args.s.old.th known.args.msg.now known.args.s.old.app ap1));
+      shist =
+        let r = shists-at known.args.s.old AwaitClientFinished known.ranges.s-invariant.shist known.in-AwaitClientFinished.is in
+        let w : SW = record r.0 { cfin = known.args.msg.now } in
+        let hw : h ≡ r.0.h = some-inj (sym known.in-Some-secrets.is ∙ r.4) in
+        (w, grind (th1, r.1), r.2, r.3, r.4, r.5, r.6,
+         subst (λ q. drop 4 known.args.msg.now ≡ verify_data_h q.client_finished (transcript_hash (s_sfin r.0))) hw
+           (subst (λ t. drop 4 known.args.msg.now ≡ verify_data_h h.client_finished (transcript_hash t)) r.1 d4));
     }
 
 pub client_message-invariant_of-c-in-Err-2 {𝓁} : client_message-invariant_of-c-in-Err-2-goal {𝓁}
@@ -534,6 +543,36 @@ server_message-invariant_of-s-in-AwaitClientHello known =
           a.certificate ++ (a.certificate_verify ++ a.finished),
           grind (append_assoc, tha, thb, thc),
           grind (known.sent_alpn.ensures.value, known.as_slice-in-AwaitClientHello-5.ensures.value, known.in-Some-sent_alpn.is)));
+      shist =
+        let r = shists-at known.args.s.old AwaitClientHello known.ranges.s-invariant.shist known.in-AwaitClientHello.is in
+        let lg0 : known.args.s.old.log.entries ≡ [] = elim r.1 [ inl e ↦ e | inr n ↦ absurd (n known.if-log_start-ne0.is) ] in
+        let tb : known.borrow-server_hello.new ≡ known.args.msg.now ++ o.message = grind (thb, tha, r.0) in
+        let w : SW = record { ch = known.args.msg.now; sh = o.message; ee = a.encrypted_extensions; cert = a.certificate;
+                              cv = a.certificate_verify; sfin = a.finished; cfin = []; s = sg.2; h = o.secrets;
+                              a = known.app_secrets-app.result } in
+        let tw : known.borrow-server_auth-in-AwaitClientHello.new ≡ s_sfin w = grind (thc, tb, append_assoc) in
+        let ms = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.messages in
+        let fn = ok-elim _ _ known.server_auth.result a known.in-Ok-server_auth.is known.server_auth.ensures.finished in
+        let ex = known.server_hello.ensures.exchange in
+        let rr = ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is ex.5 in
+        let hl = ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.hello in
+        let hs1 = ok-elim _ _ known.server_hello.result o known.in-Ok-server_hello.is known.server_hello.ensures.secrets in
+        (w, tw, grind (sg.3, lg0, tb), grind (sg.1, lg0), refl, refl,
+         (known.in-Ok.field-0, parsed, known.in-Ok-server_accept.field-0, acc,
+          grind (known.fields_of-sel.is), grind (known.fields_of-sel.is),
+          o.share, o.shared, ex.0, ex.1, ex.2, known.in-Some.field-0.x25519, rw known.fields_of-sel.is rr,
+          known.in-Some.field-0.random, hl.0,
+          grind (hl.1, known.as_slice-in-AwaitClientHello.ensures.value, known.fields_of-sel.is), hl.2,
+          subst (λ q. HsSecrets o.shared q o.secrets) tb hs1,
+          grind (known.sent_hello.ensures.value, known.as_slice-in-AwaitClientHello-4.ensures.value, known.in-Some-sent_hello.is),
+          ms.0,
+          grind (known.sent_alpn.ensures.value, known.as_slice-in-AwaitClientHello-5.ensures.value, known.in-Some-sent_alpn.is),
+          ms.1,
+          grind (ms.2, known.as_slice-in-AwaitClientHello-2.ensures.value, known.as_slice-in-AwaitClientHello-3.ensures.value),
+          ms.3, sg.4,
+          grind (known.sent_cv_scheme.ensures.value, known.as_slice-in-AwaitClientHello-6.ensures.value, known.in-Some-sent_cv_scheme.is),
+          rw (← tb) fn,
+          subst (λ q. ApSecrets o.secrets.handshake q known.app_secrets-app.result) tw known.app_secrets-app.ensures.value));
     }
 
 pub alldone-app : (P : Facts → Type 0) (xs ys : List Action) → AllDone P xs → AllDone P ys → AllDone P (xs ++ ys)
@@ -590,7 +629,9 @@ pm-grow (C c) (C c') f e h =
      rw (e.0, e.5, (e.6 h.1).1) (cfacts2-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 c.validated_at f e.3 h.2))
 pm-grow (C c) (S s) f e h = absurd e
 pm-grow (S s) (C c) f e h = absurd e
-pm-grow (S s) (S s') f e h = tt
+pm-grow (S s) (S s') f e h =
+    rw (e.0, e.5) (h.0, h.1, h.2, h.3, h.4, h.5 ++ e.4, grind (append_assoc, h.6), h.7 ++ e.2, grind (append_assoc, e.3, h.8),
+                   h.9, h.10)
 
 pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDone (Pm m) xs → AllDone (Pm m') xs
 alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
@@ -1298,5 +1339,63 @@ impl-Engine-step-returns-clause-admitted known =
                 let f = fi.2 r2 in
                 (f.1, grind (en.once, f.0), grind (en.quietd r3, fi.1)))
          known.event-consumed.ensures.admitted)
+
+-- HIST, the server mirror: the history over each path that grew the transcript or the log.
+pub server_message-returns-in-Err-3-clause-hist {𝓁} : server_message-returns-in-Err-3-clause-hist-goal {𝓁}
+server_message-returns-in-Err-3-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-in-Err-3-clause-ext known) h)
+
+pub server_message-returns-in-Err-4-clause-hist {𝓁} : server_message-returns-in-Err-4-clause-hist-goal {𝓁}
+server_message-returns-in-Err-4-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-in-Err-4-clause-ext known) h)
+
+pub server_message-returns-in-None-2-clause-hist {𝓁} : server_message-returns-in-None-2-clause-hist-goal {𝓁}
+server_message-returns-in-None-2-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-in-None-2-clause-ext known) h)
+
+pub server_message-returns-in-None-4-clause-hist {𝓁} : server_message-returns-in-None-4-clause-hist-goal {𝓁}
+server_message-returns-in-None-4-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-in-None-4-clause-ext known) h)
+
+pub server_message-returns-then-not-accept-clause-hist {𝓁} : server_message-returns-then-not-accept-clause-hist-goal {𝓁}
+server_message-returns-then-not-accept-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-then-not-accept-clause-ext known) h)
+
+pub server_message-returns-then-not-accept_ccs_if-clause-hist {𝓁} : server_message-returns-then-not-accept_ccs_if-clause-hist-goal {𝓁}
+server_message-returns-then-not-accept_ccs_if-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-then-not-accept_ccs_if-clause-ext known) h)
+
+pub server_message-returns-then-not-accept_flight-clause-hist {𝓁} : server_message-returns-then-not-accept_flight-clause-hist-goal {𝓁}
+server_message-returns-then-not-accept_flight-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-then-not-accept_flight-clause-ext known) h)
+
+pub server_message-returns-in-AwaitClientHello-clause-hist {𝓁} : server_message-returns-in-AwaitClientHello-clause-hist-goal {𝓁}
+server_message-returns-in-AwaitClientHello-clause-hist known =
+    λ h. rw known.end-actions (alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old
+      (server_message-returns-in-AwaitClientHello-clause-ext known) h)
+
+-- The server's completion carries SFacts2 over its one decomposition.
+pub server_message-returns-in-AwaitClientFinished-clause-hist {𝓁} : server_message-returns-in-AwaitClientFinished-clause-hist-goal {𝓁}
+server_message-returns-in-AwaitClientFinished-clause-hist known =
+    λ h.
+    let ext : Extends (S known.args.s.old) (S known.args.s.new) = server_message-returns-in-AwaitClientFinished-clause-ext known in
+    let h1 = alldone-ext (S known.args.s.old) (S known.args.s.new) known.args.actions.old ext h in
+    let inv = server_message-invariant_of-s-in-AwaitClientFinished known.at-invariant_of-s-in-AwaitClientFinished in
+    let r = inv.shist in
+    let sn : known.copy-in-AwaitClientFinished.result ≡ known.args.s.old.sni =
+      grind (known.copy-in-AwaitClientFinished.ensures.value, known.as_slice-in-AwaitClientFinished-2.ensures.value) in
+    let al : known.copy.result ≡ known.args.s.old.alpn =
+      grind (known.copy.ensures.value, known.as_slice-in-AwaitClientFinished.ensures.value) in
+    rw (known.end-s, known.complete_server.ensures.value)
+      (alldone-snoc _ _ _ (subst (λ x. AllDone (Pm (S x)) known.args.actions.old) known.end-s h1)
+        (refl, r.3, refl, r.0, known.args.s.old.session_id, [], grind (r.1, append-nil), [], grind (r.2, append-nil),
+         rw (sn, al) r.6, r.7))
 
 pub ruleset default_tactic = (with_elements, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, app_send-sealed)

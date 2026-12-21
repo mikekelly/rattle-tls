@@ -536,6 +536,10 @@ struct ServerState {
         (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected)
         → elim secrets [ None ↦ ⊥ | Some h ↦ specs.AppOk h.handshake th app ]
     },
+    ghost shist: {
+        specs.SHist phase th log log_start cfg.name cfg.key cfg.leaf cfg.intermediate secrets app sni session_id cv_index
+          version suite group cv_scheme alpn
+    },
 }
 
 #[derive(Drop)]
@@ -1860,32 +1864,49 @@ fn server_message(
             s.th.absorb(msg);
             let hello = match tls_hscrypto::server_hello(&mut s.th, &random, sel.session_id.as_slice(), &sel.share, &mlkem_m, &x25519) {
                 Ok(o) => o,
-                Err(a) => return Handled::Fatal(a),
+                Err(a) => {
+                    s.phase = Phase::AwaitServerHello;
+                    return Handled::Fatal(a);
+                }
             };
             let auth = match tls_hscrypto::server_auth(&mut s.log, &mut s.th, &hello.secrets, &s.cfg.key, s.cfg.leaf.as_slice(), s.cfg.intermediate.as_slice(), cv_rnd) {
                 Ok(o) => o,
-                Err(a) => return Handled::Fatal(a),
+                Err(a) => {
+                    s.phase = Phase::AwaitServerHello;
+                    return Handled::Fatal(a);
+                }
             };
             let app = tls_hscrypto::app_secrets(&hello.secrets, &s.th);
             // The facts' negotiation, from the messages actually sent (§5.1 provenance).
             let (version, group, suite) = match sent_hello(hello.message.as_slice()) {
                 Some(v) => v,
-                None => return Handled::Fatal(80),
+                None => {
+                    s.phase = Phase::AwaitServerHello;
+                    return Handled::Fatal(80);
+                }
             };
             let protocol = match sent_alpn(auth.encrypted_extensions.as_slice()) {
                 Some(p) => p,
-                None => return Handled::Fatal(80),
+                None => {
+                    s.phase = Phase::AwaitServerHello;
+                    return Handled::Fatal(80);
+                }
             };
             let cv_scheme = match sent_cv_scheme(auth.certificate_verify.as_slice()) {
                 Some(v) => v,
-                None => return Handled::Fatal(80),
+                None => {
+                    s.phase = Phase::AwaitServerHello;
+                    return Handled::Fatal(80);
+                }
             };
             // Queue: ServerHello (plaintext), the dummy CCS iff the session id is non-empty,
             // then EE, Certificate, CV and Finished under the server handshake key.
             if !conn.accept(22, 3, hello.message.as_slice()) {
+                s.phase = Phase::AwaitServerHello;
                 return Handled::Fatal(80);
             }
             if !accept_ccs_if(conn, sel.session_id.len() > 0) {
+                s.phase = Phase::AwaitServerHello;
                 return Handled::Fatal(80);
             }
             conn.write = Some(protection(&hello.secrets.server_key, &hello.secrets.server_iv));
@@ -1896,6 +1917,7 @@ fn server_message(
                 auth.certificate_verify.as_slice(),
                 auth.finished.as_slice(),
             ) {
+                s.phase = Phase::AwaitServerHello;
                 return Handled::Fatal(80);
             }
             conn.write = Some(protection(&app.server_key, &app.server_iv));
@@ -2234,6 +2256,8 @@ impl Server {
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
+        // HIST, the server mirror: every completion's facts over one decomposition (`SFacts2`).
+        ensures history { specs.AllDone (specs.Pm self.new.e.m) result.actions }
         // M6: the engine's completion and ordering ensures, exported for the server too (at most
         // one completion and no AppData before it over any run: `client-at-most-once` and
         // `client-no-early-appdata` are about any role's `once` and `order`), and as `Client::step`.

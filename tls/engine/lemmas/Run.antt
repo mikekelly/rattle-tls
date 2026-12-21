@@ -101,7 +101,9 @@ pm-grow (C c) (C c') f e h =
      rw (e.0, e.5, (e.6 h.1).1) (cfacts2-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 c.validated_at f e.3 h.2))
 pm-grow (C c) (S s) f e h = absurd e
 pm-grow (S s) (C c) f e h = absurd e
-pm-grow (S s) (S s') f e h = tt
+pm-grow (S s) (S s') f e h =
+    rw (e.0, e.5) (h.0, h.1, h.2, h.3, h.4, h.5 ++ e.4, grind (append_assoc, h.6), h.7 ++ e.2, grind (append_assoc, e.3, h.8),
+                   h.9, h.10)
 
 pub alldone-ext : (m m' : Machine) (xs : List Action) → Extends m m' → AllDone (Pm m) xs → AllDone (Pm m') xs
 alldone-ext m m' xs e h = alldone-map (Pm m) (Pm m') (λ f. pm-grow m m' f e) xs h
