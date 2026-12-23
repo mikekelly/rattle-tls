@@ -12,6 +12,7 @@ lead's). The claims are in [../CLAIMS.md](../CLAIMS.md) and the test suites name
 - [D2](#d2)
 - [M6 (roadmap item 6)](#m6-roadmap-item-6)
 - [HIST (roadmap item 9)](#hist-roadmap-item-9)
+- [HIST handshake input](#hist-handshake-input)
 
 ## D1: proof plants
 
@@ -158,3 +159,15 @@ diagnostic. Target `//tls/engine:tls_engine`.
 | The server's CertificateVerify index 1 instead of its log entry's (`HIST-server-cv-index`) | refused (`SHist`: the index is 0, the log exactly its one entry) |
 | The server facts' SNI from the configured name instead of the accepted ClientHello's (`HIST-server-sni-config`) | refused by the build, but only by proof search: §4.2 row 20 accepts only when the lowered SNI is the configured name (`name_ok`: `same (lowered sni) name`), so the two values are equal and this is not a semantic catch |
 | D2's ***neither*** plants: the server state's ALPN from the constant `http/1.1`, and its CertificateVerify scheme from the constant 0x0905 (`HIST-server-alpn-const`, `HIST-server-cvscheme-const`) | **accepted**: still ***neither***. `SFlight` reads them back from the messages we sent (`sent_alpn`, `sent_cv_scheme`), and our serializers send exactly those constants, so the values are provably equal |
+
+## HIST handshake input
+
+At ced2592, [WIRE.md](WIRE.md) records the exact replacements and diagnostics for three
+focused Rattle trials. Each trial rejected its mutation. The intact tree passed the full
+build and all fourteen test commands. We did not run the executable tests on mutants.
+
+| Plant | First refusal |
+|---|---|
+| `WIRE-run` counts all offered input, including a partial record the engine left unread | `wire-extend` needs the consumed prefix at the run boundary |
+| `WIRE-start` claims the client already holds a byte at construction | `impl-Client-new-returns-clause-wire_start` |
+| `WIRE-held` clears the reassembler after every step | `impl-Engine-step-returns-clause-wire` cannot rewrite the final held bytes to the event's buffer |
