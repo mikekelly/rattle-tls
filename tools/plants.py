@@ -160,6 +160,17 @@ PLANTS = [
     ("MATCH-run", "The history counts offered but unconsumed network bytes", "tls/engine/lemmas/Wire.antt",
      "trace-input (s ∷ ss) = take s.1 (evbytes s.0) ++ trace-input ss",
      "trace-input (s ∷ ss) = evbytes s.0 ++ trace-input ss", "//tls/engine:tls_engine"),
+    # ── HIST, outbound flights and write acknowledgements ─────────────────────────────────
+    ("FLIGHT-hello", "The ClientHello is framed with version 0x0303", "tls/engine/src/lib.rt",
+     "conn.accept(22, 1, ch.as_slice())", "conn.accept(22, 3, ch.as_slice())", "//tls/engine:tls_engine"),
+    ("FLIGHT-epoch", "The client output witness uses the server handshake epoch", "tls/engine/specs/Lib.antt",
+     "Seals (fresh u.h.client_key u.h.client_iv) x u.cfin", "Seals (fresh u.h.server_key u.h.server_iv) x u.cfin", "//tls/engine:tls_engine"),
+    ("FLIGHT-condition", "The server output witness reverses the CCS condition", "tls/engine/specs/Lib.antt",
+     "elim (ltb 0 (length sid)) [ true ↦ Plain 20", "elim (eqb 0 (length sid)) [ true ↦ Plain 20", "//tls/engine:tls_engine"),
+    ("FLIGHT-server", "The server queues CertificateVerify in place of its Certificate", "tls/engine/src/lib.rt",
+     "if !conn.accept(22, 3, cert)", "if !conn.accept(22, 3, cv)", "//tls/engine:tls_engine"),
+    ("FLIGHT-written", "The history counts the entire queue for a partial write", "tls/engine/specs/Lib.antt",
+     "paid (ENetWriteCompleted k) c = take k c.queue", "paid (ENetWriteCompleted k) c = c.queue", "//tls/engine:tls_engine"),
 ]
 
 
