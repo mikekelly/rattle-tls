@@ -419,3 +419,12 @@ This change builds on §21. It has had no independent review yet.
 - Open work includes identifying the segments in that byte equation with the individual
   fields of the completion witnesses, the flight queue correspondence and the exact step
   twin. [CLAIMS.md](CLAIMS.md) gives the limits of the record and transcript relations.
+
+## CR-13 acknowledgement, 23 December 2026
+
+CAT at `7a95078` uses this library at `5427985`. The
+[I5 evidence update](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/INTERFACES.md)
+records the four checked HTTPS observations and the mapping of `failure()` to
+existing v3 values. The observation can identify the endpoint even when the
+category remains unknown. Handshake segment identity and the output flights
+remain open. No TLS code or schema changed for this acknowledgement.
