@@ -61,7 +61,7 @@ chistc-at c q h eq =
 -- The client Finished's step (AwaitFinished → Connected): from the history at AwaitFinished
 -- and what the step established of the server Finished msg, our Finished fin and the
 -- application secrets a, the one decomposition through cfin.
-pub chist-done : (c : ClientState)
+unfoldable pub chist-done : (c : ClientState)
     → CHist AwaitFinished c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated
         c.validated_at c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme
     → (h : HandshakeSecrets) → c.hs ≡ Some h → (msg fin : List ℕ) (a : AppSecrets)

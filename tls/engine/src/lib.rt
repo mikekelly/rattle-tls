@@ -49,6 +49,8 @@
 //!   and an accepted `AppSend` sealed in order under the write epoch (`sends`).
 //!   From before completion to a running state with the write side open, `wire`
 //!   accounts for the consumed records, transcript growth and reassembly buffer.
+//!   The `trace` clause identifies the segments with the completion witness,
+//!   and `drained` gives an empty reassembler on the completing step.
 //!
 //! Source-level shape: no branch or index depends on secret data here; the branches are on
 //! public lengths, record and message types, the providers' verdicts and the log's length.
@@ -655,6 +657,7 @@ impl Engine {
 
     #[partial]
     fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
         ensures hist { specs.AllDone (specs.Pm self.new.m) result.actions }
         ensures ext { specs.Extends self.old.m self.new.m }
@@ -673,7 +676,7 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { sp.running self.new.conn ≡ true → specs.EvSends ev self.old.conn self.new.conn result.consumed }
-        ensures wire { specs.EvWire ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result.consumed }
+        ensures wire { specs.EvTrace ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result.consumed [] result.actions }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -733,6 +736,7 @@ impl Engine {
     /// One event, before the end-of-step bookkeeping: the bytes it consumed.
     #[partial]
     fn event(&mut self, ev: TlsEvent, now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -749,7 +753,7 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { specs.EvSends ev self.old.conn self.new.conn result }
-        ensures wire { specs.EvWire ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result }
+        ensures wire { specs.EvTrace ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result actions.old actions.new }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -865,6 +869,10 @@ impl Engine {
     }
 
     fn finish(&mut self, actions: &mut Vec<TlsAction>)
+        ensures preserves {
+            (m : types.Machine) (xs : List specs.Seg)
+            → specs.AllDone (specs.Matched m xs) actions.old → specs.AllDone (specs.Matched m xs) actions.new
+        }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1009,6 +1017,7 @@ impl Engine {
     #[partial]
     fn dispatch(&mut self, item: Item, now: u64, actions: &mut Vec<TlsAction>) -> bool
         requires running { sp.running self.old.conn ≡ true }
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures ret { result ≡ false → self.new.conn.complete ≡ self.old.conn.complete }
         ensures retc { result ≡ true → self.old.conn.complete ≡ false }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
@@ -1032,8 +1041,8 @@ impl Engine {
         ensures wire {
             self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
             → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
-            → specs.HsW self.old.m self.old.conn.read self.old.reasm (specs.hscontent item) self.new.m self.new.conn.read
-                self.new.reasm self.new.conn.complete
+            → specs.HsTrace self.old.m self.old.conn.read self.old.reasm (specs.hscontent item) self.new.m self.new.conn.read
+                self.new.reasm self.new.conn.complete actions.old actions.new
         }
         ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
@@ -1076,6 +1085,7 @@ impl Engine {
     /// `AppEof`).
     #[partial]
     fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1094,7 +1104,7 @@ impl Engine {
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         // HIST, R-TLS-HIST's wire link: before completion, the records consumed carried exactly
         // the transcript's new handshake messages, in order.
-        ensures wire { specs.Wire self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result b.now }
+        ensures wire { specs.Trace self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result b.now actions.old actions.new }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1169,6 +1179,7 @@ impl Engine {
     #[partial]
     fn handshake(&mut self, f: &[u8], now: u64, actions: &mut Vec<TlsAction>)
         requires running { sp.running self.old.conn ≡ true }
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1187,8 +1198,8 @@ impl Engine {
         ensures wire {
             self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
             → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
-            → specs.HsW self.old.m self.old.conn.read self.old.reasm f.now self.new.m self.new.conn.read self.new.reasm
-                self.new.conn.complete
+            → specs.HsTrace self.old.m self.old.conn.read self.old.reasm f.now self.new.m self.new.conn.read self.new.reasm
+                self.new.conn.complete actions.old actions.new
         }
         ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
@@ -1231,6 +1242,7 @@ impl Engine {
     #[partial]
     fn on_message(&mut self, done: Option<(u8, Vec<u8>)>, f: &[u8], i: usize, now: u64, actions: &mut Vec<TlsAction>) -> bool
         requires running { sp.running self.old.conn ≡ true }
+        ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1256,7 +1268,7 @@ impl Engine {
         // HIST, the wire link: the message completed (if any) before Connected, handled.
         ensures wire {
             result ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
-            → specs.MsgW self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete (specs.dbytes done)
+            → specs.MsgTrace self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete (specs.dbytes done) actions.old actions.new
         }
         ensures keep { (self.new.reasm ≡ self.old.reasm) × (result ≡ false → self.new.conn.wside ≡ self.old.conn.wside) }
         ensures stop { result ≡ true → sp.running self.new.conn ≡ false }
@@ -1310,7 +1322,7 @@ impl Engine {
         // HIST, the wire link: one handshake message before Connected, handled.
         ensures wire {
             (specs.mphase self.old.m ≡ acc.Connected → ⊥) → result ≡ Go
-            → specs.MsgW self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete msg.now
+            → specs.MsgTrace self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete msg.now actions.old actions.new
         }
         ensures keep { (self.new.reasm ≡ self.old.reasm) × (self.new.conn.wside ≡ self.old.conn.wside) }
         ensures atend { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → at_end ≡ true }
@@ -1670,7 +1682,7 @@ fn client_message(
     }
     ensures wire {
         (c.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
-        → specs.MsgW (C c.old) (C c.new) conn.old.read conn.new.read conn.new.complete msg.now
+        → specs.MsgTrace (C c.old) (C c.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
     }
     ensures wside { conn.new.wside ≡ conn.old.wside }
     ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
@@ -1911,7 +1923,7 @@ fn server_message(
     }
     ensures wire {
         (s.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
-        → specs.MsgW (S s.old) (S s.new) conn.old.read conn.new.read conn.new.complete msg.now
+        → specs.MsgTrace (S s.old) (S s.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
     }
     ensures wside { conn.new.wside ≡ conn.old.wside }
     ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
@@ -2149,6 +2161,7 @@ impl Client {
     /// unused entropy (RFC 9846 §6; unreachability, not wiping).
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures drained { self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → self.new.e.reasm ≡ [] }
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
         ensures history { specs.AllDone (specs.Pm self.new.e.m) result.actions }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
@@ -2185,6 +2198,11 @@ impl Client {
         // Before completion, account for the consumed records, transcript and held bytes.
         ensures wire {
             specs.EvWire ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm result.consumed
+        }
+        // The same record history carries the message boundaries through completion.
+        ensures trace {
+            specs.EvTrace ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
+              result.consumed [] result.actions
         }
     {
         self.e.step(ev, now)
@@ -2349,6 +2367,7 @@ impl Server {
     /// unused entropy (RFC 9846 §6; unreachability, not wiping).
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures drained { self.old.e.conn.complete ≡ false → self.new.e.conn.complete ≡ true → self.new.e.reasm ≡ [] }
         ensures retired { sp.running self.new.e.conn ≡ false → specs.Scrubbed self.new.e.m }
         ensures extends { specs.Extends self.old.e.m self.new.e.m }
         // HIST, the server mirror: every completion's facts over one decomposition (`SFacts2`).
@@ -2386,6 +2405,11 @@ impl Server {
         // Before completion, account for the consumed records, transcript and held bytes.
         ensures wire {
             specs.EvWire ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm result.consumed
+        }
+        // The same record history carries the message boundaries through completion.
+        ensures trace {
+            specs.EvTrace ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
+              result.consumed [] result.actions
         }
     {
         self.e.step(ev, now)

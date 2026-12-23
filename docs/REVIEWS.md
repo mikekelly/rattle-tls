@@ -428,3 +428,20 @@ records the four checked HTTPS observations and the mapping of `failure()` to
 existing v3 values. The observation can identify the endpoint even when the
 category remains unknown. Handshake segment identity and the output flights
 remain open. No TLS code or schema changed for this acknowledgement.
+
+## 23. Roadmap item 9 (HIST), completion witnesses, 23 December 2026
+
+This change builds on §22. It has had no independent review yet.
+
+- The public `wire` and `history` contracts and the `wire-run` theorem remain available.
+  Both roles now also export `trace`. Its `Growth` pairs the previous `Grow` witness with
+  `Advance`, which extends a prefix tracked by phase and gives `Matched` for the step's
+  completions. The message proof extends a specific decomposition from the preceding
+  phase. It does not assume that equal transcripts have unique decompositions.
+- `drained` accounts for the empty reassembler when the completion flag first becomes
+  true. `handshake-run` combines both facts over a prefix of steps, starting from the
+  phase, empty buffer and plaintext epoch given by `new`. The prefix ends at completion
+  with the write side still open. `SFacts2` also fixes the role of each server completion.
+- The record flags, split and key reset choices in `HsReads` remain existential. The
+  exact functional step twin and correspondence of the outbound flights with the queue
+  remain open. No twin or executable code changed.

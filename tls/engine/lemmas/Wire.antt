@@ -9,11 +9,14 @@ from Rattle.tls_engine.types use ClientState, ServerState, Machine, C, S
 from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
 from Rattle.rfc9846record.specs.Record use State, fresh
 from Rattle.tls_engine.specs use Opened, WireBytes, EvWire, evbytes, Event, Seg, allof, rcvof, mth, Grow, HStab, ResetOk, HsReads, HsW, MsgW, Wire, hscontent, open_record, dbytes, mphase, cat, RItem
-from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.tls_accept_spec.specs.Accept use Connected, AwaitServerHello, AwaitClientHello
 from Rattle.tls_rec_spec.specs.Reassembly use Message, bytes_of, completed
 from Rattle.tls_engine.specs.Lemmas.Hist use cat-snoc, cat-app
 from Rattle.tls_engine.specs.Lemmas.Account use accept_alert-status, fail-stop, fail-idle
 from Rattle.tls_engine_spec.specs.Conn use Conn, Action, running, write_open, queue_close, accept_alert
+from Rattle.tls_engine.specs.Lemmas.Run use alldone-app, hcs-app
+from Rattle.tls_engine.specs use Once, Track, Matched, Advance, Growth, MsgTrace, HsTrace, TraceBytes, Trace, EvTrace, AllDone, hcs
+from Rattle.tls_engine_spec.specs.Conn use Facts, AppData, AppEof, Close, Fail, HandshakeComplete, NeedInput, NetWrite
 
 pub allof-app : (a b : List Seg) → allof (a ++ b) ≡ allof a ++ allof b
 allof-app [] b = refl
@@ -273,3 +276,210 @@ wire-run c m rs ss cf mf rsf h run nc =
     wire-extend c m rs c m rs ss cf mf rsf []
       ([], c.read, [], refl, (refl, refl), refl, grow-hold m rs [] rs c.complete (append-nil rs),
        hstab-refl m, λ e. absurd (nc e)) run h
+
+-- Carry the decomposition across exactly the same message, record and
+-- event boundaries as Grow. The older byte-only contracts are projections.
+
+pub no-completion : (P : Facts → Type 0) (a : List Action) → hcs a ≡ 0 → AllDone P a
+no-completion P [] z = tt
+no-completion P (NeedInput ∷ a) z = (tt, no-completion P a z)
+no-completion P (NetWrite b ∷ a) z = (tt, no-completion P a z)
+no-completion P (HandshakeComplete f ∷ a) z = absurd (omega z)
+no-completion P (AppData b ∷ a) z = (tt, no-completion P a z)
+no-completion P (AppEof b ∷ a) z = (tt, no-completion P a z)
+no-completion P (Close ∷ a) z = (tt, no-completion P a z)
+no-completion P (Fail b ∷ a) z = (tt, no-completion P a z)
+
+pub growth-hold : (m : Machine) (rs c rs' : List ℕ) (d : Bool) (a b : List Action)
+    → rs ++ c ≡ rs' → hcs b ≡ hcs a → Growth m rs c m rs' d a b
+unfolding grow-hold
+growth-hold (C x) rs c rs' d a b e u =
+    (grow-hold (C x) rs c rs' d e, λ xs h. (rw append-nil h, λ z. no-completion _ b (u ∙ z)))
+growth-hold (S x) rs c rs' d a b e u =
+    (grow-hold (S x) rs c rs' d e, λ xs h. (rw append-nil h, λ z. no-completion _ b (u ∙ z)))
+
+pub growth-shift : (m n : Machine) (msg rs c rs' : List ℕ) (d : Bool) (a b : List Action)
+    → Growth m [] msg n [] d a b → rs ++ c ≡ msg ++ rs' → Growth m rs c n rs' d a b
+unfolding grow-shift
+growth-shift m n msg rs c rs' d a b g e =
+    (grow-shift m (mth m) msg (mth n) rs c rs' d g.0 e, g.1)
+
+pub advance-trans : (m i n : Machine) (xs ys : List Seg) (a b c : List Action)
+    → Advance m i xs a b → Advance i n ys b c → (hcs a ≡ 0 → hcs b ≡ 0) → Advance m n (xs ++ ys) a c
+advance-trans m i n xs ys a b c p q zeroes pre t =
+    let r = q (pre ++ xs) (p pre t).0 in
+    rw (← append_assoc pre xs ys) (r.0, λ z. r.1 (zeroes z))
+
+pub growth-trans : (m i n : Machine) (r x s y t : List ℕ) (d : Bool) (a b c : List Action)
+    → HStab m i → Growth m r x i s false a b → Growth i s y n t d b c
+    → (hcs a ≡ 0 → hcs b ≡ 0) → Growth m r (x ++ y) n t d a c
+unfolding grow-trans
+growth-trans (C m) (C i) n r x s y t d a b c hs g h z =
+    (grow-trans (C m) (C i) m.th r x i.th s y (mth n) t d hs g.0 h.0,
+     advance-trans (C m) (C i) n g.0.0 h.0.0 a b c g.1 h.1 z)
+growth-trans (C m) (S i) n r x s y t d a b c hs g h z = absurd hs
+growth-trans (S m) (C i) n r x s y t d a b c hs g h z = absurd hs
+growth-trans (S m) (S i) n r x s y t d a b c hs g h z =
+    (grow-trans (S m) (S i) m.th r x i.th s y (mth n) t d hs g.0 h.0,
+     advance-trans (S m) (S i) n g.0.0 h.0.0 a b c g.1 h.1 z)
+
+pub trace-wire : (ev : Event) (c : Conn) (m : Machine) (rs : List ℕ) (c' : Conn) (n : Machine) (rs' : List ℕ)
+    (k : ℕ) (a b : List Action) → EvTrace ev c m rs c' n rs' k a b → EvWire ev c m rs c' n rs' k
+trace-wire ev c m rs c' n rs' k a b h r cp nc r' op =
+    let w = h r cp nc r' op in
+    (w.0, w.1, w.2, w.3, w.4, w.5, w.6.0, w.7, w.8)
+
+-- In the reassembly loop, the prefix has emitted no completion yet.
+pub trace-take : (m0 mi mj : Machine) (r0 ri rj : Option State) (rs0 rsi rsj f b : List ℕ) (i k : ℕ) (dj : Bool)
+    (a ai aj : List Action)
+    → HsTrace m0 r0 rs0 (take i f) mi ri rsi false a ai → b ++ rsj ≡ rsi ++ take k (drop i f)
+    → MsgTrace mi mj ri rj dj b ai aj → hcs ai ≡ hcs a
+    → HsTrace m0 r0 rs0 (take (i + k) f) mj rj rsj dj a aj
+trace-take m0 mi mj r0 ri rj rs0 rsi rsj f b i k dj a ai aj w e g z =
+    let o = hsw-take m0 mi mj r0 ri rj rs0 rsi rsj f b i k dj
+              (w.0, w.1.0, w.2, w.3) e (g.0.0, g.1, g.2, g.3) in
+    (o.0, subst (λ c. Growth m0 rs0 c mj rsj dj a aj) (sym (take-add i k f))
+           (growth-trans m0 mi mj rs0 (take i f) rsi (take k (drop i f)) rsj dj a ai aj w.2 w.1
+              (growth-shift mi mj b rsi (take k (drop i f)) rsj dj ai aj g.0 (sym e)) (λ x. z ∙ x)),
+     o.2, o.3)
+
+-- The same record split and key changes as wire-dispatch. In addition
+-- the growth proof carries forward the exact segments and their history.
+pub trace-dispatch : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (co : Conn) (mo : Machine) (rso : List ℕ)
+    (cj : Conn) (mj : Machine) (rsj b : List ℕ) (i j : ℕ) (x : List ℕ) (it : RItem)
+    (a ai aj : List Action)
+    → Trace c0 m0 rs0 ci mi rsi i b a ai → ci.complete ≡ c0.complete → running ci ≡ true
+    → take j b ≡ take i b ++ x → mo ≡ mi → co.complete ≡ ci.complete
+    → (rso ≡ rsi) × (co.wside ≡ ci.wside) → Opened mi ci.read x co.read it
+    → (running cj ≡ true → write_open cj ≡ true → write_open co ≡ true)
+    → (co.complete ≡ false → (mphase mo ≡ Connected → ⊥) → running cj ≡ true → write_open cj ≡ true
+       → HsTrace mo co.read rso (hscontent it) mj cj.read rsj cj.complete ai aj)
+    → hcs ai ≡ hcs a
+    → Trace c0 m0 rs0 cj mj rsj j b a aj
+trace-dispatch c0 m0 rs0 ci mi rsi co mo rso cj mj rsj b i j x it a ai aj prev same live took em ec keep T mono dispatch z =
+    λ arun acn aph run2 wo2.
+    let wo1 : write_open ci ≡ true = grind (mono run2 wo2, keep.1) in
+    let W = prev arun acn aph live wo1 in
+    let cp : ci.complete ≡ false = same ∙ acn in
+    let pci : mphase mi ≡ Connected → ⊥ = λ e. absurd (grind (W.8 e, cp)) in
+    let pho : mphase mo ≡ Connected → ⊥ = λ e. pci (subst (λ z. mphase z ≡ Connected) em e) in
+    let notcn : T.5 ≡ true → ⊥ = λ e. pci (T.8 e) in
+    let cn : T.5 ≡ false = grind (notcn) in
+    let dw : HsTrace mi co.read rsi (hscontent it) mj cj.read rsj cj.complete ai aj =
+      rw (← em, ← keep.0) (dispatch (ec ∙ cp) pho run2 wo2) in
+    let g0 : Growth m0 rs0 W.2 mi rsi false a ai =
+      subst (λ d. Growth m0 rs0 W.2 mi rsi d a ai) cp W.6 in
+    let R = wire-rec m0 mi mj c0.read ci.read co.read cj.read rs0 rsi rsj cj.complete
+              W.0 W.1 W.2 x T.0 T.1 T.4 T.6 it W.4 W.5 g0.0 W.7 T.2 T.3
+              (subst (λ z. (co.read, it) ≡ open_record ci.read T.0 T.1 T.4 z T.6) cn T.7)
+              (dw.0, dw.1.0, dw.2, dw.3) in
+    (W.0 ++ (x ∷ []), cj.read, W.2 ++ hscontent it,
+     grind (cat-snoc W.0 x, W.3, took), R.0, refl,
+     growth-trans m0 mi mj rs0 W.2 rsi (hscontent it) rsj cj.complete a ai aj W.7 g0 dw.1 (λ q. z ∙ q), R.2, dw.3)
+
+-- The run includes the actions of each step. A subsequent step needs a
+-- still incomplete engine, so earlier actions have no completion in them.
+abbrev pub TraceRun : Type 0
+TraceRun = List (Event × ℕ × Conn × Machine × List ℕ × List Action)
+
+abbrev pub TraceSteps : Conn → Machine → List ℕ → TraceRun → Conn → Machine → List ℕ → Type 0
+TraceSteps c m rs [] cf mf rsf = (cf ≡ c) × (mf ≡ m) × (rsf ≡ rs)
+TraceSteps c m rs (s ∷ ss) cf mf rsf =
+    EvTrace s.0 c m rs s.2 s.3 s.4 s.1 [] s.5 × (c.complete ≡ false) × (running s.2 ≡ true) × (write_open s.2 ≡ true)
+    × Once c.complete s.2.complete [] s.5 × (c.complete ≡ false → s.2.complete ≡ true → s.4 ≡ [])
+    × TraceSteps s.2 s.3 s.4 ss cf mf rsf
+
+abbrev pub trace-input : TraceRun → List ℕ
+trace-input [] = []
+trace-input (s ∷ ss) = take s.1 (evbytes s.0) ++ trace-input ss
+
+abbrev pub trace-actions : TraceRun → List Action
+trace-actions [] = []
+trace-actions (s ∷ ss) = s.5 ++ trace-actions ss
+
+-- Join two steps (or runs). The prefix's actions have no completion, so
+-- the completions are exactly the ones accounted for by the suffix.
+pub trace-app : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (cj : Conn) (mj : Machine) (rsj x y : List ℕ) (a b : List Action)
+    → TraceBytes c0 m0 rs0 ci mi rsi x [] a → ci.complete ≡ false → hcs a ≡ 0
+    → TraceBytes ci mi rsi cj mj rsj y [] b
+    → TraceBytes c0 m0 rs0 cj mj rsj (x ++ y) [] (a ++ b)
+trace-app c0 m0 rs0 ci mi rsi cj mj rsj x y a b p cp z q =
+    let g : Growth m0 rs0 p.2 mi rsi false [] a =
+      subst (λ d. Growth m0 rs0 p.2 mi rsi d [] a) cp p.6 in
+    let h : Growth mi rsi q.2 mj rsj cj.complete a (a ++ b) =
+      (q.6.0, λ xs tr.
+        let u = q.6.1 xs tr in
+        (u.0, λ _. alldone-app _ a b (no-completion _ a z) (u.1 refl))) in
+    let reads = hsreads-stab mi mj c0.read p.0 p.1 p.2 q.7 p.4 in
+    (p.0 ++ q.0, q.1, p.2 ++ q.2, grind (cat-app p.0 q.0, p.3, q.3),
+     hsreads-app mj c0.read p.1 q.1 p.0 q.0 p.2 q.2 reads (rw (← p.5) q.4), q.5,
+     growth-trans m0 mi mj rs0 p.2 rsi q.2 rsj cj.complete [] a (a ++ b) p.7 g h (λ _. z),
+     hstab-trans m0 mi mj p.7 q.7, q.8)
+
+pub trace-run : (c : Conn) (m : Machine) (rs : List ℕ) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → TraceSteps c m rs ss cf mf rsf → running c ≡ true → (mphase m ≡ Connected → ⊥)
+    → TraceBytes c m rs cf mf rsf (trace-input ss) [] (trace-actions ss)
+trace-run c m rs [] cf mf rsf h run nc =
+    rw (h.0, h.1, h.2)
+      ([], c.read, [], refl, (refl, refl), refl, growth-hold m rs [] rs c.complete [] [] (append-nil rs) refl,
+       hstab-refl m, λ e. absurd (nc e))
+trace-run c m rs (s ∷ []) cf mf rsf h run nc =
+    rw (h.6.0, h.6.1, h.6.2, append-nil (take s.1 (evbytes s.0)), append-nil s.5) (h.0 run h.1 nc h.2 h.3)
+trace-run c m rs (s ∷ t ∷ ts) cf mf rsf h run nc =
+    let p = h.0 run h.1 nc h.2 h.3 in
+    let cp = h.6.1 in
+    let z : hcs s.5 ≡ 0 = grind (h.4.1, cp, h.1) in
+    let ni : mphase s.3 ≡ Connected → ⊥ = λ e. absurd (grind (p.8 e, cp)) in
+    trace-app c m rs s.2 s.3 s.4 cf mf rsf (take s.1 (evbytes s.0)) (trace-input (t ∷ ts))
+      s.5 (trace-actions (t ∷ ts)) p cp z (trace-run s.2 s.3 s.4 (t ∷ ts) cf mf rsf h.6 h.2 ni)
+
+-- The match at the end of a completing run is nonvacuous.
+trace-count : (c : Conn) (m : Machine) (rs : List ℕ) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → TraceSteps c m rs ss cf mf rsf → c.complete ≡ false → cf.complete ≡ true → hcs (trace-actions ss) ≡ 1
+trace-count c m rs [] cf mf rsf h cp done = absurd (grind (h.0, cp, done))
+trace-count c m rs (s ∷ []) cf mf rsf h cp done =
+    let d : s.2.complete ≡ true = grind (h.6.0, done) in
+    grind (hcs-app s.5 [], cp, d, h.4.1)
+trace-count c m rs (s ∷ t ∷ ts) cf mf rsf h cp done =
+    let z : hcs s.5 ≡ 0 = grind (h.4.1, cp, h.6.1) in
+    grind (hcs-app s.5 (trace-actions (t ∷ ts)), z, trace-count s.2 s.3 s.4 (t ∷ ts) cf mf rsf h.6 h.6.1 done)
+
+trace-drained : (c : Conn) (m : Machine) (rs : List ℕ) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → TraceSteps c m rs ss cf mf rsf → c.complete ≡ false → cf.complete ≡ true → rsf ≡ []
+trace-drained c m rs [] cf mf rsf h cp done = absurd (grind (h.0, cp, done))
+trace-drained c m rs (s ∷ []) cf mf rsf h cp done = h.6.2 ∙ h.5 cp (grind (h.6.0, done))
+trace-drained c m rs (s ∷ t ∷ ts) cf mf rsf h cp done =
+    trace-drained s.2 s.3 s.4 (t ∷ ts) cf mf rsf h.6 h.6.1 done
+
+-- Initial phases from the public constructors. No history premise is
+-- needed for either role; the empty list tracks this initial state.
+abbrev pub Initial : Machine → Type 0
+Initial (C c) = c.phase ≡ AwaitServerHello
+Initial (S s) = s.phase ≡ AwaitClientHello
+
+initial-track : (m : Machine) → Initial m → Track m []
+initial-track (C c) h = rw h refl
+initial-track (S s) h = rw h refl
+
+initial-phase : (m : Machine) → Initial m → mphase m ≡ Connected → ⊥
+initial-phase (C c) h e = cc (h, e)
+initial-phase (S s) h e = cc (h, e)
+
+-- From the empty reassembler and plaintext epoch given by new through
+-- completion. One segment list accounts for the consumed records, the
+-- exact transcript growth, and the witness of every emitted completion.
+pub handshake-run : (c : Conn) (m : Machine) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → TraceSteps c m [] ss cf mf rsf → running c ≡ true → c.complete ≡ false → c.read ≡ None → Initial m
+    → cf.complete ≡ true
+    → (rr : List (List ℕ)) × (sg : List Seg) × (cat rr ≡ trace-input ss)
+      × HsReads mf None rr cf.read (rcvof sg) × (mth mf ≡ mth m ++ allof sg)
+      × AllDone (Matched mf sg) (trace-actions ss) × (rsf ≡ []) × (hcs (trace-actions ss) ≡ 1)
+handshake-run c m ss cf mf rsf h run cp plain init done =
+    let p = trace-run c m [] ss cf mf rsf h run (initial-phase m init) in
+    let rs = trace-drained c m [] ss cf mf rsf h cp done in
+    let sg = p.6.0.0 in
+    let e : p.2 ≡ rcvof sg = p.6.0.2 ∙ ap (λ l. rcvof sg ++ l) rs ∙ append-nil (rcvof sg) in
+    (p.0, sg, p.3, rw (← plain, p.5, ← e) p.4, p.6.0.1, (p.6.1 [] (initial-track m init)).1 refl, rs,
+     trace-count c m [] ss cf mf rsf h cp done)

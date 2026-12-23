@@ -38,8 +38,8 @@ impl-Engine-handshake = record {
     × (es.mphase now.args.self.old.m ≡ Connected
        → (es.mphase now.self.old.m ≡ Connected) × (now.self.old.conn.read ≡ now.args.self.old.conn.read))
     × (now.args.self.old.conn.complete ≡ false → (es.mphase now.args.self.old.m ≡ Connected → ⊥)
-       → es.HsW now.args.self.old.m now.args.self.old.conn.read now.args.self.old.reasm (take now.i now.f.now)
-           now.self.old.m now.self.old.conn.read now.self.old.reasm now.self.old.conn.complete)
+       → es.HsTrace now.args.self.old.m now.args.self.old.conn.read now.args.self.old.reasm (take now.i now.f.now)
+           now.self.old.m now.self.old.conn.read now.self.old.reasm now.self.old.conn.complete now.args.actions.old now.actions.old)
     × (now.self.old.conn.wside ≡ now.args.self.old.conn.wside);
 }
 
@@ -56,8 +56,8 @@ impl-Engine-input = record {
     × (sp.running now.args.self.old.conn ≡ false → sp.running now.self.old.conn ≡ false)
     × es.Admits now.args.self.old.conn now.args.self.old.m now.self.old.conn now.self.old.m now.args.actions.old now.actions.old now.pos now.b.now
     × (sp.running now.args.self.old.conn ≡ false → (now.pos ≡ 0) × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old))
-    × es.Wire now.args.self.old.conn now.args.self.old.m now.args.self.old.reasm now.self.old.conn now.self.old.m
-        now.self.old.reasm now.pos now.b.now;
+    × es.Trace now.args.self.old.conn now.args.self.old.m now.args.self.old.reasm now.self.old.conn now.self.old.m
+        now.self.old.reasm now.pos now.b.now now.args.actions.old now.actions.old;
 }
 
 abbrev pub app_bytes {𝓁} : app_bytes-given {𝓁, _}

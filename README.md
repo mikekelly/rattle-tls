@@ -72,10 +72,12 @@ qualification.
   running with its write side open accounts for the consumed record bytes. Their handshake
   content, together with the bytes already held, equals the received part of the transcript
   extension followed by the bytes still held. `wire-run` gives one such equation over the
-  whole prefix through the completing step.
-- **Open.** An exact functional twin of `step`, the identification of those received bytes
-  with the individual messages in the completion facts, and the outbound queue's
-  correspondence for the handshake flights.
+  whole prefix through the completing step. With the actions included, `handshake-run`
+  identifies each segment with a message in the completion's own transcript decomposition.
+  The client's received bytes run from ServerHello through server Finished. The server
+  receives ClientHello and client Finished. Neither role holds partial bytes at completion.
+- **Open.** An exact functional twin of `step` and the outbound queue's correspondence
+  for the handshake flights.
 - **Reviewed.** That the twins say what the standards say
   ([docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md)), and that the matrix twin says what the plan says.
   Independent reviews by Astra 6.3 (GPT-6.3) and their dispositions are in

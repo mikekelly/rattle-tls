@@ -53,7 +53,7 @@ from Rattle.tls_msg_spec.specs.Msg use alpn
 from RattleGenerated.Prelude use Option, None
 from RattleGenerated.Prelude use Ok, [], ⊤, ◌∷◌
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Fail, Facts, HandshakeComplete, NeedInput, NetWrite
-from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient
+from Rattle.tls_engine_spec.specs.Conn use Client as RoleClient, Server as RoleServer
 from Rattle.rattle_http_shared.specs.Sig use log
 from Rattle.tls_accept_spec.specs.Accept use AwaitCertificate, validation_alert
 from RattleGenerated.Prelude use ◌%◌, ◌≤◌
@@ -626,6 +626,7 @@ SFacts2 name key leaf int cs lg th f =
     × (rest : List ℕ) × (th ≡ s_all w ++ rest) × (more : List Entry) × (lg.entries ≡ [ sign_entry key w ] ++ more)
     × SFlight name leaf int f.sni sid f.version f.suite f.group f.cv_scheme f.alpn w
     × (drop 4 w.cfin ≡ verify_data_h w.h.client_finished (transcript_hash (s_sfin w)))
+    × (f.role ≡ RoleServer)
 
 -- What a role machine's completion facts are checked against: the client's own state (since
 -- HIST, also `CFacts2`: one decomposition, at the state's validation time).
@@ -1212,3 +1213,104 @@ evbytes EAppClose = []
 -- completion leaves the transcript, the held bytes and the read epoch as they were).
 abbrev pub EvWire : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → Type 0
 EvWire ev c m rs c' m' rs' k = Wire c m rs c' m' rs' k (evbytes ev)
+
+-- The segments in the handshake input proof, now with the boundaries
+-- supplied by the actual message handler. A client's ClientHello predates
+-- the first step. The server contributes five individual local messages.
+abbrev pub client_segments : CW → List Seg
+client_segments w =
+    [ (true, w.sh), (true, w.ee), (true, w.cert), (true, w.cv), (true, w.sfin), (false, w.cfin) ]
+
+abbrev pub server_flight : SW → List Seg
+server_flight w =
+    [ (true, w.ch), (false, w.sh), (false, w.ee), (false, w.cert), (false, w.cv), (false, w.sfin) ]
+
+abbrev pub server_segments : SW → List Seg
+server_segments w = server_flight w ++ [ (true, w.cfin) ]
+
+-- While the handshake is in progress, pin its decomposition to exactly
+-- the segments seen so far. The first message uses the engine invariant.
+-- The completing message establishes Matched for the emitted facts.
+abbrev pub client_at : ClientState → Phase → Type 0
+client_at c ph =
+    CHist ph c.th c.log c.cfg.anchor c.cfg.expected c.private c.hs c.app c.peer c.peer_key c.validated c.validated_at
+        c.cv_index c.version c.suite c.group c.alpn c.cv_scheme c.cert_scheme
+
+abbrev pub server_at : ServerState → Phase → Type 0
+server_at s ph =
+    SHist ph s.th s.log s.log_start s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.secrets s.app s.sni
+      s.session_id s.cv_index s.version s.suite s.group s.cv_scheme s.alpn
+
+abbrev pub CTrack : ClientState → Phase → List Seg → Type 0
+CTrack c AwaitServerHello xs = xs ≡ []
+CTrack c AwaitEncryptedExtensions xs =
+    (h : client_at c AwaitEncryptedExtensions) × (xs ≡ [ (true, h.0.sh) ])
+CTrack c AwaitCertificate xs =
+    (h : client_at c AwaitCertificate) × (xs ≡ [ (true, h.0.sh), (true, h.0.ee) ])
+CTrack c AwaitCertificateVerify xs =
+    (h : client_at c AwaitCertificateVerify) × (xs ≡ [ (true, h.0.sh), (true, h.0.ee), (true, h.0.cert) ])
+CTrack c AwaitFinished xs =
+    (h : client_at c AwaitFinished) × (xs ≡ [ (true, h.0.sh), (true, h.0.ee), (true, h.0.cert), (true, h.0.cv) ])
+CTrack c Connected xs = ⊤
+CTrack c AwaitClientHello xs = ⊥
+CTrack c AwaitClientFinished xs = ⊥
+
+abbrev pub STrack : ServerState → Phase → List Seg → Type 0
+STrack s AwaitClientHello xs = xs ≡ []
+STrack s AwaitClientFinished xs =
+    (h : server_at s AwaitClientFinished) × (xs ≡ server_flight h.0)
+STrack s Connected xs = ⊤
+STrack s AwaitServerHello xs = ⊥
+STrack s AwaitEncryptedExtensions xs = ⊥
+STrack s AwaitCertificate xs = ⊥
+STrack s AwaitCertificateVerify xs = ⊥
+STrack s AwaitFinished xs = ⊥
+
+abbrev pub Track : Machine → List Seg → Type 0
+Track (C c) xs = CTrack c c.phase xs
+Track (S s) xs = STrack s s.phase xs
+
+-- The witnesses here are the very witnesses of CFacts2 and SFacts2.
+-- The transcript and log have no extra suffix at the completion, and the
+-- established secrets are precisely those in that same decomposition.
+abbrev pub Matched : Machine → List Seg → Facts → Type 0
+Matched (C c) xs f =
+    (h : CFacts2 c.cfg.anchor c.cfg.expected c.log c.th c.validated_at f) × (xs ≡ client_segments h.2)
+    × (h.5 ≡ []) × (h.7 ≡ []) × (c.hs ≡ Some h.2.h) × (c.app ≡ Some h.2.a)
+    × (c.private ≡ h.3) × (c.phase ≡ Connected)
+Matched (S s) xs f =
+    (h : SFacts2 s.cfg.name s.cfg.key s.cfg.leaf s.cfg.intermediate s.cfg.cert_scheme s.log s.th f)
+    × (xs ≡ server_segments h.3) × (h.5 ≡ []) × (h.7 ≡ [])
+    × (s.secrets ≡ Some h.3.h) × (s.app ≡ Some h.3.a) × (s.phase ≡ Connected)
+
+-- Extend any previously tracked prefix. The actions before a step are
+-- empty. Within a step the loops continue only before completion.
+abbrev pub Advance : Machine → Machine → List Seg → List Action → List Action → Type 0
+Advance m n sg a b =
+    (xs : List Seg) → Track m xs → Track n (xs ++ sg) × (hcs a ≡ 0 → AllDone (Matched n (xs ++ sg)) b)
+
+abbrev pub Growth : Machine → List ℕ → List ℕ → Machine → List ℕ → Bool → List Action → List Action → Type 0
+Growth m rs hc n rs' d a b = (g : Grow m (mth m) rs hc (mth n) rs' d) × Advance m n g.0 a b
+
+abbrev pub MsgTrace : Machine → Machine → Option State → Option State → Bool → List ℕ → List Action → List Action → Type 0
+MsgTrace m n r r' d msg a b =
+    Growth m [] msg n [] d a b × ((r' ≡ r) ⊎ ResetOk n r') × HStab m n × (mphase n ≡ Connected → d ≡ true)
+
+abbrev pub HsTrace : Machine → Option State → List ℕ → List ℕ → Machine → Option State → List ℕ → Bool
+    → List Action → List Action → Type 0
+HsTrace m r rs hc n r' rs' d a b =
+    ((r' ≡ r) ⊎ ResetOk n r') × Growth m rs hc n rs' d a b × HStab m n × (mphase n ≡ Connected → d ≡ true)
+
+abbrev pub TraceBytes : Conn → Machine → List ℕ → Conn → Machine → List ℕ → List ℕ → List Action → List Action → Type 0
+TraceBytes c m rs c' n rs' bytes a b =
+    (rr : List (List ℕ)) × (r' : Option State) × (hc : List ℕ)
+    × (cat rr ≡ bytes) × HsReads n c.read rr r' hc × (c'.read ≡ r')
+    × Growth m rs hc n rs' c'.complete a b × HStab m n × (mphase n ≡ Connected → c'.complete ≡ true)
+
+abbrev pub Trace : Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List ℕ → List Action → List Action → Type 0
+Trace c m rs c' n rs' k bytes a b =
+    sp_running c ≡ true → c.complete ≡ false → (mphase m ≡ Connected → ⊥) → sp_running c' ≡ true → sp_write_open c' ≡ true
+    → TraceBytes c m rs c' n rs' (take k bytes) a b
+
+abbrev pub EvTrace : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List Action → List Action → Type 0
+EvTrace ev c m rs c' n rs' k a b = Trace c m rs c' n rs' k (evbytes ev) a b

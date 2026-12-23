@@ -91,6 +91,16 @@ An early `AppSend` consumes nothing. The client Finished and first application r
 in one delivery, and the server's completing step consumes through the Finished only. The
 facts match the uninterrupted handshake.
 
+The completion witness proof (23 December 2026) uses the unchanged pins from
+`1033828` and the compiler digest above. `tools/b build //...` passed all 40 targets
+in batch mode with one job. The verdict printed no axioms. The driver and
+`tlscli.verdict` both retained SHA-256
+`27b1d5de99821206dcbf661e0399f6e4e3294048b9659a1b3c0c0a45bde292db`.
+`tools/test-all` passed all 14 commands with OpenSSL 3.5.5 and `cryptography` 46.0.5.
+The differential runs agreed on 38,049 and 38,131 requests. The D2 suites passed
+12 handshakes, 35 matrix cases, 33 event cases, 21 scripted cases and 6 reuse
+cases. The D1 skips documented below were unchanged.
+
 ## D1 tests
 
 The tests are (each runs as `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; counts as of the
