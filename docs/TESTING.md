@@ -99,7 +99,8 @@ in batch mode with one job. The verdict printed no axioms. The driver and
 `tools/test-all` passed all 14 commands with OpenSSL 3.5.5 and `cryptography` 46.0.5.
 The differential runs agreed on 38,049 and 38,131 requests. The D2 suites passed
 12 handshakes, 35 matrix cases, 33 event cases, 21 scripted cases and 6 reuse
-cases. The D1 skips documented below were unchanged.
+cases. The D1 skips documented below were unchanged. The focused checker
+rejected all four [completion witness mutations](plants/MATCH.md).
 
 ## D1 tests
 

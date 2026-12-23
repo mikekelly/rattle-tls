@@ -148,6 +148,18 @@ PLANTS = [
     ("WIRE-start", "The client's initial reassembly buffer is claimed to hold a byte", "tls/engine/src/lib.rt",
      "(specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ [])",
      "(specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ [ 0 ])", "//tls/engine:tls_engine"),
+    # ── HIST, message boundaries and completion facts ──────────────────────────────────────
+    ("MATCH-role", "A server completion reports the client role", "tls/engine/src/lib.rt",
+     "                role: TlsRole::Server,", "                role: TlsRole::Client,", "//tls/engine:tls_engine"),
+    ("MATCH-client", "The client witness swaps Certificate and CertificateVerify", "tls/engine/specs/Lib.antt",
+     "(true, w.ee), (true, w.cert), (true, w.cv), (true, w.sfin)",
+     "(true, w.ee), (true, w.cv), (true, w.cert), (true, w.sfin)", "//tls/engine:tls_engine"),
+    ("MATCH-server", "The server witness counts its own Finished as received", "tls/engine/specs/Lib.antt",
+     "server_segments w = server_flight w ++ [ (true, w.cfin) ]",
+     "server_segments w = server_flight w ++ [ (true, w.sfin), (true, w.cfin) ]", "//tls/engine:tls_engine"),
+    ("MATCH-run", "The history counts offered but unconsumed network bytes", "tls/engine/lemmas/Wire.antt",
+     "trace-input (s ∷ ss) = take s.1 (evbytes s.0) ++ trace-input ss",
+     "trace-input (s ∷ ss) = evbytes s.0 ++ trace-input ss", "//tls/engine:tls_engine"),
 ]
 
 
