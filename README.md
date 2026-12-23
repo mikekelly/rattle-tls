@@ -76,8 +76,13 @@ qualification.
   identifies each segment with a message in the completion's own transcript decomposition.
   The client's received bytes run from ServerHello through server Finished. The server
   receives ClientHello and client Finished. Neither role holds partial bytes at completion.
-- **Open.** An exact functional twin of `step` and the outbound queue's correspondence
-  for the handshake flights.
+- **Proved, handshake output (HIST).** For the same kind of prefix, `flight-run` gives
+  both the input result and the exact records generated from that completion witness.
+  The bytes acknowledged by `NetWriteCompleted`, followed by the remaining queue, are
+  the framed ClientHello and protected client Finished, or the framed ServerHello,
+  conditional CCS and four protected server messages. Each role finishes with its own
+  fresh application write epoch. Delivery to the peer is outside this result.
+- **Open.** An exact functional twin of `step`.
 - **Reviewed.** That the twins say what the standards say
   ([docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md)), and that the matrix twin says what the plan says.
   Independent reviews by Astra 6.3 (GPT-6.3) and their dispositions are in

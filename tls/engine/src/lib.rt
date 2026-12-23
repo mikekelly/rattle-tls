@@ -51,6 +51,10 @@
 //!   accounts for the consumed records, transcript growth and reassembly buffer.
 //!   The `trace` clause identifies the segments with the completion witness,
 //!   and `drained` gives an empty reassembler on the completing step.
+//!   The `outbound` clauses track the records for that same witness, with
+//!   acknowledged bytes followed by the queue and the next write epoch.
+//!   The `ack` clause bounds each successful acknowledgement by the
+//!   previous exposure and queue length.
 //!
 //! Source-level shape: no branch or index depends on secret data here; the branches are on
 //! public lengths, record and message types, the providers' verdicts and the log's length.
@@ -68,7 +72,7 @@ ghost { use Rattle.rfc9846keys.specs.KeySchedule as rfc };
 ghost { use Rattle.tls_rec_spec.specs.Reassembly as ra };
 ghost { use Rattle.rfc9846record.specs.Record as rec };
 ghost { from Rattle.tls_engine.types use C, S, Fatal, Go };
-ghost { from native.List use replicate };
+ghost { from native.List use replicate, take };
 ghost { use Rattle.tls_msg_spec.specs.Msg as msgspec };
 
 pub mod conn;
@@ -657,6 +661,7 @@ impl Engine {
 
     #[partial]
     fn step(&mut self, ev: TlsEvent, now: u64) -> Step
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
         ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures retired { sp.running self.new.conn ≡ false → specs.Scrubbed self.new.m }
         ensures hist { specs.AllDone (specs.Pm self.new.m) result.actions }
@@ -676,7 +681,11 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { sp.running self.new.conn ≡ true → specs.EvSends ev self.old.conn self.new.conn result.consumed }
-        ensures wire { specs.EvTrace ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result.consumed [] result.actions }
+        ensures ack {
+            sp.running self.old.conn ≡ true → sp.running self.new.conn ≡ true
+            → specs.Acks ev self.old.conn (specs.output self.new.conn)
+        }
+        ensures wire { specs.EvFlight ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result.consumed [] result.actions }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -736,6 +745,7 @@ impl Engine {
     /// One event, before the end-of-step bookkeeping: the bytes it consumed.
     #[partial]
     fn event(&mut self, ev: TlsEvent, now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
         ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
@@ -753,7 +763,11 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { specs.EvSends ev self.old.conn self.new.conn result }
-        ensures wire { specs.EvTrace ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result actions.old actions.new }
+        ensures ack {
+            sp.running self.old.conn ≡ true → sp.running self.new.conn ≡ true
+            → specs.Acks ev self.old.conn (specs.output self.new.conn)
+        }
+        ensures wire { specs.EvFlight ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result actions.old actions.new }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -798,6 +812,12 @@ impl Engine {
     // connection (Rattle.tls_engine_spec.specs.Lemmas.Keys), so the engine's invariant holds.
 
     fn completed(&mut self, k: usize, actions: &mut Vec<TlsAction>)
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
+        ensures out {
+            sp.running self.old.conn ≡ true → sp.running self.new.conn ≡ true
+            → (specs.prepend (take k self.old.conn.queue) (specs.output self.new.conn) ≡ specs.output self.old.conn)
+              × (k ≤ self.old.conn.exposed) × (k ≤ length self.old.conn.queue)
+        }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -820,6 +840,8 @@ impl Engine {
     }
 
     fn send(&mut self, b: &[u8], actions: &mut Vec<TlsAction>) -> usize
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
+        ensures out { (specs.mphase self.old.m ≡ acc.Connected → ⊥) → specs.output self.new.conn ≡ specs.output self.old.conn }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -869,6 +891,10 @@ impl Engine {
     }
 
     fn finish(&mut self, actions: &mut Vec<TlsAction>)
+        ensures sent {
+            (m : types.Machine) (xs : List specs.Seg) (k : Bool) (o : specs.Out)
+            → specs.AllDone (specs.SentMatch m xs k o) actions.old → specs.AllDone (specs.SentMatch m xs k o) actions.new
+        }
         ensures preserves {
             (m : types.Machine) (xs : List specs.Seg)
             → specs.AllDone (specs.Matched m xs) actions.old → specs.AllDone (specs.Matched m xs) actions.new
@@ -916,6 +942,7 @@ impl Engine {
 
     /// A stage-1 verdict: `Fatal` is a refusal of the record, `Silent` a local failure.
     fn apply(&mut self, v: Verdict, actions: &mut Vec<TlsAction>)
+        ensures out { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → specs.output self.new.conn ≡ specs.output self.old.conn }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -939,6 +966,8 @@ impl Engine {
 
     /// Transport EOF (§4.8).
     fn eof(&mut self, actions: &mut Vec<TlsAction>)
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
+        ensures out { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → specs.output self.new.conn ≡ specs.output self.old.conn }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -980,6 +1009,7 @@ impl Engine {
     /// A received alert (§4.8): close_notify closes the peer's write side; user_canceled is
     /// ignored; anything else is fatal, without an alert of ours.
     fn alert(&mut self, desc: u8, actions: &mut Vec<TlsAction>)
+        ensures out { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → specs.output self.new.conn ≡ specs.output self.old.conn }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
         ensures once { specs.Once self.old.conn.complete self.new.conn.complete actions.old actions.new }
@@ -1041,8 +1071,9 @@ impl Engine {
         ensures wire {
             self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
             → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
-            → specs.HsTrace self.old.m self.old.conn.read self.old.reasm (specs.hscontent item) self.new.m self.new.conn.read
+            → specs.HsFlight self.old.m self.old.conn.read self.old.reasm (specs.hscontent item) self.new.m self.new.conn.read
                 self.new.reasm self.new.conn.complete actions.old actions.new
+              (specs.output self.old.conn) (specs.output self.new.conn)
         }
         ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
@@ -1085,6 +1116,7 @@ impl Engine {
     /// `AppEof`).
     #[partial]
     fn input(&mut self, b: &[u8], now: u64, actions: &mut Vec<TlsAction>) -> usize
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
         ensures drained { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → self.new.reasm ≡ [] }
         ensures hist { specs.AllDone (specs.Pm self.old.m) actions.old → specs.AllDone (specs.Pm self.new.m) actions.new }
         ensures ext { specs.Extends self.old.m self.new.m }
@@ -1104,7 +1136,7 @@ impl Engine {
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         // HIST, R-TLS-HIST's wire link: before completion, the records consumed carried exactly
         // the transcript's new handshake messages, in order.
-        ensures wire { specs.Trace self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result b.now actions.old actions.new }
+        ensures wire { specs.Flight self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result b.now actions.old actions.new [] }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1146,6 +1178,7 @@ impl Engine {
     /// type, deprotection and the inner type.
     fn open(&mut self, record: &[u8]) -> Item
         requires { 5 ≤ length record.now }
+        ensures out { specs.output self.new.conn ≡ specs.output self.old.conn }
         ensures same { self.new.m ≡ self.old.m }
         ensures done { self.new.conn.complete ≡ self.old.conn.complete }
         ensures status { (self.new.conn.status ≡ self.old.conn.status) × (self.new.failure ≡ self.old.failure) }
@@ -1198,8 +1231,9 @@ impl Engine {
         ensures wire {
             self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
             → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
-            → specs.HsTrace self.old.m self.old.conn.read self.old.reasm f.now self.new.m self.new.conn.read self.new.reasm
+            → specs.HsFlight self.old.m self.old.conn.read self.old.reasm f.now self.new.m self.new.conn.read self.new.reasm
                 self.new.conn.complete actions.old actions.new
+              (specs.output self.old.conn) (specs.output self.new.conn)
         }
         ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
@@ -1268,7 +1302,8 @@ impl Engine {
         // HIST, the wire link: the message completed (if any) before Connected, handled.
         ensures wire {
             result ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
-            → specs.MsgTrace self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete (specs.dbytes done) actions.old actions.new
+            → specs.MsgFlight self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete (specs.dbytes done) actions.old actions.new
+              (specs.output self.old.conn) (specs.output self.new.conn)
         }
         ensures keep { (self.new.reasm ≡ self.old.reasm) × (result ≡ false → self.new.conn.wside ≡ self.old.conn.wside) }
         ensures stop { result ≡ true → sp.running self.new.conn ≡ false }
@@ -1322,7 +1357,8 @@ impl Engine {
         // HIST, the wire link: one handshake message before Connected, handled.
         ensures wire {
             (specs.mphase self.old.m ≡ acc.Connected → ⊥) → result ≡ Go
-            → specs.MsgTrace self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete msg.now actions.old actions.new
+            → specs.MsgFlight self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete msg.now actions.old actions.new
+              (specs.output self.old.conn) (specs.output self.new.conn)
         }
         ensures keep { (self.new.reasm ≡ self.old.reasm) × (self.new.conn.wside ≡ self.old.conn.wside) }
         ensures atend { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → at_end ≡ true }
@@ -1536,6 +1572,10 @@ fn sent_cv_scheme(msg: &[u8]) -> Option<u16>
 
 /// The server's protected flight, each message accepted in turn (sealed under the write epoch).
 fn accept_flight(conn: &mut Conn, ee: &[u8], cert: &[u8], cv: &[u8], fin: &[u8]) -> bool
+    ensures flight {
+        result ≡ true → (w : rec.State) → conn.old.write ≡ Some w
+        → (v : rec.State) × (conn.new.write ≡ Some v) × specs.SealsFour w conn.old.queue ee.now cert.now cv.now fin.now v conn.new.queue
+    }
     ensures { conn.new.complete ≡ conn.old.complete }
     ensures status { conn.new.status ≡ conn.old.status }
     ensures read { conn.new.read ≡ conn.old.read }
@@ -1682,7 +1722,8 @@ fn client_message(
     }
     ensures wire {
         (c.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
-        → specs.MsgTrace (C c.old) (C c.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
+        → specs.MsgFlight (C c.old) (C c.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
+            (specs.output conn.old) (specs.output conn.new)
     }
     ensures wside { conn.new.wside ≡ conn.old.wside }
     ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
@@ -1923,7 +1964,8 @@ fn server_message(
     }
     ensures wire {
         (s.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
-        → specs.MsgTrace (S s.old) (S s.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
+        → specs.MsgFlight (S s.old) (S s.new) conn.old.read conn.new.read conn.new.complete msg.now actions.old actions.new
+            (specs.output conn.old) (specs.output conn.new)
     }
     ensures wside { conn.new.wside ≡ conn.old.wside }
     ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
@@ -2093,6 +2135,7 @@ impl Client {
         ensures start {
             (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
         }
+        ensures outbound { specs.OutStart result.e.conn result.e.m }
         ensures wire_start {
             (specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ []) × (result.e.conn.read ≡ None)
         }
@@ -2202,6 +2245,15 @@ impl Client {
         // The same record history carries the message boundaries through completion.
         ensures trace {
             specs.EvTrace ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
+              result.consumed [] result.actions
+        }
+        ensures wmono { sp.running self.new.e.conn ≡ true → sp.write_open self.new.e.conn ≡ true → sp.write_open self.old.e.conn ≡ true }
+        ensures ack {
+            sp.running self.old.e.conn ≡ true → sp.running self.new.e.conn ≡ true
+            → specs.Acks ev self.old.e.conn (specs.output self.new.e.conn)
+        }
+        ensures outbound {
+            specs.EvFlight ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
               result.consumed [] result.actions
         }
     {
@@ -2316,6 +2368,7 @@ impl Server {
         ensures start {
             (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
         }
+        ensures outbound { specs.OutStart result.e.conn result.e.m }
         ensures wire_start {
             (specs.mphase result.e.m ≡ acc.AwaitClientHello) × (result.e.reasm ≡ []) × (result.e.conn.read ≡ None)
         }
@@ -2409,6 +2462,15 @@ impl Server {
         // The same record history carries the message boundaries through completion.
         ensures trace {
             specs.EvTrace ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
+              result.consumed [] result.actions
+        }
+        ensures wmono { sp.running self.new.e.conn ≡ true → sp.write_open self.new.e.conn ≡ true → sp.write_open self.old.e.conn ≡ true }
+        ensures ack {
+            sp.running self.old.e.conn ≡ true → sp.running self.new.e.conn ≡ true
+            → specs.Acks ev self.old.e.conn (specs.output self.new.e.conn)
+        }
+        ensures outbound {
+            specs.EvFlight ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm
               result.consumed [] result.actions
         }
     {

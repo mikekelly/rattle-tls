@@ -445,3 +445,28 @@ This change builds on §22. It has had no independent review yet.
 - The record flags, split and key reset choices in `HsReads` remain existential. The
   exact functional step twin and correspondence of the outbound flights with the queue
   remain open. No twin or executable code changed.
+
+## 24. Roadmap item 9 (HIST), outbound handshake flights, 23 December 2026
+
+This extension of §23 awaits independent review.
+
+- Both constructors and both public steps export `outbound`. `Tracking` pairs the
+  phase's existing transcript witness with the records and write epoch for that
+  witness. The client starts with its actual queued ClientHello. The server starts
+  with an empty queue. The client tracks its handshake write epoch from ServerHello.
+  The server tracks its generated flight while waiting for the client Finished.
+- `FlightAdvance` accepts any already acknowledged byte prefix. `flight-join` passes
+  the prefix acknowledged so far to the next stretch of the run. At completion,
+  `SentMatch` uses the very same `Matched` witness for the input segments and the
+  framed and sealed output. `flight-trace` recovers the previous input contract
+  without requiring an output history. The public steps also export `wmono`, so
+  an open write side on return from a running step implies it was open on entry.
+  The `ack` clause bounds a successful acknowledgement by both the exposure
+  and queue length on entry.
+- `flight-history` carries the same completion witness into the final transcript
+  and log across later steps using only `extends` and `once`. The output queue
+  in this result is the one at completion, before any later data or alerts.
+- `flight-run` covers running prefixes through completion with an open write side.
+  It leaves the receiver's record flags, split and reset choices existential, as
+  before. It does not assert transport delivery, characterize abandoned handshakes
+  or give an exact functional twin of `step`. The component twins are unchanged.

@@ -5,6 +5,7 @@
 
 pub mod Lemmas
 
+from Rattle.tls_engine_spec.specs.Conn use plain_all
 from RattleGenerated.Prelude use List, Some, true, ℕ, ◌++◌, ◌≡◌
 from native.List use drop, get_elem?, replicate
 from Rattle.rattle_http_shared.specs.Sig use Log, entry
@@ -1314,3 +1315,142 @@ Trace c m rs c' n rs' k bytes a b =
 
 abbrev pub EvTrace : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List Action → List Action → Type 0
 EvTrace ev c m rs c' n rs' k a b = Trace c m rs c' n rs' k (evbytes ev) a b
+
+-- Outbound handshake records. Each message is fragmented separately. The
+-- queue endpoints include any prefix already reported written by the driver.
+
+abbrev pub Plain : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Plain t minor msg q q' =
+    (ps : List (List ℕ)) × (fragments msg MAX_FRAGMENT ≡ Some ps) × (q' ≡ q ++ plain_all t minor ps)
+
+abbrev pub Seals : State → List ℕ → List ℕ → State → List ℕ → Type 0
+Seals w q msg w' q' =
+    (ps : List (List ℕ)) × (fragments msg MAX_FRAGMENT ≡ Some ps)
+    × (out : List ℕ) × (seal_all w 22 ps [] ≡ (w', Some out)) × (q' ≡ q ++ out)
+
+abbrev pub SealsFour : State → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → State → List ℕ → Type 0
+SealsFour w q ee cert cv fin w' q' =
+    (a : State) × (x : List ℕ) × Seals w q ee a x
+    × (b : State) × (y : List ℕ) × Seals a x cert b y
+    × (c : State) × (z : List ℕ) × Seals b y cv c z × Seals c z fin w' q'
+
+abbrev pub Out : Type 0
+Out = List ℕ × Option State
+
+abbrev pub output : Conn → Out
+output c = (c.queue, c.write)
+
+abbrev pub prepend : List ℕ → Out → Out
+prepend xs o = (xs ++ o.0, o.1)
+
+abbrev pub ClientFirst : List ℕ → Out → Type 0
+ClientFirst ch o = Plain 22 1 ch [] o.0 × (o.1 ≡ None)
+
+abbrev pub ClientWait : CW → Out → Type 0
+ClientWait u o = Plain 22 1 u.ch [] o.0 × (o.1 ≡ Some (fresh u.h.client_key u.h.client_iv))
+
+abbrev pub ClientSent : CW → Out → Type 0
+ClientSent u o =
+    (x : List ℕ) × Plain 22 1 u.ch [] x
+    × (w : State) × Seals (fresh u.h.client_key u.h.client_iv) x u.cfin w o.0
+    × (o.1 ≡ Some (fresh u.a.client_key u.a.client_iv))
+
+abbrev pub ServerSent : SW → List ℕ → Out → Type 0
+ServerSent u sid o =
+    (x : List ℕ) × Plain 22 3 u.sh [] x
+    × (y : List ℕ) × (elim (ltb 0 (length sid)) [ true ↦ Plain 20 3 [ 1 ] x y | false ↦ y ≡ x ])
+    × (w : State) × SealsFour (fresh u.h.server_key u.h.server_iv) y u.ee u.cert u.cv u.sfin w o.0
+    × (o.1 ≡ Some (fresh u.a.server_key u.a.server_iv))
+
+-- The same history witness that tracks a prefix also determines the
+-- bytes and the exact write epoch, including the sequence number.
+abbrev pub COrigin : (c : ClientState) (p : Phase) (xs : List Seg) → CTrack c p xs → Out → Type 0
+COrigin c AwaitServerHello xs t o = ClientFirst c.th o
+COrigin c AwaitEncryptedExtensions xs t o = ClientWait t.0.0 o
+COrigin c AwaitCertificate xs t o = ClientWait t.0.0 o
+COrigin c AwaitCertificateVerify xs t o = ClientWait t.0.0 o
+COrigin c AwaitFinished xs t o = ClientWait t.0.0 o
+COrigin c Connected xs t o = ⊤
+COrigin c AwaitClientHello xs t o = ⊥
+COrigin c AwaitClientFinished xs t o = ⊥
+
+abbrev pub SOrigin : (s : ServerState) (p : Phase) (xs : List Seg) → STrack s p xs → Out → Type 0
+SOrigin s AwaitClientHello xs t o = (o.0 ≡ []) × (o.1 ≡ None)
+SOrigin s AwaitClientFinished xs t o = ServerSent t.0.0 s.session_id o
+SOrigin s Connected xs t o = ⊤
+SOrigin s AwaitServerHello xs t o = ⊥
+SOrigin s AwaitEncryptedExtensions xs t o = ⊥
+SOrigin s AwaitCertificate xs t o = ⊥
+SOrigin s AwaitCertificateVerify xs t o = ⊥
+SOrigin s AwaitFinished xs t o = ⊥
+
+abbrev pub OutOrigin : (m : Machine) (xs : List Seg) → Track m xs → Out → Type 0
+OutOrigin (C c) xs t o = COrigin c c.phase xs t o
+OutOrigin (S s) xs t o = SOrigin s s.phase xs t o
+
+abbrev pub Sent : (m : Machine) (xs : List Seg) (f : Facts) → Matched m xs f → Out → Type 0
+Sent (C c) xs f h o = ClientSent h.0.2 o
+Sent (S s) xs f h o = ServerSent h.0.3 h.0.4 o
+
+-- With k true, also track outbound records. With k false this projects
+-- to the existing input theorem for any prefix, including one whose
+-- output history was not supplied by the caller.
+abbrev pub Tracking : Machine → List Seg → Bool → Out → Type 0
+Tracking m xs k o = (t : Track m xs) × (k ≡ true → OutOrigin m xs t o)
+
+abbrev pub SentMatch : Machine → List Seg → Bool → Out → Facts → Type 0
+SentMatch m xs k o f = (h : Matched m xs f) × (k ≡ true → Sent m xs f h o)
+
+abbrev pub OutStart : Conn → Machine → Type 0
+OutStart c m = sp_running c ≡ true → Tracking m [] true (output c)
+
+abbrev pub FlightAdvance : Machine → Machine → List Seg → List Action → List Action → Out → Out → Type 0
+FlightAdvance m n sg a b o p =
+    (k : Bool) (pre : List ℕ) (xs : List Seg) → Tracking m xs k (prepend pre o)
+    → Tracking n (xs ++ sg) k (prepend pre p) × (hcs a ≡ 0 → AllDone (SentMatch n (xs ++ sg) k (prepend pre p)) b)
+
+abbrev pub FlightGrowth : Machine → List ℕ → List ℕ → Machine → List ℕ → Bool → List Action → List Action → Out → Out → Type 0
+FlightGrowth m rs hc n rs' d a b o p =
+    (g : Grow m (mth m) rs hc (mth n) rs' d) × FlightAdvance m n g.0 a b o p
+
+abbrev pub MsgFlight : Machine → Machine → Option State → Option State → Bool → List ℕ → List Action → List Action
+    → Out → Out → Type 0
+MsgFlight m n r r' d msg a b o p =
+    FlightGrowth m [] msg n [] d a b o p × ((r' ≡ r) ⊎ ResetOk n r') × HStab m n × (mphase n ≡ Connected → d ≡ true)
+
+abbrev pub HsFlight : Machine → Option State → List ℕ → List ℕ → Machine → Option State → List ℕ → Bool
+    → List Action → List Action → Out → Out → Type 0
+HsFlight m r rs hc n r' rs' d a b o p =
+    ((r' ≡ r) ⊎ ResetOk n r') × FlightGrowth m rs hc n rs' d a b o p × HStab m n × (mphase n ≡ Connected → d ≡ true)
+
+abbrev pub FlightBytes : Conn → Machine → List ℕ → Conn → Machine → List ℕ → List ℕ → List Action → List Action → List ℕ → Type 0
+FlightBytes c m rs c' n rs' bytes a b paid =
+    (rr : List (List ℕ)) × (r' : Option State) × (hc : List ℕ)
+    × (cat rr ≡ bytes) × HsReads n c.read rr r' hc × (c'.read ≡ r')
+    × FlightGrowth m rs hc n rs' c'.complete a b (output c) (prepend paid (output c'))
+    × HStab m n × (mphase n ≡ Connected → c'.complete ≡ true)
+
+abbrev pub Flight : Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List ℕ → List Action → List Action → List ℕ → Type 0
+Flight c m rs c' n rs' k bytes a b paid =
+    sp_running c ≡ true → c.complete ≡ false → (mphase m ≡ Connected → ⊥) → sp_running c' ≡ true → sp_write_open c' ≡ true
+    → FlightBytes c m rs c' n rs' (take k bytes) a b paid
+
+abbrev pub paid : Event → Conn → List ℕ
+paid (ENetInput _) c = []
+paid ENetEof c = []
+paid (ENetWriteCompleted k) c = take k c.queue
+paid (EAppSend _) c = []
+paid EAppClose c = []
+
+abbrev pub EvFlight : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List Action → List Action → Type 0
+EvFlight ev c m rs c' n rs' k a b = Flight c m rs c' n rs' k (evbytes ev) a b (paid ev c)
+
+-- On a successful write completion the driver acknowledged exactly k
+-- bytes from the exposed prefix and the rest is still queued.
+abbrev pub Acks : Event → Conn → Out → Type 0
+Acks (ENetWriteCompleted k) c o =
+    (prepend (take k c.queue) o ≡ output c) × (k ≤ c.exposed) × (k ≤ length c.queue)
+Acks (ENetInput _) c o = ⊤
+Acks ENetEof c o = ⊤
+Acks (EAppSend _) c o = ⊤
+Acks EAppClose c o = ⊤

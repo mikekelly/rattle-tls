@@ -1,6 +1,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.tls_engine.specs use
+    Plain, COrigin, SOrigin, Tracking, SentMatch, Out, output, prepend, ClientFirst, ClientWait, ServerSent, ClientSent, SealsFour,
+    FlightAdvance, FlightGrowth, HsFlight, MsgFlight, Flight, paid
+from Rattle.tls_engine.specs.Lemmas.Wire use
+    flight-hold, flight-trace, flight-dispatch, flight-take, plain-accept, seal-accept, ccs-accept, seals-four, seals-prepend, completed-output
+from Rattle.rfc9846record.specs.Record use fresh
+from RattleGenerated.Prelude use ltb
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
 from native.List use elements, lengths, get_elem?, drop
 from Rattle.tls_hscrypto_spec.specs.Crypto use finished_message
@@ -64,7 +71,7 @@ from Rattle.tls_engine.crate.needs use server_message-returns-in-AwaitClientHell
 from Rattle.tls_engine.crate.needs use client_message-returns-in-AwaitServerHello-clause-wire-goal, client_message-returns-in-AwaitEncryptedExtensions-clause-wire-goal, client_message-returns-in-AwaitCertificate-clause-wire-goal, client_message-returns-in-AwaitCertificateVerify-clause-wire-goal, client_message-returns-in-AwaitFinished-clause-wire-goal
 from Rattle.tls_engine.specs use CTrack, STrack, Track, Matched, Advance, Growth, HsTrace, MsgTrace, Trace, client_at, server_at, server_flight
 from Rattle.tls_engine.specs.Lemmas.Wire use trace-wire, growth-hold, trace-dispatch, trace-take, no-completion
-from Rattle.tls_engine.crate.needs use impl-Engine-finish-returns-clause-preserves-goal, impl-Engine-dispatch-returns-in-Handshake-clause-wire-goal, impl-Engine-input-returns-clause-wire-goal, impl-Engine-on_message-returns-in-Go-clause-wire-goal
+from Rattle.tls_engine.crate.needs use impl-Engine-finish-returns-clause-sent-goal, impl-Engine-finish-returns-clause-preserves-goal, impl-Engine-dispatch-returns-in-Handshake-clause-wire-goal, impl-Engine-input-returns-clause-wire-goal, impl-Engine-on_message-returns-in-Go-clause-wire-goal
 from Rattle.tls_rec_spec.specs.Reassembly use is_empty as reasm_empty
 from Rattle.tls_engine.specs use MsgW, Grow, HStab, ResetOk, allof, rcvof, Seg, HsW, hscontent, mth, Wire, EvWire, dbytes
 from Rattle.tls_engine.crate.needs use impl-Engine-open-returns-clause-twin2-goal, impl-Engine-input-returns-then-dispatch-clause-wire-goal
@@ -73,7 +80,7 @@ from Rattle.tls_engine.specs.Lemmas.Wire use queue_close-shut, wire-dispatch, hs
 from Rattle.tls_rec_spec.specs.Lemmas.Stream use step-bytes
 from Rattle.tls_rec_spec.specs.Reassembly use step
 from native.List use take_of_length-le, take-nil
-from Rattle.tls_engine.crate.needs use impl-Engine-event-returns-in-AppSend-clause-wire-goal, impl-Engine-step-returns-clause-wire-goal
+from Rattle.tls_engine.crate.needs use impl-Engine-event-returns-in-NetEof-clause-wire-goal, impl-Engine-event-returns-in-NetWriteCompleted-clause-wire-goal, impl-Engine-event-returns-in-AppSend-clause-wire-goal, impl-Engine-step-returns-clause-wire-goal
 from Rattle.tls_engine_spec.specs.Conn use write_open
 from Rattle.tls_engine.types use ClientState, ServerState
 from RattleGenerated.Prelude use None, Option
@@ -748,6 +755,12 @@ impl-Engine-close-returns-clause-hist known = λ h.
     rw known.end-self (subst (λ x. AllDone (Pm known.args.self.old.m) x) (sym (ap (λ p. p.1) known.queue_close.ensures.value))
       (queue_close-acts (Pm known.args.self.old.m) known.args.self.old.conn  known.args.actions.old h))
 
+pub impl-Engine-finish-returns-clause-sent {𝓁} : impl-Engine-finish-returns-clause-sent-goal {𝓁}
+impl-Engine-finish-returns-clause-sent known = λ m xs k o h.
+    let p = SentMatch m xs k o in
+    subst (λ x. AllDone p x) (sym (ap (λ q. q.1) known.finish.ensures.value))
+      (finish-acts p known.args.self.old.conn known.args.actions.old h)
+
 pub impl-Engine-finish-returns-clause-preserves {𝓁} : impl-Engine-finish-returns-clause-preserves-goal {𝓁}
 impl-Engine-finish-returns-clause-preserves known = λ m xs h.
     let p = Matched m xs in
@@ -1378,13 +1391,14 @@ impl-Engine-input-records-preserved known =
         grind (ap.0, pv.5, append_assoc),
         λ r2. let a1 = ap.1 r2 in (grind (a1.0, rd), a1.1)),
      λ r. absurd (grind (I.8 r, run0)),
-     trace-dispatch known.args.self.old.conn known.args.self.old.m known.args.self.old.reasm
+     flight-dispatch known.args.self.old.conn known.args.self.old.m known.args.self.old.reasm
        known.records.self.conn known.records.self.m known.records.self.reasm
        known.borrow-open.new.conn known.borrow-open.new.m known.borrow-open.new.reasm
        known.borrow-dispatch-in-Record.new.conn known.borrow-dispatch-in-Record.new.m known.borrow-dispatch-in-Record.new.reasm
        known.args.b.now known.records.pos known.pos.result known.index.result.now known.open-item.result
        known.args.actions.old known.records.actions known.borrow-dispatch.new
-       I.11 I.3 run0 (grind (rest, rec, known.pos.is, take-add)) O.same O.done O.keep O.twin2 D.wmono D.wire (grind (I.2.1, I.3)))
+       I.11 I.3 run0 (grind (rest, rec, known.pos.is, take-add)) O.same O.done O.keep O.out O.twin2 D.wmono D.wire (grind (I.2.1, I.3)),
+     λ r w. I.12 run0 (grind (D.wmono r w, O.keep.1)))
 
 pub impl-Engine-step-returns-clause-admitted {𝓁} : impl-Engine-step-returns-clause-admitted-goal {𝓁}
 impl-Engine-step-returns-clause-admitted known =
@@ -1463,15 +1477,15 @@ server_message-returns-in-AwaitClientFinished-clause-hist known =
 
 pub msgw-c : (c c' : ClientState) → (r r' : Option State) → (d : Bool) → (msg : List ℕ)
     → c'.th ≡ c.th ++ msg → ((r' ≡ r) ⊎ ResetOk (C c') r') → HStab (C c) (C c') → (c'.phase ≡ Connected → d ≡ true)
-    → (a b : List Action) → Advance (C c) (C c') [ (true, msg) ] a b → MsgTrace (C c) (C c') r r' d msg a b
-msgw-c c c' r r' d msg e rs hs cn a b adv =
+    → (a b : List Action) (o p : Out) → FlightAdvance (C c) (C c') [ (true, msg) ] a b o p → MsgFlight (C c) (C c') r r' d msg a b o p
+msgw-c c c' r r' d msg e rs hs cn a b o p adv =
     ((([ (true, msg) ], grind (e, append-nil), grind (append-nil), ([], grind (append-nil), λ _. refl)), adv), rs, hs, cn)
 
 -- The client's Finished message: the server's Finished received, then the client's own.
 pub msgw-c2 : (c c' : ClientState) → (r r' : Option State) → (d : Bool) → (msg fin : List ℕ) → d ≡ true
-    → c'.th ≡ c.th ++ (msg ++ fin) → ((r' ≡ r) ⊎ ResetOk (C c') r') → HStab (C c) (C c') → (a b : List Action)
-    → Advance (C c) (C c') [ (true, msg), (false, fin) ] a b → MsgTrace (C c) (C c') r r' d msg a b
-msgw-c2 c c' r r' d msg fin dt e rs hs a b adv =
+    → c'.th ≡ c.th ++ (msg ++ fin) → ((r' ≡ r) ⊎ ResetOk (C c') r') → HStab (C c) (C c') → (a b : List Action) (o p : Out)
+    → FlightAdvance (C c) (C c') [ (true, msg), (false, fin) ] a b o p → MsgFlight (C c) (C c') r r' d msg a b o p
+msgw-c2 c c' r r' d msg fin dt e rs hs a b o p adv =
     ((([ (true, msg), (false, fin) ], grind (e, append-nil), grind (append-nil),
       (fin, grind (append-nil), λ f. absurd (grind (f, dt)))), adv), rs, hs, λ _. dt)
 
@@ -1484,11 +1498,12 @@ client_message-returns-in-AwaitServerHello-clause-wire known =
       (inr (rw known.end-c (inl (grind (known.end-conn, known.set_read.ensures.value, known.protection.ensures.value,
                                         known.protection-in-AwaitServerHello.ensures.value)))))
       (λ h e. absurd (grind (e, nh)), λ a e. rw known.end-c e) (rw known.end-c (λ x. absurd (grind (x))))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (rw (known.end-c, known.end-actions)
-        (λ xs tr.
-          let u : CTrack known.args.c.old AwaitServerHello xs =
-            subst (λ ph. CTrack known.args.c.old ph xs) known.in-AwaitServerHello.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : CTrack known.args.c.old ph xs) × (k ≡ true → COrigin known.args.c.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitServerHello.is tr in
+          let u = prev.0 in
           let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
           let parsed : parse_server_hello (drop 4 known.args.msg.now) ≡ Ok known.in-Ok.field-0 =
             grind (pb, known.parse_server_hello.ensures.value, known.in-Ok.is) in
@@ -1499,13 +1514,18 @@ client_message-returns-in-AwaitServerHello-clause-wire known =
            | inr r ↦
                let w = record r.0 { sh = known.args.msg.now; h = known.handshake_secrets-s.result } in
                let th1 : known.borrow-absorb.new ≡ t_sh w = grind (known.absorb.ensures.value, r.1) in
-               ((w, th1, r.2, r.3, refl,
+               (((w, th1, r.2, r.3, refl,
                 (r.4, known.in-Ok.field-0, parsed, known.in-Ok-client_accept_sh.field-0, acc,
                  grind (known.sh_selection.ensures.value, known.in-Ok-sh_selection.is, known.fields_of-sh.is),
                  grind (known.fields_of-sh.is),
                  known.in-Ok-client_finish.field-0, known.client_finish.ensures.value.0, known.client_finish.ensures.value.1,
                  grind (known.client_finish.ensures.value.3, known.in-Ok-client_finish.is),
-                 rw (← th1) known.handshake_secrets-s.ensures.value)), rw u refl)
+                 rw (← th1) known.handshake_secrets-s.ensures.value)), rw u refl),
+                λ on. let first = prev.1 on in
+                  (let eq : known.args.conn.new.queue ≡ known.args.conn.old.queue =
+                     grind (known.end-conn, known.set_read.ensures.value, known.fields_of-conn.is) in
+                   rw (← r.1, eq) first.0,
+                   grind (known.end-conn, known.protection-in-AwaitServerHello.ensures.value)))
            ],
            λ z. no-completion _ known.args.actions.old z)))
 
@@ -1514,11 +1534,12 @@ client_message-returns-in-AwaitEncryptedExtensions-clause-wire known =
     λ _ _. msgw-c known.args.c.old known.args.c.new known.args.conn.old.read known.args.conn.new.read known.args.conn.new.complete
       known.args.msg.now (rw known.end-c known.absorb-in-AwaitEncryptedExtensions.ensures.value)
       (inl (grind (known.end-conn))) (λ h e. rw known.end-c e, λ a e. rw known.end-c e) (rw known.end-c (λ x. absurd (grind (x))))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (rw (known.end-c, known.end-actions)
-        (λ xs tr.
-          let u : CTrack known.args.c.old AwaitEncryptedExtensions xs =
-            subst (λ ph. CTrack known.args.c.old ph xs) known.in-AwaitEncryptedExtensions.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : CTrack known.args.c.old ph xs) × (k ≡ true → COrigin known.args.c.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitEncryptedExtensions.is tr in
+          let u = prev.0 in
           let th1 : known.borrow-absorb-in-AwaitEncryptedExtensions.new ≡ known.args.c.old.th ++ known.args.msg.now =
             known.absorb-in-AwaitEncryptedExtensions.ensures.value in
           let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
@@ -1527,10 +1548,10 @@ client_message-returns-in-AwaitEncryptedExtensions-clause-wire known =
             grind (pb, known.parse_encrypted_extensions.ensures.value, known.in-Ok-parse_encrypted_extensions.is) in
           let acc : client_accept_ee exts ≡ Ok tt =
             grind (known.client_accept_ee.ensures.value, known.as_slice.ensures.value, known.in-Ok-client_accept_ee.is) in
-          ((let r = u.0 in
+          (((let r = u.0 in
             let w = record r.0 { ee = known.args.msg.now } in
             (w, grind (th1, r.1), r.2, r.3, r.4,
-             (r.5, exts, parsed, acc, grind (known.ee_alpn.ensures.value, known.in-Ok-ee_alpn.is, known.as_slice-in-AwaitEncryptedExtensions.ensures.value))), rw u.1 refl),
+             (r.5, exts, parsed, acc, grind (known.ee_alpn.ensures.value, known.in-Ok-ee_alpn.is, known.as_slice-in-AwaitEncryptedExtensions.ensures.value))), rw u.1 refl), λ on. rw known.end-conn (prev.1 on)),
            λ z. no-completion _ known.args.actions.old z)))
 
 pub client_message-returns-in-AwaitCertificate-clause-wire {𝓁} : client_message-returns-in-AwaitCertificate-clause-wire-goal {𝓁}
@@ -1538,11 +1559,12 @@ client_message-returns-in-AwaitCertificate-clause-wire known =
     λ _ _. msgw-c known.args.c.old known.args.c.new known.args.conn.old.read known.args.conn.new.read known.args.conn.new.complete
       known.args.msg.now (rw known.end-c known.absorb-in-AwaitCertificate.ensures.value)
       (inl (grind (known.end-conn))) (λ h e. rw known.end-c e, λ a e. rw known.end-c e) (rw known.end-c (λ x. absurd (grind (x))))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (rw (known.end-c, known.end-actions)
-        (λ xs tr.
-          let u : CTrack known.args.c.old AwaitCertificate xs =
-            subst (λ ph. CTrack known.args.c.old ph xs) known.in-AwaitCertificate.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : CTrack known.args.c.old ph xs) × (k ≡ true → COrigin known.args.c.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitCertificate.is tr in
+          let u = prev.0 in
           let th1 : known.borrow-absorb-in-AwaitCertificate.new ≡ known.args.c.old.th ++ known.args.msg.now =
             known.absorb-in-AwaitCertificate.ensures.value in
           let pb : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
@@ -1560,7 +1582,7 @@ client_message-returns-in-AwaitCertificate-clause-wire known =
             | inr ks ↦ absurd (grind (known.validate_peer.ensures.structural ks.0 ks.1, known.in-Ok-validate_peer.is))
             ] in
           let framed = known.validate_peer.ensures.signed none in
-          ((let r = u.0 in
+          (((let r = u.0 in
             let p = known.in-Ok-validate_peer.field-0 in
             let w = record r.0 { cert = known.args.msg.now; p = p; l1 = known.borrow-validate_peer.new.entries } in
             (w, grind (th1, r.1), refl, refl, r.4, refl,
@@ -1568,7 +1590,7 @@ client_message-returns-in-AwaitCertificate-clause-wire known =
               subst (λ l. Framed known.args.c.old.cfg.anchor chain known.args.c.old.cfg.expected l
                             known.borrow-validate_peer.new.entries (Ok p) LOG_LIMIT) r.2
                 (rw (← ex) (rw (← known.in-Ok-validate_peer.is) framed)),
-              grind (known.cert_scheme_of-cert_scheme.ensures.value, known.leaf_der.ensures.value))), rw u.1 refl),
+              grind (known.cert_scheme_of-cert_scheme.ensures.value, known.leaf_der.ensures.value))), rw u.1 refl), λ on. rw known.end-conn (prev.1 on)),
            λ z. no-completion _ known.args.actions.old z)))
 
 pub client_message-returns-in-AwaitCertificateVerify-clause-wire {𝓁} : client_message-returns-in-AwaitCertificateVerify-clause-wire-goal {𝓁}
@@ -1577,11 +1599,12 @@ client_message-returns-in-AwaitCertificateVerify-clause-wire known =
       known.args.msg.now
       (rw known.end-c (known.verify_server_cv.ensures.absorbed known.in-Ok-verify_server_cv.field-0 known.in-Ok-verify_server_cv.is))
       (inl (grind (known.end-conn))) (λ h e. rw known.end-c e, λ a e. rw known.end-c e) (rw known.end-c (λ x. absurd (grind (x))))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (rw (known.end-c, known.end-actions)
-        (λ xs tr.
-          let u : CTrack known.args.c.old AwaitCertificateVerify xs =
-            subst (λ ph. CTrack known.args.c.old ph xs) known.in-AwaitCertificateVerify.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : CTrack known.args.c.old ph xs) × (k ≡ true → COrigin known.args.c.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitCertificateVerify.is tr in
+          let u = prev.0 in
           let old = known.args.c.old.log.entries in
           let i = known.in-Ok-verify_server_cv.field-0 in
           let cases : (length old < LOG_LIMIT) ⊎ (LOG_LIMIT ≤ length old) = omega in
@@ -1594,7 +1617,7 @@ client_message-returns-in-AwaitCertificateVerify-clause-wire known =
                 let okt : rm.0 ≡ true = grind (rm.3, known.in-Ok-verify_server_cv.is) in
                 let pe : known.in-Some.field-0 ≡ r.0.p = some-inj (sym known.in-Some.is ∙ r.5) in
                 let pbc : drop 4 known.args.msg.now ≡ known.index-body.result.now = grind (known.index-body.ensures.value) in
-                ((w, grind (known.verify_server_cv.ensures.absorbed i known.in-Ok-verify_server_cv.is, r.1),
+                (((w, grind (known.verify_server_cv.ensures.absorbed i known.in-Ok-verify_server_cv.is, r.1),
                  grind (rm.1, okt, r.2, r.1, pe),
                  r.3, r.4, r.5,
                  grind (known.to_vec.ensures.value, known.leaf_public.ensures.value, pe),
@@ -1602,7 +1625,7 @@ client_message-returns-in-AwaitCertificateVerify-clause-wire known =
                   (known.in-Ok-parse_certificate_verify.field-0,
                    grind (pbc, known.parse_certificate_verify.ensures.value, known.in-Ok-parse_certificate_verify.is),
                    grind (known.client_accept_cv.ensures.value, known.in-Ok-client_accept_cv.is, known.from_bytes-signature.ensures.value)),
-                  grind (pbc, known.parse_certificate_verify.ensures.value, known.in-Ok-parse_certificate_verify.is, known.if-len-lt4.is))), rw u.1 refl)
+                  grind (pbc, known.parse_certificate_verify.ensures.value, known.in-Ok-parse_certificate_verify.is, known.if-len-lt4.is))), rw u.1 refl), λ on. rw known.end-conn (prev.1 on))
             ],
            λ z. no-completion _ known.args.actions.old z)))
 
@@ -1624,11 +1647,12 @@ client_message-returns-in-AwaitFinished-clause-wire known =
                                         known.protection-in-AwaitFinished.ensures.value,
                                         known.protection-in-AwaitFinished-2.ensures.value)))))
       (λ h e. rw known.end-c e, λ a e. absurd (grind (e, na)))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (unfold chist-done in rw (known.end-c, known.complete_client.ensures.value)
-        (λ xs tr.
-          let u : CTrack known.args.c.old AwaitFinished xs =
-            subst (λ ph. CTrack known.args.c.old ph xs) known.in-AwaitFinished.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : CTrack known.args.c.old ph xs) × (k ≡ true → COrigin known.args.c.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitFinished.is tr in
+          let u = prev.0 in
           let h = known.in-Some-hs.field-0 in
           let d = chist-done known.args.c.old u.0 h known.in-Some-hs.is known.args.msg.now known.finished_message-fin.result
                     known.app_secrets-app.result (known.verify_finished_message.ensures.accepted.0 known.in-Ok-verify_finished_message.is)
@@ -1636,17 +1660,26 @@ client_message-returns-in-AwaitFinished-clause-wire known =
                     (rw (← th1) known.app_secrets-app.ensures.value) in
           let al : known.copy.result ≡ known.args.c.old.alpn =
             grind (known.copy.ensures.value, known.as_slice-in-AwaitFinished-2.ensures.value) in
-          (tt, λ z. alldone-snoc _ _ _ (no-completion _ known.args.actions.old z)
-            ((refl, grind (known.copy-in-AwaitFinished.ensures.value, known.as_slice-in-AwaitFinished-3.ensures.value),
+          ((tt, λ _. tt), λ z. alldone-snoc _ _ _ (no-completion _ known.args.actions.old z)
+            (((refl, grind (known.copy-in-AwaitFinished.ensures.value, known.as_slice-in-AwaitFinished-3.ensures.value),
               d.0, known.args.c.old.private, grind (known.take-peer.ensures.value, d.6),
               [], grind (append-nil, th2, d.1, append_assoc), [], grind (append-nil, d.2), rw al d.8),
-             rw u.1 refl, refl, refl, u.0.4, refl, refl, refl))))
+             rw u.1 refl, refl, refl, u.0.4, refl, refl, refl),
+             λ on. let out = prev.1 on in
+               let w = fresh u.0.0.h.client_key u.0.0.h.client_iv in
+               let p = seal-accept known.args.conn.old known.borrow-accept.new known.finished_message-fin.result w
+                         (grind (known.accept.ensures.value, known.if-not-accept.is, known.as_slice-in-AwaitFinished.ensures.value)) out.1 in
+               (pre ++ known.args.conn.old.queue, out.0, p.0,
+                let eq : known.args.conn.new.queue ≡ known.borrow-accept.new.queue =
+                  grind (known.end-conn, known.set_read-in-AwaitFinished.ensures.value, known.fields_of-conn.is, known.fields_of-conn-2.is) in
+                rw eq (seals-prepend w p.0 known.args.conn.old.queue known.finished_message-fin.result known.borrow-accept.new.queue pre p.2),
+                grind (known.end-conn, known.set_read-in-AwaitFinished.ensures.value, known.protection-in-AwaitFinished.ensures.value))))))
 
 pub msgw-s : (s s' : ServerState) → (r r' : Option State) → (d : Bool) → (msg : List ℕ) (sg : List Seg)
     → s'.th ≡ s.th ++ allof sg → msg ≡ rcvof sg → ((r' ≡ r) ⊎ ResetOk (S s') r')
     → HStab (S s) (S s') → (s'.phase ≡ Connected → d ≡ true)
-    → (a b : List Action) → Advance (S s) (S s') sg a b → MsgTrace (S s) (S s') r r' d msg a b
-msgw-s s s' r r' d msg sg e rcv rs hs cn a b adv =
+    → (a b : List Action) (o p : Out) → FlightAdvance (S s) (S s') sg a b o p → MsgFlight (S s) (S s') r r' d msg a b o p
+msgw-s s s' r r' d msg sg e rcv rs hs cn a b o p adv =
     (((sg, e, grind (rcv, append-nil), tt), adv), rs, hs, cn)
 
 pub server_message-returns-in-AwaitClientHello-clause-wire {𝓁} : server_message-returns-in-AwaitClientHello-clause-wire-goal {𝓁}
@@ -1682,13 +1715,36 @@ server_message-returns-in-AwaitClientHello-clause-wire known =
                                         known.protection-in-AwaitClientHello.ensures.value,
                                         known.protection-in-AwaitClientHello-2.ensures.value)))))
       (λ h e. absurd (grind (e, ns)), λ x e. absurd (grind (e, na))) (rw known.end-s (λ x. absurd (grind (x))))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (unfold server_message-invariant_of-s-in-AwaitClientHello in rw (known.end-s, known.end-actions)
-        (λ xs tr.
-          let u : STrack known.args.s.old AwaitClientHello xs =
-            subst (λ ph. STrack known.args.s.old ph xs) known.in-AwaitClientHello.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : STrack known.args.s.old ph xs) × (k ≡ true → SOrigin known.args.s.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitClientHello.is tr in
+          let u = prev.0 in
           let h = (server_message-invariant_of-s-in-AwaitClientHello known.at-invariant_of-s-in-AwaitClientHello).shist in
-          ((h, rw u refl), λ z. no-completion _ known.args.actions.old z)))
+          (((h, rw u refl), λ on.
+            let empty = prev.1 on in
+            let nil : pre ≡ [] = is_nil pre (grind (empty.0, lengths)) in
+            let q : known.args.conn.old.queue ≡ [] = grind (empty.0, nil) in
+            let p = plain-accept known.args.conn.old known.borrow-accept.new 22 3 o.message
+                      (grind (known.accept.ensures.value, known.if-not-accept.is, known.as_slice-in-AwaitClientHello-7.ensures.value)) empty.1 in
+            let y = known.borrow-accept_ccs_if.new in
+            let z = known.borrow-accept_flight.new in
+            let sid = known.fields_of-sel.session_id in
+            let ccs = ccs-accept known.borrow-accept.new y (ltb 0 (length sid))
+                      (grind (known.accept_ccs_if.ensures.value, known.if-not-accept_ccs_if.is, known.len-in-AwaitClientHello.ensures.value)) p.1 in
+            let f = known.accept_flight.ensures.flight (grind (known.if-not-accept_flight.is))
+                        (fresh o.secrets.server_key o.secrets.server_iv) (grind (known.protection.ensures.value)) in
+            let qe : known.args.conn.new.queue ≡ z.queue =
+              grind (known.end-conn, known.set_read.ensures.value, known.fields_of-conn-2.is) in
+            let qi : y.queue ≡ known.fields_of-conn.queue = grind (known.fields_of-conn.is) in
+            (known.borrow-accept.new.queue, subst (λ q0. Plain 22 3 o.message q0 known.borrow-accept.new.queue) q p.0, y.queue, ccs,
+             f.0,
+             rw (nil, qe, qi,
+                 ← known.as_slice-in-AwaitClientHello-8.ensures.value, ← known.as_slice-in-AwaitClientHello-9.ensures.value,
+                 ← known.as_slice-in-AwaitClientHello-10.ensures.value, ← known.as_slice-in-AwaitClientHello-11.ensures.value) f.2,
+             grind (known.end-conn, known.set_read.ensures.value, known.protection-in-AwaitClientHello.ensures.value))),
+           λ z. no-completion _ known.args.actions.old z)))
 
 pub server_message-returns-in-AwaitClientFinished-clause-wire {𝓁} : server_message-returns-in-AwaitClientFinished-clause-wire-goal {𝓁}
 server_message-returns-in-AwaitClientFinished-clause-wire known =
@@ -1701,11 +1757,12 @@ server_message-returns-in-AwaitClientFinished-clause-wire known =
          (grind (known.end-conn, known.set_read-in-AwaitClientFinished.ensures.value,
                  known.protection-in-AwaitClientFinished.ensures.value))))))
       (λ h e. rw known.end-s e, λ x e. rw known.end-s e) (λ _. grind (known.end-conn))
-      known.args.actions.old known.args.actions.new
+      known.args.actions.old known.args.actions.new (output known.args.conn.old) (output known.args.conn.new)
       (rw (known.end-s, known.complete_server.ensures.value)
-        (λ xs tr.
-          let u : STrack known.args.s.old AwaitClientFinished xs =
-            subst (λ ph. STrack known.args.s.old ph xs) known.in-AwaitClientFinished.is tr in
+        (λ k pre xs tr.
+          let prev = subst (λ ph. (x : STrack known.args.s.old ph xs) × (k ≡ true → SOrigin known.args.s.old ph xs x (prepend pre (output known.args.conn.old))))
+                       known.in-AwaitClientFinished.is tr in
+          let u = prev.0 in
           let r = u.0 in
           let w = record r.0 { cfin = known.args.msg.now } in
           let h = known.in-Some-secrets.field-0 in
@@ -1715,10 +1772,14 @@ server_message-returns-in-AwaitClientFinished-clause-wire known =
             grind (known.copy-in-AwaitClientFinished.ensures.value, known.as_slice-in-AwaitClientFinished-2.ensures.value) in
           let al : known.copy.result ≡ known.args.s.old.alpn =
             grind (known.copy.ensures.value, known.as_slice-in-AwaitClientFinished.ensures.value) in
-          (tt, λ z. alldone-snoc _ _ _ (no-completion _ known.args.actions.old z)
-            ((refl, r.3, refl, w, known.args.s.old.session_id, [], grind (th1, r.1, append-nil), [], grind (r.2, append-nil),
+          ((tt, λ _. tt), λ z. alldone-snoc _ _ _ (no-completion _ known.args.actions.old z)
+            (((refl, r.3, refl, w, known.args.s.old.session_id, [], grind (th1, r.1, append-nil), [], grind (r.2, append-nil),
               rw (sn, al) r.6, rw (← hw, ← r.1) d4, refl),
-             rw u.1 refl, refl, refl, r.4, r.5, refl))))
+             rw u.1 refl, refl, refl, r.4, r.5, refl),
+             λ on.
+               let eq : output known.args.conn.new ≡ output known.args.conn.old =
+                 grind (known.end-conn, known.set_read-in-AwaitClientFinished.ensures.value, known.fields_of-conn.is) in
+               subst (λ o. ServerSent w known.args.s.old.session_id (prepend pre o)) (sym eq) (prev.1 on)))))
 
 pub impl-Engine-message-returns-clause-wire {𝓁} : impl-Engine-message-returns-clause-wire-goal {𝓁}
 impl-Engine-message-returns-clause-wire known =
@@ -1771,20 +1832,22 @@ impl-Engine-handshake-messages-preserved known =
      λ acn aph.
        let W = I.14 acn aph in
        let ci : known.messages.self.conn.complete ≡ false = grind (I.11, acn) in
-       let Wf : HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
-                  known.messages.self.m known.messages.self.conn.read known.messages.self.reasm false known.args.actions.old known.messages.actions =
-         subst (λ d. HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
-                       known.messages.self.m known.messages.self.conn.read known.messages.self.reasm d known.args.actions.old known.messages.actions) ci W in
+       let Wf : HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
+                  known.messages.self.m known.messages.self.conn.read known.messages.self.reasm false known.args.actions.old known.messages.actions (output known.args.self.old.conn) (output known.messages.self.conn) =
+         subst (λ d. HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
+                       known.messages.self.m known.messages.self.conn.read known.messages.self.reasm d known.args.actions.old known.messages.actions (output known.args.self.old.conn) (output known.messages.self.conn)) ci W in
        let pci : mphase known.messages.self.m ≡ Connected → ⊥ = λ e. absurd (grind (W.3 e, ci)) in
        let G = M.wire known.if-on_message.is pci in
-       let H = trace-take known.args.self.old.m known.messages.self.m known.borrow-on_message-2.new.m
+       let H = flight-take known.args.self.old.m known.messages.self.m known.borrow-on_message-2.new.m
                  known.args.self.old.conn.read known.messages.self.conn.read known.borrow-on_message-2.new.conn.read
                  known.args.self.old.reasm known.messages.self.reasm known.borrow-on_message-2.new.reasm known.args.f.now (dbytes dn)
                  known.messages.i k known.borrow-on_message-2.new.conn.complete
-              known.args.actions.old known.messages.actions known.borrow-on_message.new Wf eb G (grind (I.5.1, I.11)) in
-       subst (λ n. HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take n known.args.f.now)
+              known.args.actions.old known.messages.actions known.borrow-on_message.new
+              (output known.args.self.old.conn) (output known.messages.self.conn) (output known.borrow-on_message-2.new.conn) Wf eb G (grind (I.5.1, I.11)) in
+       subst (λ n. HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take n known.args.f.now)
                      known.borrow-on_message-2.new.m known.borrow-on_message-2.new.conn.read known.borrow-on_message-2.new.reasm
-                     known.borrow-on_message-2.new.conn.complete known.args.actions.old known.borrow-on_message.new) (sym known.i.is) H,
+                     known.borrow-on_message-2.new.conn.complete known.args.actions.old known.borrow-on_message.new
+                     (output known.args.self.old.conn) (output known.borrow-on_message-2.new.conn)) (sym known.i.is) H,
      grind (M.keep.1 known.if-on_message.is, I.15))
 
 -- The message that completed the handshake ended the record: the whole of f.
@@ -1802,25 +1865,27 @@ impl-Engine-handshake-returns-then-complete-clause-wire known =
       grind (sb, dbytes-bytes dn, M.keep.0, known.index.ensures.value) in
     let W = I.14 acn aph in
     let ci : known.messages.self.conn.complete ≡ false = grind (I.11, acn) in
-    let Wf : HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
-               known.messages.self.m known.messages.self.conn.read known.messages.self.reasm false known.args.actions.old known.messages.actions =
-      subst (λ d. HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
-                    known.messages.self.m known.messages.self.conn.read known.messages.self.reasm d known.args.actions.old known.messages.actions) ci W in
+    let Wf : HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
+               known.messages.self.m known.messages.self.conn.read known.messages.self.reasm false known.args.actions.old known.messages.actions (output known.args.self.old.conn) (output known.messages.self.conn) =
+      subst (λ d. HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm (take known.messages.i known.args.f.now)
+                    known.messages.self.m known.messages.self.conn.read known.messages.self.reasm d known.args.actions.old known.messages.actions (output known.args.self.old.conn) (output known.messages.self.conn)) ci W in
     let pci : mphase known.messages.self.m ≡ Connected → ⊥ = λ e. absurd (grind (W.3 e, ci)) in
     let G = M.wire known.if-on_message.is pci in
-    let H = trace-take known.args.self.old.m known.messages.self.m known.borrow-on_message-2.new.m
+    let H = flight-take known.args.self.old.m known.messages.self.m known.borrow-on_message-2.new.m
               known.args.self.old.conn.read known.messages.self.conn.read known.borrow-on_message-2.new.conn.read
               known.args.self.old.reasm known.messages.self.reasm known.borrow-on_message-2.new.reasm known.args.f.now (dbytes dn)
               known.messages.i k known.borrow-on_message-2.new.conn.complete
-              known.args.actions.old known.messages.actions known.borrow-on_message.new Wf eb G (grind (I.5.1, I.11)) in
+              known.args.actions.old known.messages.actions known.borrow-on_message.new
+              (output known.args.self.old.conn) (output known.messages.self.conn) (output known.borrow-on_message-2.new.conn) Wf eb G (grind (I.5.1, I.11)) in
     let cn : known.borrow-on_message-2.new.conn.complete ≡ true = grind (known.if-complete.is) in
     let ie : known.messages.i + k ≡ length known.args.f.now = grind (M.atend ci cn, known.i.is) in
     let whole : take (known.messages.i + k) known.args.f.now ≡ known.args.f.now =
       take_of_length-le known.args.f.now (omega only (ie)) in
     rw (known.end-self, known.end-actions)
-      (subst (λ l. HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm l
+      (subst (λ l. HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm l
                      known.borrow-on_message-2.new.m known.borrow-on_message-2.new.conn.read known.borrow-on_message-2.new.reasm
-                     known.borrow-on_message-2.new.conn.complete known.args.actions.old known.borrow-on_message.new) whole H)
+                     known.borrow-on_message-2.new.conn.complete known.args.actions.old known.borrow-on_message.new
+                     (output known.args.self.old.conn) (output known.borrow-on_message-2.new.conn)) whole H)
 
 -- The loop ran out of content: all of f was taken.
 pub impl-Engine-handshake-returns-clause-wire {𝓁} : impl-Engine-handshake-returns-clause-wire-goal {𝓁}
@@ -1830,9 +1895,10 @@ impl-Engine-handshake-returns-clause-wire known =
     let W = I.14 acn aph in
     let ge : length known.args.f.now ≤ known.messages.i = grind (known.messages-test.is, known.len.ensures.value) in
     rw (known.end-self, known.end-actions)
-      (subst (λ l. HsTrace known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm l
+      (subst (λ l. HsFlight known.args.self.old.m known.args.self.old.conn.read known.args.self.old.reasm l
                      known.messages.self.m known.messages.self.conn.read known.messages.self.reasm
-                     known.messages.self.conn.complete known.args.actions.old known.messages.actions) (take_of_length-le known.args.f.now ge) W)
+                     known.messages.self.conn.complete known.args.actions.old known.messages.actions
+                     (output known.args.self.old.conn) (output known.messages.self.conn)) (take_of_length-le known.args.f.now ge) W)
 
 pub impl-Engine-input-returns-then-dispatch-clause-wire {𝓁} : impl-Engine-input-returns-then-dispatch-clause-wire-goal {𝓁}
 impl-Engine-input-returns-then-dispatch-clause-wire known =
@@ -1843,13 +1909,13 @@ impl-Engine-input-returns-then-dispatch-clause-wire known =
     let rest : known.index-rest.result.now ≡ drop known.records.pos known.args.b.now = grind (known.index-rest.ensures.value) in
     let rec : known.index.result.now ≡ take known.in-Record.field-0 known.index-rest.result.now = grind (known.index.ensures.value) in
     rw (known.end-self, known.end-actions)
-      (trace-dispatch known.args.self.old.conn known.args.self.old.m known.args.self.old.reasm
+      (flight-dispatch known.args.self.old.conn known.args.self.old.m known.args.self.old.reasm
        known.records.self.conn known.records.self.m known.records.self.reasm
        known.borrow-open.new.conn known.borrow-open.new.m known.borrow-open.new.reasm
        known.borrow-dispatch-in-Record.new.conn known.borrow-dispatch-in-Record.new.m known.borrow-dispatch-in-Record.new.reasm
        known.args.b.now known.records.pos known.pos.result known.index.result.now known.open-item.result
        known.args.actions.old known.records.actions known.borrow-dispatch.new
-       I.11 I.3 run0 (grind (rest, rec, known.pos.is, take-add)) O.same O.done O.keep O.twin2 D.wmono D.wire (grind (I.2.1, I.3)))
+       I.11 I.3 run0 (grind (rest, rec, known.pos.is, take-add)) O.same O.done O.keep O.out O.twin2 D.wmono D.wire (grind (I.2.1, I.3)))
 
 -- Even if AppSend consumes application bytes, the event supplies no network bytes.
 pub impl-Engine-event-returns-in-AppSend-clause-wire {𝓁} : impl-Engine-event-returns-in-AppSend-clause-wire-goal {𝓁}
@@ -1859,10 +1925,48 @@ impl-Engine-event-returns-in-AppSend-clause-wire known =
     let r = known.args.self.old.conn.read in
     let rs = known.args.self.old.reasm in
     let sent = known.send.ensures in
+    let oq : known.args.self.new.conn.queue ≡ known.args.self.old.conn.queue = ap (λ p. p.0) (sent.out aph) in
+    let ow : known.args.self.new.conn.write ≡ known.args.self.old.conn.write = ap (λ p. p.1) (sent.out aph) in
     ([], r, [], rw known.in-AppSend.is (sym (take-nil known.send.result)), (refl, refl),
      sent.quietd.2 run2,
-     rw (sent.quietd.1, sent.keep) (growth-hold m rs [] rs known.args.self.new.conn.complete
-        known.args.actions.old known.args.actions.new (append-nil rs) (grind (sent.once.1, sent.kept))),
+     rw (known.in-AppSend.is, sent.quietd.1, sent.keep, oq, ow) (flight-hold m rs [] rs known.args.self.new.conn.complete
+        known.args.actions.old known.args.actions.new (output known.args.self.old.conn) (append-nil rs) (grind (sent.once.1, sent.kept))),
+     rw sent.quietd.1 (hstab-refl m),
+     λ ph. absurd (aph (grind (sent.quietd.1, ph))))
+
+pub impl-Engine-event-returns-in-NetWriteCompleted-clause-wire {𝓁} : impl-Engine-event-returns-in-NetWriteCompleted-clause-wire-goal {𝓁}
+impl-Engine-event-returns-in-NetWriteCompleted-clause-wire known =
+    λ run0 _ aph run2 wo.
+    let m = known.args.self.old.m in
+    let r = known.args.self.old.conn.read in
+    let rs = known.args.self.old.reasm in
+    let sent = known.completed.ensures in
+    let eq = (sent.out run0 run2).0 in
+    ([], r, [], refl, (refl, refl),
+     sent.quietd.2 run2,
+     rw (known.in-NetWriteCompleted.is, sent.quietd.1, sent.keep)
+       (subst (λ o. FlightGrowth m rs [] m rs known.args.self.new.conn.complete known.args.actions.old known.args.actions.new
+                     (output known.args.self.old.conn) o) (sym eq)
+         (flight-hold m rs [] rs known.args.self.new.conn.complete
+        known.args.actions.old known.args.actions.new (output known.args.self.old.conn) (append-nil rs) (grind (sent.once.1, sent.kept)))),
+     rw sent.quietd.1 (hstab-refl m),
+     λ ph. absurd (aph (grind (sent.quietd.1, ph))))
+
+pub impl-Engine-event-returns-in-NetEof-clause-wire {𝓁} : impl-Engine-event-returns-in-NetEof-clause-wire-goal {𝓁}
+impl-Engine-event-returns-in-NetEof-clause-wire known =
+    λ run0 _ aph run2 wo.
+    let m = known.args.self.old.m in
+    let r = known.args.self.old.conn.read in
+    let rs = known.args.self.old.reasm in
+    let sent = known.eof.ensures in
+    let eq = sent.out run2 wo in
+    ([], r, [], refl, (refl, refl),
+     sent.quietd.2 run2,
+     rw (known.in-NetEof.is, sent.quietd.1, sent.keep)
+       (subst (λ o. FlightGrowth m rs [] m rs known.args.self.new.conn.complete known.args.actions.old known.args.actions.new
+                     (output known.args.self.old.conn) o) (sym eq)
+         (flight-hold m rs [] rs known.args.self.new.conn.complete
+        known.args.actions.old known.args.actions.new (output known.args.self.old.conn) (append-nil rs) (grind (sent.once.1, sent.kept)))),
      rw sent.quietd.1 (hstab-refl m),
      λ ph. absurd (aph (grind (sent.quietd.1, ph))))
 
@@ -1886,10 +1990,10 @@ impl-Engine-step-returns-clause-wire known =
         let ce : known.borrow-end.new.conn.complete ≡ known.borrow-event-2.new.conn.complete =
           grind (en.once, fi.wmono.1) in
         (W.0, W.1, W.2, W.3, rw (me, ← ci) W.4, grind (en.once, f.0, W.5),
-         rw (← mi, ← st.keep, me, re, ce)
-           (W.6.0, λ xs t.
-             let q = W.6.1 xs t in
-             (q.0, λ _. fi.preserves known.borrow-event-2.new.m (xs ++ W.6.0.0) (q.1 st.once.1))),
+         rw (← mi, ← st.keep, me, re, ce, ← ci, en.once, (fi.keepq rf).0, (fi.keepq rf).1)
+           (W.6.0, λ k pre xs t.
+             let q = W.6.1 k pre xs t in
+             (q.0, λ _. fi.sent known.borrow-event-2.new.m (xs ++ W.6.0.0) k (prepend pre (prepend (paid known.args.ev known.borrow-start.new.conn) (output known.borrow-event-2.new.conn))) (q.1 st.once.1))),
          rw (← mi, me) W.7,
          rw (me, ce) W.8))
 
@@ -1908,12 +2012,12 @@ impl-Engine-input-returns-clause-wire known =
       (λ r cp nc r2 op.
         let w = known.records.invariant.11 r cp nc r2 op in
         (w.0, w.1, w.2, w.3, w.4, w.5,
-         (w.6.0, λ xs t.
-            let u = w.6.1 xs t in
+         (w.6.0, λ k pre xs t.
+            let u = w.6.1 k pre xs t in
             (u.0, λ z. alldone-snoc _ _ NeedInput (u.1 z) tt)), w.7, w.8))
 
 pub empty-reasm : (xs : List ℕ) → reasm_empty xs ≡ true → xs ≡ []
 empty-reasm [] h = refl
 empty-reasm (_ ∷ _) h = absurd (cc h)
 
-pub ruleset default_tactic = (with_elements, growth-hold, trace-wire, empty-reasm, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, app_send-sealed, queue_close-shut)
+pub ruleset default_tactic = (with_elements, flight-hold, flight-trace, trace-wire, completed-output, empty-reasm, elements, lengths, append-nil, append_assoc, alldone-top, extends-refl, alldone-snoc, alldone-ext, extends-trans, hcs-app, apps-app, once-refl, once-trans, accept-complete, app_send-complete, ccs-complete, apporder-trans, apporder-refl, fails-app, appdata-app, accept-status, accept_alert-status, finish-fails, failop-refl, acct-refl, vkeep-refl, vtime-refl, vkeep-vtime, vkeep-trans, vtime-trans, accept-read, open_step-keeps, fail-appdata, queue_close-appdata, accept_alert-read, queue_close-read, app_send-sealed, queue_close-shut)

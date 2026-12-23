@@ -1,6 +1,18 @@
 -- R-TLS-HIST's wire link (specs/Lib.antt, `Wire`): the transcript before completion grows by
 -- exactly the handshake content of the records consumed. Lemmas that cite no goal.
 
+from Rattle.tls_engine.specs use Sent, Extends, CFacts2, SFacts2
+from Rattle.tls_engine.specs.Lemmas.Run use extends-refl, extends-trans
+from Rattle.tls_engine.specs use
+    Plain, Seals, SealsFour, Out, output, prepend, ClientFirst, ClientWait, ClientSent, ServerSent, OutStart,
+    Tracking, SentMatch, FlightAdvance, FlightGrowth, MsgFlight, HsFlight, FlightBytes, Flight, paid, EvFlight
+from Rattle.tls_engine_spec.specs.Conn use accept, seal_all, MAX_FRAGMENT
+from Rattle.rfc9846record.specs.Record use fragments
+from Rattle.tls_engine_spec.specs.Lemmas.Keys use opt-cases
+from Rattle.tls_engine.specs.Lemmas.Run use alldone-map
+from native.List use take-append-drop
+from Rattle.tls_engine_spec.specs.Conn use completed as wrote
+from RattleGenerated.Prelude use ◌≤◌
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr, ⊤, length, cond, ◌+◌
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from std.List use append_assoc, append-nil
@@ -483,3 +495,332 @@ handshake-run c m ss cf mf rsf h run cp plain init done =
     let e : p.2 ≡ rcvof sg = p.6.0.2 ∙ ap (λ l. rcvof sg ++ l) rs ∙ append-nil (rcvof sg) in
     (p.0, sg, p.3, rw (← plain, p.5, ← e) p.4, p.6.0.1, (p.6.1 [] (initial-track m init)).1 refl, rs,
      trace-count c m [] ss cf mf rsf h cp done)
+
+-- Match the queue and epochs of successful calls to accept, without
+-- assuming a bound on the number of records that a message occupies.
+
+pub plain-accept : (c d : Conn) (t minor : ℕ) (msg : List ℕ)
+    → (d, true) ≡ accept c t minor msg → c.write ≡ None → Plain t minor msg c.queue d.queue × (d.write ≡ None)
+plain-accept c d t minor msg e w =
+    elim (opt-cases (fragments msg MAX_FRAGMENT)) [
+      inl n ↦ absurd (grind (n, e))
+    | inr ps ↦ ((ps.0, ps.1, grind (w, e, ps.1)), grind (w, e, ps.1))
+    ]
+
+pub seal-accept : (c d : Conn) (msg : List ℕ) (w : State)
+    → (d, true) ≡ accept c 22 3 msg → c.write ≡ Some w
+    → (v : State) × (d.write ≡ Some v) × Seals w c.queue msg v d.queue
+seal-accept c d msg w e we =
+    elim (opt-cases (fragments msg MAX_FRAGMENT)) [
+      inl n ↦ absurd (grind (n, e))
+    | inr ps ↦ elim (opt-cases (seal_all w 22 ps.0 []).1) [
+        inl n ↦ absurd (grind (e, we, ps.1, n))
+      | inr x ↦ ((seal_all w 22 ps.0 []).0, grind (e, we, ps.1, x.1),
+                  (ps.0, ps.1, x.0, grind (x.1), grind (e, we, ps.1, x.1)))
+      ]
+    ]
+
+pub ccs-accept : (c d : Conn) (b : Bool)
+    → (d, true) ≡ cond b (accept c 20 3 [ 1 ]) (c, true) → c.write ≡ None
+    → elim b as (λ _. Type 0) [ true ↦ Plain 20 3 [ 1 ] c.queue d.queue | false ↦ d.queue ≡ c.queue ]
+ccs-accept c d true e w = (plain-accept c d 20 3 [ 1 ] e w).0
+ccs-accept c d false e w = grind (e)
+
+pub seals-four : (c a b d e : Conn) (ee cert cv fin : List ℕ)
+    → (a, true) ≡ accept c 22 3 ee → (b, true) ≡ accept a 22 3 cert
+    → (d, true) ≡ accept b 22 3 cv → (e, true) ≡ accept d 22 3 fin
+    → (w : State) → c.write ≡ Some w → (v : State) × (e.write ≡ Some v) × SealsFour w c.queue ee cert cv fin v e.queue
+seals-four c a b d e ee cert cv fin ha hb hd he w we =
+    let x = seal-accept c a ee w ha we in
+    let y = seal-accept a b cert x.0 hb x.1 in
+    let z = seal-accept b d cv y.0 hd y.1 in
+    let u = seal-accept d e fin z.0 he z.1 in
+    (u.0, u.1, (x.0, a.queue, x.2, y.0, b.queue, y.2, z.0, d.queue, z.2, u.2))
+
+pub seals-prepend : (w v : State) (q b r pre : List ℕ) → Seals w q b v r → Seals w (pre ++ q) b v (pre ++ r)
+seals-prepend w v q b r pre h = (h.0, h.1, h.2, h.3, grind (h.4, append_assoc))
+
+pub flight-advance : (m n : Machine) (sg : List Seg) (a b : List Action) (o p : Out)
+    → FlightAdvance m n sg a b o p → Advance m n sg a b
+flight-advance m n sg a b o p f xs tr =
+    let h = f false [] xs (tr, λ e. absurd (cc e)) in
+    (h.0.0, λ z. alldone-map (SentMatch n (xs ++ sg) false (prepend [] p)) (Matched n (xs ++ sg))
+                    (λ _ t. t.0) b (h.1 z))
+
+-- Projection to every previous input relation. No premise about
+-- the output queue is required by these projections.
+pub msgflight-trace : (m n : Machine) (r s : Option State) (d : Bool) (x : List ℕ)
+    (a b : List Action) (o p : Out) → MsgFlight m n r s d x a b o p → MsgTrace m n r s d x a b
+msgflight-trace m n r s d x a b o p h =
+    ((h.0.0, flight-advance m n h.0.0.0 a b o p h.0.1), h.1, h.2, h.3)
+
+pub hsflight-trace : (m : Machine) (r : Option State) (rs x : List ℕ) (n : Machine) (s : Option State)
+    (rs' : List ℕ) (d : Bool) (a b : List Action) (o p : Out)
+    → HsFlight m r rs x n s rs' d a b o p → HsTrace m r rs x n s rs' d a b
+hsflight-trace m r rs x n s rs' d a b o p h =
+    (h.0, (h.1.0, flight-advance m n h.1.0.0 a b o p h.1.1), h.2, h.3)
+
+pub flight-input : (c : Conn) (m : Machine) (rs : List ℕ) (c' : Conn) (n : Machine) (rs' : List ℕ)
+    (k : ℕ) (bytes : List ℕ) (a b : List Action) (pre : List ℕ)
+    → Flight c m rs c' n rs' k bytes a b pre → Trace c m rs c' n rs' k bytes a b
+flight-input c m rs c' n rs' k bytes a b pre h r cp nc r' op =
+    let w = h r cp nc r' op in
+    (w.0, w.1, w.2, w.3, w.4, w.5,
+     (w.6.0, flight-advance m n w.6.0.0 a b (output c) (prepend pre (output c')) w.6.1), w.7, w.8)
+
+pub flight-trace : (ev : Event) (c : Conn) (m : Machine) (rs : List ℕ) (c' : Conn) (n : Machine) (rs' : List ℕ)
+    (k : ℕ) (a b : List Action) → EvFlight ev c m rs c' n rs' k a b → EvTrace ev c m rs c' n rs' k a b
+flight-trace ev c m rs c' n rs' k a b =
+    flight-input c m rs c' n rs' k (evbytes ev) a b (paid ev c)
+
+pub flight-hold : (m : Machine) (rs c rs' : List ℕ) (d : Bool) (a b : List Action) (o : Out)
+    → rs ++ c ≡ rs' → hcs b ≡ hcs a → FlightGrowth m rs c m rs' d a b o o
+unfolding grow-hold
+flight-hold (C x) rs c rs' d a b o e u =
+    (grow-hold (C x) rs c rs' d e, λ k pre xs h. (rw append-nil h, λ z. no-completion _ b (u ∙ z)))
+flight-hold (S x) rs c rs' d a b o e u =
+    (grow-hold (S x) rs c rs' d e, λ k pre xs h. (rw append-nil h, λ z. no-completion _ b (u ∙ z)))
+
+pub flight-shift : (m n : Machine) (msg rs c rs' : List ℕ) (d : Bool) (a b : List Action) (o p : Out)
+    → FlightGrowth m [] msg n [] d a b o p → rs ++ c ≡ msg ++ rs' → FlightGrowth m rs c n rs' d a b o p
+unfolding grow-shift
+flight-shift m n msg rs c rs' d a b o p g e =
+    (grow-shift m (mth m) msg (mth n) rs c rs' d g.0 e, g.1)
+
+pub flight-advance-trans : (m i n : Machine) (xs ys : List Seg) (a b c : List Action) (o u v : Out)
+    → FlightAdvance m i xs a b o u → FlightAdvance i n ys b c u v
+    → (hcs a ≡ 0 → hcs b ≡ 0) → FlightAdvance m n (xs ++ ys) a c o v
+flight-advance-trans m i n xs ys a b c o u v p q zeroes k paid pre t =
+    let r = q k paid (pre ++ xs) (p k paid pre t).0 in
+    rw (← append_assoc pre xs ys) (r.0, λ z. r.1 (zeroes z))
+
+pub flight-trans : (m i n : Machine) (r x s y t : List ℕ) (d : Bool) (a b c : List Action) (o u v : Out)
+    → HStab m i → FlightGrowth m r x i s false a b o u → FlightGrowth i s y n t d b c u v
+    → (hcs a ≡ 0 → hcs b ≡ 0) → FlightGrowth m r (x ++ y) n t d a c o v
+unfolding grow-trans
+flight-trans (C m) (C i) n r x s y t d a b c o u v hs g h z =
+    (grow-trans (C m) (C i) m.th r x i.th s y (mth n) t d hs g.0 h.0,
+     flight-advance-trans (C m) (C i) n g.0.0 h.0.0 a b c o u v g.1 h.1 z)
+flight-trans (C m) (S i) n r x s y t d a b c o u v hs g h z = absurd hs
+flight-trans (S m) (C i) n r x s y t d a b c o u v hs g h z = absurd hs
+flight-trans (S m) (S i) n r x s y t d a b c o u v hs g h z =
+    (grow-trans (S m) (S i) m.th r x i.th s y (mth n) t d hs g.0 h.0,
+     flight-advance-trans (S m) (S i) n g.0.0 h.0.0 a b c o u v g.1 h.1 z)
+
+-- Thread the same output through reassembly and record opening.
+pub flight-take : (m0 mi mj : Machine) (r0 ri rj : Option State) (rs0 rsi rsj f b : List ℕ) (i k : ℕ) (dj : Bool)
+    (a ai aj : List Action) (o u v : Out)
+    → HsFlight m0 r0 rs0 (take i f) mi ri rsi false a ai o u → b ++ rsj ≡ rsi ++ take k (drop i f)
+    → MsgFlight mi mj ri rj dj b ai aj u v → hcs ai ≡ hcs a
+    → HsFlight m0 r0 rs0 (take (i + k) f) mj rj rsj dj a aj o v
+flight-take m0 mi mj r0 ri rj rs0 rsi rsj f b i k dj a ai aj o u v w e g z =
+    let h = hsw-take m0 mi mj r0 ri rj rs0 rsi rsj f b i k dj
+              (w.0, w.1.0, w.2, w.3) e (g.0.0, g.1, g.2, g.3) in
+    (h.0, subst (λ c. FlightGrowth m0 rs0 c mj rsj dj a aj o v) (sym (take-add i k f))
+           (flight-trans m0 mi mj rs0 (take i f) rsi (take k (drop i f)) rsj dj a ai aj o u v w.2 w.1
+              (flight-shift mi mj b rsi (take k (drop i f)) rsj dj ai aj u v g.0 (sym e)) (λ x. z ∙ x)),
+     h.2, h.3)
+
+-- The same record split and key changes as wire-dispatch. In addition
+-- the growth proof carries forward the exact segments and their history.
+pub flight-dispatch : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (co : Conn) (mo : Machine) (rso : List ℕ)
+    (cj : Conn) (mj : Machine) (rsj b : List ℕ) (i j : ℕ) (x : List ℕ) (it : RItem)
+    (a ai aj : List Action)
+    → Flight c0 m0 rs0 ci mi rsi i b a ai [] → ci.complete ≡ c0.complete → running ci ≡ true
+    → take j b ≡ take i b ++ x → mo ≡ mi → co.complete ≡ ci.complete
+    → (rso ≡ rsi) × (co.wside ≡ ci.wside) → output co ≡ output ci → Opened mi ci.read x co.read it
+    → (running cj ≡ true → write_open cj ≡ true → write_open co ≡ true)
+    → (co.complete ≡ false → (mphase mo ≡ Connected → ⊥) → running cj ≡ true → write_open cj ≡ true
+       → HsFlight mo co.read rso (hscontent it) mj cj.read rsj cj.complete ai aj (output co) (output cj))
+    → hcs ai ≡ hcs a
+    → Flight c0 m0 rs0 cj mj rsj j b a aj []
+flight-dispatch c0 m0 rs0 ci mi rsi co mo rso cj mj rsj b i j x it a ai aj prev same live took em ec keep out T mono dispatch z =
+    λ arun acn aph run2 wo2.
+    let wo1 : write_open ci ≡ true = grind (mono run2 wo2, keep.1) in
+    let W = prev arun acn aph live wo1 in
+    let cp : ci.complete ≡ false = same ∙ acn in
+    let pci : mphase mi ≡ Connected → ⊥ = λ e. absurd (grind (W.8 e, cp)) in
+    let pho : mphase mo ≡ Connected → ⊥ = λ e. pci (subst (λ z. mphase z ≡ Connected) em e) in
+    let notcn : T.5 ≡ true → ⊥ = λ e. pci (T.8 e) in
+    let cn : T.5 ≡ false = grind (notcn) in
+    let dw : HsFlight mi co.read rsi (hscontent it) mj cj.read rsj cj.complete ai aj (output ci) (output cj) =
+      subst (λ o. HsFlight mi co.read rsi (hscontent it) mj cj.read rsj cj.complete ai aj o (output cj)) out
+        (rw (← em, ← keep.0) (dispatch (ec ∙ cp) pho run2 wo2)) in
+    let g0 : FlightGrowth m0 rs0 W.2 mi rsi false a ai (output c0) (output ci) =
+      subst (λ d. FlightGrowth m0 rs0 W.2 mi rsi d a ai (output c0) (output ci)) cp W.6 in
+    let R = wire-rec m0 mi mj c0.read ci.read co.read cj.read rs0 rsi rsj cj.complete
+              W.0 W.1 W.2 x T.0 T.1 T.4 T.6 it W.4 W.5 g0.0 W.7 T.2 T.3
+              (subst (λ z. (co.read, it) ≡ open_record ci.read T.0 T.1 T.4 z T.6) cn T.7)
+              (dw.0, dw.1.0, dw.2, dw.3) in
+    (W.0 ++ (x ∷ []), cj.read, W.2 ++ hscontent it,
+     grind (cat-snoc W.0 x, W.3, took), R.0, refl,
+     flight-trans m0 mi mj rs0 W.2 rsi (hscontent it) rsj cj.complete a ai aj (output c0) (output ci) (output cj) W.7 g0 dw.1 (λ q. z ∙ q), R.2, dw.3)
+
+
+pub completed-output : (c : Conn) (k : ℕ) (a : List Action) → running c ≡ true → running (wrote c k a).0 ≡ true
+    → (prepend (take k c.queue) (output (wrote c k a).0) ≡ output c) × (k ≤ c.exposed) × (k ≤ length c.queue)
+completed-output c k a r s =
+    grind (r, s, fail-stop c 80 false a r, take-append-drop k c.queue)
+
+-- A driver may acknowledge any prefix in several steps. At a join the
+-- bytes acknowledged on the left precede all later acknowledgements.
+abbrev pub written : Conn → TraceRun → List ℕ
+written c [] = []
+written c (s ∷ ss) = paid s.0 c ++ written s.2 ss
+
+abbrev pub FlightSteps : Conn → Machine → List ℕ → TraceRun → Conn → Machine → List ℕ → Type 0
+FlightSteps c m rs [] cf mf rsf = (cf ≡ c) × (mf ≡ m) × (rsf ≡ rs)
+FlightSteps c m rs (s ∷ ss) cf mf rsf =
+    EvFlight s.0 c m rs s.2 s.3 s.4 s.1 [] s.5 × (c.complete ≡ false) × (running s.2 ≡ true) × (write_open s.2 ≡ true)
+    × Once c.complete s.2.complete [] s.5 × (c.complete ≡ false → s.2.complete ≡ true → s.4 ≡ [])
+    × FlightSteps s.2 s.3 s.4 ss cf mf rsf
+
+pub flight-steps-trace : (c : Conn) (m : Machine) (rs : List ℕ) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → FlightSteps c m rs ss cf mf rsf → TraceSteps c m rs ss cf mf rsf
+flight-steps-trace c m rs [] cf mf rsf h = h
+flight-steps-trace c m rs (s ∷ ss) cf mf rsf h =
+    (flight-trace s.0 c m rs s.2 s.3 s.4 s.1 [] s.5 h.0, h.1, h.2, h.3, h.4, h.5,
+     flight-steps-trace s.2 s.3 s.4 ss cf mf rsf h.6)
+
+pub prepends : (a b : List ℕ) (o : Out) → prepend a (prepend b o) ≡ prepend (a ++ b) o
+prepends a b o = ap (λ x. (x, o.1)) (sym (append_assoc a b o.0))
+
+pub flight-join : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (cj : Conn) (mj : Machine) (rsj x y l r : List ℕ) (a b : List Action)
+    → FlightBytes c0 m0 rs0 ci mi rsi x [] a l → ci.complete ≡ false → hcs a ≡ 0
+    → FlightBytes ci mi rsi cj mj rsj y [] b r
+    → FlightBytes c0 m0 rs0 cj mj rsj (x ++ y) [] (a ++ b) (l ++ r)
+flight-join c0 m0 rs0 ci mi rsi cj mj rsj x y l r a b p cp z q =
+    let g : FlightGrowth m0 rs0 p.2 mi rsi false [] a (output c0) (prepend l (output ci)) =
+      subst (λ d. FlightGrowth m0 rs0 p.2 mi rsi d [] a (output c0) (prepend l (output ci))) cp p.6 in
+    let h : FlightGrowth mi rsi q.2 mj rsj cj.complete a (a ++ b) (prepend l (output ci)) (prepend (l ++ r) (output cj)) =
+      (q.6.0, λ k pre xs tr.
+        let u = q.6.1 k (pre ++ l) xs (subst (Tracking mi xs k) (prepends pre l (output ci)) tr) in
+        let e = ap (prepend pre) (sym (prepends l r (output cj))) ∙ prepends pre l (prepend r (output cj)) in
+        subst (λ o. Tracking mj (xs ++ q.6.0.0) k o × (hcs a ≡ 0 → AllDone (SentMatch mj (xs ++ q.6.0.0) k o) (a ++ b)))
+          (sym e) (u.0, λ _. alldone-app _ a b (no-completion _ a z) (u.1 refl))) in
+    let reads = hsreads-stab mi mj c0.read p.0 p.1 p.2 q.7 p.4 in
+    (p.0 ++ q.0, q.1, p.2 ++ q.2, grind (cat-app p.0 q.0, p.3, q.3),
+     hsreads-app mj c0.read p.1 q.1 p.0 q.0 p.2 q.2 reads (rw (← p.5) q.4), q.5,
+     flight-trans m0 mi mj rs0 p.2 rsi q.2 rsj cj.complete [] a (a ++ b)
+       (output c0) (prepend l (output ci)) (prepend (l ++ r) (output cj)) p.7 g h (λ _. z),
+     hstab-trans m0 mi mj p.7 q.7, q.8)
+
+pub flight-prefix : (c : Conn) (m : Machine) (rs : List ℕ) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → FlightSteps c m rs ss cf mf rsf → running c ≡ true → (mphase m ≡ Connected → ⊥)
+    → FlightBytes c m rs cf mf rsf (trace-input ss) [] (trace-actions ss) (written c ss)
+flight-prefix c m rs [] cf mf rsf h run nc =
+    rw (h.0, h.1, h.2)
+      ([], c.read, [], refl, (refl, refl), refl, flight-hold m rs [] rs c.complete [] [] (output c) (append-nil rs) refl,
+       hstab-refl m, λ e. absurd (nc e))
+flight-prefix c m rs (s ∷ []) cf mf rsf h run nc =
+    rw (h.6.0, h.6.1, h.6.2, append-nil (take s.1 (evbytes s.0)), append-nil s.5, append-nil (paid s.0 c))
+      (h.0 run h.1 nc h.2 h.3)
+flight-prefix c m rs (s ∷ t ∷ ts) cf mf rsf h run nc =
+    let p = h.0 run h.1 nc h.2 h.3 in
+    let cp = h.6.1 in
+    let z : hcs s.5 ≡ 0 = grind (h.4.1, cp, h.1) in
+    let ni : mphase s.3 ≡ Connected → ⊥ = λ e. absurd (grind (p.8 e, cp)) in
+    flight-join c m rs s.2 s.3 s.4 cf mf rsf (take s.1 (evbytes s.0)) (trace-input (t ∷ ts))
+      (paid s.0 c) (written s.2 (t ∷ ts)) s.5 (trace-actions (t ∷ ts)) p cp z
+      (flight-prefix s.2 s.3 s.4 (t ∷ ts) cf mf rsf h.6 h.2 ni)
+
+-- One completion witness for both directions. Its protected messages are
+-- sealed under the handshake secrets it names. The pending suffix is
+-- exactly the final output queue, and the next write epoch is fresh.
+pub flight-run : (c : Conn) (m : Machine) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → FlightSteps c m [] ss cf mf rsf → running c ≡ true → c.complete ≡ false → c.read ≡ None → Initial m
+    → OutStart c m → cf.complete ≡ true
+    → (rr : List (List ℕ)) × (sg : List Seg) × (cat rr ≡ trace-input ss)
+      × HsReads mf None rr cf.read (rcvof sg) × (mth mf ≡ mth m ++ allof sg)
+      × AllDone (SentMatch mf sg true (prepend (written c ss) (output cf))) (trace-actions ss)
+      × (rsf ≡ []) × (hcs (trace-actions ss) ≡ 1)
+flight-run c m ss cf mf rsf h run cp plain init start done =
+    let p = flight-prefix c m [] ss cf mf rsf h run (initial-phase m init) in
+    let old = flight-steps-trace c m [] ss cf mf rsf h in
+    let rs = trace-drained c m [] ss cf mf rsf old cp done in
+    let sg = p.6.0.0 in
+    let e : p.2 ≡ rcvof sg = p.6.0.2 ∙ ap (λ l. rcvof sg ++ l) rs ∙ append-nil (rcvof sg) in
+    (p.0, sg, p.3, rw (← plain, p.5, ← e) p.4, p.6.0.1, (p.6.1 true [] [] (start run)).1 refl, rs,
+     trace-count c m [] ss cf mf rsf old cp done)
+
+pub sent-phase : (m : Machine) (xs : List Seg) (o : Out) (f : Facts) → SentMatch m xs true o f → mphase m ≡ Connected
+sent-phase (C c) xs o f t = t.0.7
+sent-phase (S s) xs o f t = t.0.6
+
+pub sent-connected : (m : Machine) (xs : List Seg) (o : Out) (a : List Action)
+    → AllDone (SentMatch m xs true o) a → hcs a ≡ 1 → mphase m ≡ Connected
+sent-connected m xs o [] t e = absurd (omega e)
+sent-connected m xs o (HandshakeComplete f ∷ r) t e = sent-phase m xs o f t.0
+sent-connected m xs o (NeedInput ∷ r) t e = sent-connected m xs o r t.1 e
+sent-connected m xs o (AppEof b ∷ r) t e = sent-connected m xs o r t.1 e
+sent-connected m xs o (AppData b ∷ r) t e = sent-connected m xs o r t.1 e
+sent-connected m xs o (NetWrite b ∷ r) t e = sent-connected m xs o r t.1 e
+sent-connected m xs o (Close ∷ r) t e = sent-connected m xs o r t.1 e
+sent-connected m xs o (Fail b ∷ r) t e = sent-connected m xs o r t.1 e
+
+-- Arbitrary later steps, including failure or retirement. Extends keeps
+-- the recorded transcript and log. Once prevents a second completion.
+abbrev pub AfterFlight : Conn → Machine → TraceRun → Machine → Type 0
+AfterFlight c m [] n = n ≡ m
+AfterFlight c m (s ∷ ss) n =
+    Extends m s.3 × Once c.complete s.2.complete [] s.5 × AfterFlight s.2 s.3 ss n
+
+pub after-flight : (c : Conn) (m : Machine) (ss : TraceRun) (n : Machine)
+    → AfterFlight c m ss n → c.complete ≡ true → Extends m n × (hcs (trace-actions ss) ≡ 0)
+after-flight c m [] n h d = (rw h (extends-refl m), refl)
+after-flight c m (s ∷ ss) n h d =
+    let r = after-flight s.2 s.3 ss n h.2 (h.1.0 d) in
+    (extends-trans m s.3 n h.0 r.0, grind (hcs-app s.5 (trace-actions ss), h.1.1, d, r.1))
+
+-- The *same* decomposition still witnesses the facts in the final log
+-- and transcript. Validation time here is that at completion. No later
+-- state need still contain either traffic secret.
+abbrev pub Retained : (m n : Machine) (xs : List Seg) (f : Facts) → Matched m xs f → Type 0
+Retained (C c) (C d) xs f h =
+    (p : CFacts2 d.cfg.anchor d.cfg.expected d.log d.th c.validated_at f)
+    × (p.2 ≡ h.0.2) × (p.3 ≡ h.0.3)
+Retained (S s) (S t) xs f h =
+    (p : SFacts2 t.cfg.name t.cfg.key t.cfg.leaf t.cfg.intermediate t.cfg.cert_scheme t.log t.th f)
+    × (p.3 ≡ h.0.3) × (p.4 ≡ h.0.4)
+Retained (C c) (S t) xs f h = ⊥
+Retained (S s) (C d) xs f h = ⊥
+
+pub retain-match : (m n : Machine) (xs : List Seg) (f : Facts) (h : Matched m xs f)
+    → Extends m n → Retained m n xs f h
+retain-match (C c) (C d) xs f h e =
+    let p = h.0 in
+    ((p.0, rw e.0 p.1, p.2, p.3, p.4, p.5 ++ e.4, grind (p.6, e.5, append_assoc),
+      p.7 ++ e.2, grind (p.8, e.3, append_assoc), rw e.0 p.9), refl, refl)
+retain-match (S s) (S t) xs f h e =
+    let p = h.0 in
+    ((rw e.0 p.0, p.1, p.2, p.3, p.4, p.5 ++ e.4, grind (p.6, e.5, append_assoc),
+      p.7 ++ e.2, grind (p.8, e.3, append_assoc), rw e.0 p.9, p.10, p.11), refl, refl)
+retain-match (C c) (S t) xs f h e = absurd e
+retain-match (S s) (C d) xs f h e = absurd e
+
+abbrev pub FlightRecord : Machine → Machine → List Seg → Out → Facts → Type 0
+FlightRecord m n xs o f = (h : Matched m xs f) × Sent m xs f h o × Retained m n xs f h
+
+-- A whole history split at the completing step. The queue here is the
+-- queue at that step. Later writes may include application or alert data.
+pub flight-history : (c : Conn) (m : Machine) (ss : TraceRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    (tail : TraceRun) (n : Machine)
+    → FlightSteps c m [] ss cf mf rsf → running c ≡ true → c.complete ≡ false → c.read ≡ None → Initial m
+    → OutStart c m → cf.complete ≡ true → AfterFlight cf mf tail n
+    → (rr : List (List ℕ)) × (sg : List Seg) × (cat rr ≡ trace-input ss)
+      × HsReads mf None rr cf.read (rcvof sg) × (mth mf ≡ mth m ++ allof sg)
+      × AllDone (FlightRecord mf n sg (prepend (written c ss) (output cf))) (trace-actions ss ++ trace-actions tail)
+      × (rsf ≡ []) × (hcs (trace-actions ss ++ trace-actions tail) ≡ 1)
+flight-history c m ss cf mf rsf tail n h run cp plain init start done later =
+    let t = flight-run c m ss cf mf rsf h run cp plain init start done in
+    let r = after-flight cf mf tail n later done in
+    let o = prepend (written c ss) (output cf) in
+    let p = FlightRecord mf n t.1 o in
+    (t.0, t.1, t.2, t.3, t.4,
+     alldone-app p (trace-actions ss) (trace-actions tail)
+       (alldone-map (SentMatch mf t.1 true o) p
+         (λ f w. (w.0, w.1 refl, retain-match mf n t.1 f w.0 r.0)) (trace-actions ss) t.5)
+       (no-completion p (trace-actions tail) r.1),
+     t.6, grind (hcs-app (trace-actions ss) (trace-actions tail), t.7, r.1))
