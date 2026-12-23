@@ -6,6 +6,7 @@ from RattleGenerated.Prelude use List, length, ℕ, ◌-◌, ◌<◌, ◌≡◌,
 use Rattle.tls_engine_spec.specs.Conn as sp
 use Rattle.tls_engine.specs as es
 from Rattle.tls_accept_spec.specs.Accept use Connected
+from native.List use take
 
 abbrev pub conn-plain_all {𝓁} : conn-plain_all-given {𝓁, _}
 conn-plain_all = record {
@@ -35,7 +36,11 @@ impl-Engine-handshake = record {
     × (now.self.old.conn.complete ≡ now.args.self.old.conn.complete)
     × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old)
     × (es.mphase now.args.self.old.m ≡ Connected
-       → (es.mphase now.self.old.m ≡ Connected) × (now.self.old.conn.read ≡ now.args.self.old.conn.read));
+       → (es.mphase now.self.old.m ≡ Connected) × (now.self.old.conn.read ≡ now.args.self.old.conn.read))
+    × (now.args.self.old.conn.complete ≡ false → (es.mphase now.args.self.old.m ≡ Connected → ⊥)
+       → es.HsW now.args.self.old.m now.args.self.old.conn.read now.args.self.old.reasm (take now.i now.f.now)
+           now.self.old.m now.self.old.conn.read now.self.old.reasm now.self.old.conn.complete)
+    × (now.self.old.conn.wside ≡ now.args.self.old.conn.wside);
 }
 
 abbrev pub impl-Engine-input {𝓁} : impl-Engine-input-given {𝓁, _}
@@ -50,7 +55,9 @@ impl-Engine-input = record {
     × es.VTime now.args.now now.args.self.old.m now.self.old.m
     × (sp.running now.args.self.old.conn ≡ false → sp.running now.self.old.conn ≡ false)
     × es.Admits now.args.self.old.conn now.args.self.old.m now.self.old.conn now.self.old.m now.args.actions.old now.actions.old now.pos now.b.now
-    × (sp.running now.args.self.old.conn ≡ false → (now.pos ≡ 0) × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old));
+    × (sp.running now.args.self.old.conn ≡ false → (now.pos ≡ 0) × (es.appdata now.actions.old ≡ es.appdata now.args.actions.old))
+    × es.Wire now.args.self.old.conn now.args.self.old.m now.args.self.old.reasm now.self.old.conn now.self.old.m
+        now.self.old.reasm now.pos now.b.now;
 }
 
 abbrev pub app_bytes {𝓁} : app_bytes-given {𝓁, _}

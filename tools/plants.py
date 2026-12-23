@@ -11,6 +11,9 @@ whether the build refused it and the build's diagnostic lines, then restore the 
 byte for byte (SHA-256) against the original. The report is Markdown with each replacement
 verbatim. The script refuses to run in a main checkout (a `.git` directory): plants never touch
 a checkout that other work builds from (the programme's CONVENTIONS).
+
+For a focused diagnostic, set PLANT_ONLY to a Rattle function prefix and give a single plant
+ID. This runs the target's .dev trial with --only PREFIX. A trial gives no build verdict.
 """
 
 import hashlib
@@ -135,6 +138,16 @@ PLANTS = [
      "            s.alpn = protocol;", "            s.alpn = copy(b\"http/1.1\");", "//tls/engine:tls_engine"),
     ("HIST-server-cvscheme-const", "The server state's CertificateVerify scheme from the constant 0x0905 (D2's neither plant)", "tls/engine/src/lib.rt",
      "            s.cv_scheme = cv_scheme;", "            s.cv_scheme = 0x0905;", "//tls/engine:tls_engine"),
+    # ── HIST, the handshake input through both step contracts and over runs ─────────────────
+    ("WIRE-held", "The engine discards held handshake bytes at the end of each step", "tls/engine/src/lib.rt",
+     "        self.end();\n        let n = app_bytes(actions.as_slice());",
+     "        self.end();\n        self.reasm = Reassembler::new();\n        let n = app_bytes(actions.as_slice());", "//tls/engine:tls_engine"),
+    ("WIRE-run", "The run counts all offered input, including the unconsumed suffix", "tls/engine/lemmas/Wire.antt",
+     "consumed-wire (s ∷ ss) = take s.1 (evbytes s.0) ++ consumed-wire ss",
+     "consumed-wire (s ∷ ss) = evbytes s.0 ++ consumed-wire ss", "//tls/engine:tls_engine"),
+    ("WIRE-start", "The client's initial reassembly buffer is claimed to hold a byte", "tls/engine/src/lib.rt",
+     "(specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ [])",
+     "(specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ [ 0 ])", "//tls/engine:tls_engine"),
 ]
 
 
@@ -144,13 +157,16 @@ def sha(path):
 
 def diagnostic(text):
     keep = [l for l in text.splitlines()
-            if l.startswith("error") or "goal " in l or "differ" in l or "found no proof" in l or "expected" in l]
+            if l.startswith("error") or l.lstrip().startswith("-->") or "goal " in l or "differ" in l or "found no proof" in l or "expected" in l]
     return keep[:14]
 
 
 def main():
     wt, out = os.path.abspath(sys.argv[1]), sys.argv[2]
     only = set(sys.argv[3:])
+    prefix = os.environ.get("PLANT_ONLY")
+    if prefix and (len(only) != 1 or not only.issubset({plant[0] for plant in PLANTS})):
+        raise SystemExit("plants.py: PLANT_ONLY needs a single known plant ID")
     if not os.path.isfile(os.path.join(wt, ".git")):
         raise SystemExit("plants.py: refusing: not a linked (disposable) worktree")
     rows = []
@@ -163,14 +179,25 @@ def main():
         if text.count(old) != 1:
             rows.append((pid, what, f, old, new, target, "NOT APPLIED", [f"`old` occurs {text.count(old)} times"], before))
             continue
-        open(path, "w").write(text.replace(old, new))
-        t0 = time.time()
-        r = subprocess.run(["tools/b", "build", f"--jobs={os.environ.get('PLANT_JOBS', '4')}", target], cwd=wt, capture_output=True, text=True)
-        secs = time.time() - t0
-        open(path, "w").write(text)
-        if sha(path) != before:
-            raise SystemExit(f"plants.py: {f} not restored after {pid}")
+        jobs = f"--jobs={os.environ.get('PLANT_JOBS', '4')}"
+        command = ["tools/b", "build", jobs, target]
+        if prefix:
+            command = ["tools/b", "run", jobs, target + ".dev", "--", "--only", prefix]
+            target = " ".join(command)
+        try:
+            open(path, "w").write(text.replace(old, new))
+            t0 = time.time()
+            r = subprocess.run(command, cwd=wt, capture_output=True, text=True)
+            secs = time.time() - t0
+        finally:
+            open(path, "w").write(text)
+            if sha(path) != before:
+                raise SystemExit(f"plants.py: {f} not restored after {pid}")
         outcome = "refused" if r.returncode != 0 else "ACCEPTED"
+        if prefix:
+            if r.returncode != 0 and "error:" not in r.stdout + r.stderr:
+                raise SystemExit(f"plants.py: {pid} trial failed without a proof diagnostic\n{r.stdout}{r.stderr}")
+            outcome = "trial refused" if r.returncode != 0 else "trial passed"
         rows.append((pid, what, f, old, new, target, f"{outcome} ({secs:.0f} s)", diagnostic(r.stdout + r.stderr), before))
         print(f"{pid}: {outcome}", flush=True)
     with open(out, "w") as o:

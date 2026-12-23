@@ -78,6 +78,19 @@ unchanged: HIST added contracts, invariants and three guards on paths no test or
 (a ServerHello to a client with no ClientHello is refused with 80; failure paths after the
 transcript or log grew leave the handshake phases, which the end of the step does anyway).
 
+The HIST handshake input proof (23 December 2026) builds with the same `MODULE.bazel`
+pins as d92678e and compiler SHA-256
+`f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`.
+`bazel build --jobs=1 //...` passed all 40 targets in batch mode. The driver and
+`tlscli.verdict` still have SHA-256
+`27b1d5de99821206dcbf661e0399f6e4e3294048b9659a1b3c0c0a45bde292db`,
+with no axiom printed by the verdict. `tools/test-all` passed all fourteen commands under
+OpenSSL 3.5.5, including all 33 event cases. The new case holds the first two bytes of each
+Hello in the reassembler while the transport keeps three bytes of the next record header.
+An early `AppSend` consumes nothing. The client Finished and first application record arrive
+in one delivery, and the server's completing step consumes through the Finished only. The
+facts match the uninterrupted handshake.
+
 ## D1 tests
 
 The tests are (each runs as `python3 -I tests/NAME.py bazel-bin/cli/tlscli`; counts as of the
@@ -196,7 +209,8 @@ Every scenario checks the history of each session that took part.
   client after the ServerHello, which the server abandons in order; the server before the
   ClientHello); a queued `close_notify` before completion that survives a transport EOF and
   drains; EOF mid-flight (no alert, no completion, later input not consumed); after a failure
-  with pending output, a resumed transport writes nothing more. 32 of 32.
+  with pending output, a resumed transport writes nothing more. With the split Hellos and completion boundary
+  case above, 33 of 33.
 - `tests/protocol.py` drives the D2 commands `hs-header`, `parse-extensions`, `parse-finished`,
   `hybrid-alert`, `reassemble`, `msg-finished` and `msg-alert` with answers written by hand from
   the functions' documented contracts, `client-new-used`/`server-new-used`, `server-config`, `server-from`,

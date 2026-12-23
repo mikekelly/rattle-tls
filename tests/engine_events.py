@@ -11,6 +11,8 @@ before it, nothing after Close, no transport-contract anomaly).
 - segmentation: random cuts (1 byte to 4 KB) of each direction's bytes, per seed;
 - header splits: every record cut 1, 2, 3 and 4 bytes into its 5-byte header, and 1, 2 and 3
   bytes into the plaintext messages' 4-byte handshake headers;
+- both Hellos split across records, with a refused AppSend between fragments, and the first
+  application record arriving in the same delivery as the client Finished;
 - partial writes and zero progress: the transport writes 7, 1, 1,000 bytes or the rest of each
   exposure, or nothing (`write-completed 0`) every other time; only written bytes are reported;
 - the dummy CCS: two before the ServerHello, one between the ServerHello's two fragments
@@ -133,6 +135,39 @@ def same_as(base, got):
     return p
 
 
+def handshake_prefix(binary, base):
+    """Distinguish a held handshake header from unconsumed transport bytes."""
+    d, cl, srv = pair(binary)
+    problems = []
+    for src, dst in ((cl, srv), (srv, cl)):
+        flight = src.take_out()
+        records = peers.records(flight)
+        if not records or records[0][0] != 22 or len(records[0][2]) < 4:
+            problems.append(f"missing or truncated {src.role} Hello")
+            break
+        _, _, hello = records[0]
+        # The reassembler gets the first two handshake bytes. The transport
+        # keeps the first three header bytes of the *next* record.
+        first = flight[:3] + (2).to_bytes(2, "big") + hello[:2]
+        rest = flight[:3] + (len(hello) - 2).to_bytes(2, "big") + hello[2:] + flight[5 + len(hello):]
+        if dst.feed(first + rest[:3]) != rest[:3] or dst.consumed_in != len(first):
+            problems.append(f"{dst.role} consumed beyond the first fragment or left it unread")
+        if dst.send(b"early") != 0:
+            problems.append(f"{dst.role} accepted application data with only a partial Hello")
+        if dst.feed(rest[3:]) or dst.consumed_in != len(first) + len(rest):
+            problems.append(f"{dst.role} did not consume the full flight")
+    finished = cl.take_out()
+    boundary = srv.consumed_in + len(finished)
+    cl.send(REQ)
+    srv.feed(finished + cl.take_out())
+    d.close()
+    if cl.complete_in != cl.consumed_in or srv.complete_in != boundary:
+        problems.append("completion at the wrong record boundary")
+    if srv.data != REQ or (cl.facts, srv.facts) != base["facts"]:
+        problems.append("delivered data or completion facts differ from the baseline")
+    return problems + cl.check_history(True) + srv.check_history(True)
+
+
 def synthetic(steps):
     """A session with a given history, for testing check_history itself."""
     s = peers.Session(None, -1, "synthetic")
@@ -186,6 +221,8 @@ def main():
         bp.append(f"baseline data/eof/facts wrong: eof {base['eof']}")
     record("baseline (fixed entropy, whole deliveries)", bp,
            f"client wrote {len(base['wire'][0])} bytes, server {len(base['wire'][1])}")
+    record("both Hellos split across steps and client Finished followed by data in one delivery",
+           handshake_prefix(binary, base))
     again = scenario(binary)
     record("fixed entropy replays byte for byte", same_as(base, again))
 

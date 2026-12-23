@@ -1,0 +1,275 @@
+-- R-TLS-HIST's wire link (specs/Lib.antt, `Wire`): the transcript before completion grows by
+-- exactly the handshake content of the records consumed. Lemmas that cite no goal.
+
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr, ⊤, length, cond, ◌+◌
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from std.List use append_assoc, append-nil
+from native.List use take, drop, take-add
+from Rattle.tls_engine.types use ClientState, ServerState, Machine, C, S
+from Rattle.tls_hscrypto.types use AppSecrets, HandshakeSecrets
+from Rattle.rfc9846record.specs.Record use State, fresh
+from Rattle.tls_engine.specs use Opened, WireBytes, EvWire, evbytes, Event, Seg, allof, rcvof, mth, Grow, HStab, ResetOk, HsReads, HsW, MsgW, Wire, hscontent, open_record, dbytes, mphase, cat, RItem
+from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.tls_rec_spec.specs.Reassembly use Message, bytes_of, completed
+from Rattle.tls_engine.specs.Lemmas.Hist use cat-snoc, cat-app
+from Rattle.tls_engine.specs.Lemmas.Account use accept_alert-status, fail-stop, fail-idle
+from Rattle.tls_engine_spec.specs.Conn use Conn, Action, running, write_open, queue_close, accept_alert
+
+pub allof-app : (a b : List Seg) → allof (a ++ b) ≡ allof a ++ allof b
+allof-app [] b = refl
+allof-app (s ∷ r) b = grind (allof-app r b, append_assoc)
+
+pub rcvof-app : (a b : List Seg) → rcvof (a ++ b) ≡ rcvof a ++ rcvof b
+rcvof-app [] b = refl
+rcvof-app (s ∷ r) b = grind (rcvof-app r b, append_assoc)
+
+-- A fact about an option's content carries to an option that holds whatever the first held.
+pub opt-stab : {A : Type 0} (P : A → Type 0) (x y : Option A) → ((h : A) → x ≡ Some h → y ≡ Some h)
+    → elim x as (λ _. Type 0) [ None ↦ ⊥ | Some h ↦ P h ] → elim y as (λ _. Type 0) [ None ↦ ⊥ | Some h ↦ P h ]
+opt-stab P None y f a = absurd a
+opt-stab P (Some h) y f a = subst (λ o. elim o as (λ _. Type 0) [ None ↦ ⊥ | Some h' ↦ P h' ]) (sym (f h refl)) a
+
+pub hstab-refl : (m : Machine) → HStab m m
+hstab-refl (C x) = (λ h e. e, λ a e. e)
+hstab-refl (S x) = (λ h e. e, λ a e. e)
+
+pub hstab-trans : (m1 m2 m3 : Machine) → HStab m1 m2 → HStab m2 m3 → HStab m1 m3
+hstab-trans (C x) (C y) (C z) p q = (λ h e. q.0 h (p.0 h e), λ a e. q.1 a (p.1 a e))
+hstab-trans (C x) (C y) (S z) p q = absurd q
+hstab-trans (C x) (S y) m3 p q = absurd p
+hstab-trans (S x) (C y) m3 p q = absurd p
+hstab-trans (S x) (S y) (C z) p q = absurd q
+hstab-trans (S x) (S y) (S z) p q = (λ h e. q.0 h (p.0 h e), λ a e. q.1 a (p.1 a e))
+
+-- A key change's epoch stays one under the secrets of any later machine.
+pub resetok-stab : (m m' : Machine) (r : Option State) → HStab m m' → ResetOk m r → ResetOk m' r
+resetok-stab (C x) (C y) r hs t =
+    elim t [
+      inl a ↦ inl (opt-stab (λ h. r ≡ Some (fresh h.server_key h.server_iv)) x.hs y.hs hs.0 a)
+    | inr a ↦ inr (opt-stab (λ h. r ≡ Some (fresh h.server_key h.server_iv)) x.app y.app hs.1 a)
+    ]
+resetok-stab (C x) (S y) r hs t = absurd hs
+resetok-stab (S x) (C y) r hs t = absurd hs
+resetok-stab (S x) (S y) r hs t =
+    elim t [
+      inl a ↦ inl (opt-stab (λ h. r ≡ Some (fresh h.client_key h.client_iv)) x.secrets y.secrets hs.0 a)
+    | inr a ↦ inr (opt-stab (λ h. r ≡ Some (fresh h.client_key h.client_iv)) x.app y.app hs.1 a)
+    ]
+
+pub hsreads-stab : (m m' : Machine) (r : Option State) (rr : List (List ℕ)) (r' : Option State) (c : List ℕ)
+    → HStab m m' → HsReads m r rr r' c → HsReads m' r rr r' c
+hsreads-stab m m' r [] r' c hs h = h
+hsreads-stab m m' r (x ∷ xs) r' c hs h =
+    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9,
+     elim h.10 [ inl e ↦ inl e | inr q ↦ inr (resetok-stab m m' h.7 hs q) ],
+     h.11, hsreads-stab m m' h.7 xs r' h.8 hs h.12)
+
+-- One more record read after rr.
+pub hsreads-snoc : (m : Machine) (r : Option State) (rr : List (List ℕ)) (r1 : Option State) (c1 : List ℕ)
+    (x hd body : List ℕ) (w p : Bool) (rn : Option State)
+    → HsReads m r rr r1 c1 → x ≡ hd ++ body → length hd ≡ 5
+    → ((rn ≡ (open_record r1 hd body w false p).0) ⊎ ResetOk m rn)
+    → HsReads m r (rr ++ (x ∷ [])) rn (c1 ++ hscontent (open_record r1 hd body w false p).1)
+hsreads-snoc m r [] r1 c1 x hd body w p rn h ex lh o =
+    let e1 : r1 ≡ r = h.0 in
+    let e2 : c1 ≡ [] = h.1 in
+    (hd, body, ex, lh, w, false, p, rn, [],
+     grind (e1, e2, append-nil),
+     subst (λ q. (rn ≡ (open_record q hd body w false p).0) ⊎ ResetOk m rn) e1 o,
+     refl, (refl, refl))
+hsreads-snoc m r (y ∷ ys) r1 c1 x hd body w p rn h ex lh o =
+    let t = hsreads-snoc m h.7 ys r1 h.8 x hd body w p rn h.12 ex lh o in
+    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8 ++ hscontent (open_record r1 hd body w false p).1,
+     grind (h.9, append_assoc), h.10, h.11, t)
+
+-- Held bytes that grew by c without completing a message: the transcript as it was.
+pub grow-hold : (m : Machine) (rs c rs' : List ℕ) (d : Bool) → rs ++ c ≡ rs' → Grow m (mth m) rs c (mth m) rs' d
+grow-hold (C x) rs c rs' d e = ([], sym (append-nil x.th), e, ([], refl, λ _. refl))
+grow-hold (S x) rs c rs' d e = ([], sym (append-nil x.th), e, tt)
+
+-- A message's growth, seen through the held bytes: rs followed by c is the message followed by rs'.
+pub grow-shift : (m : Machine) (th msg th' rs c rs' : List ℕ) (d : Bool)
+    → Grow m th [] msg th' [] d → rs ++ c ≡ msg ++ rs' → Grow m th rs c th' rs' d
+grow-shift m th msg th' rs c rs' d g e =
+    let m0 : msg ≡ rcvof g.0 = grind (g.2, append-nil) in
+    (g.0, g.1, e ∙ ap (λ l. l ++ rs') m0, g.3)
+
+pub grow-trans : (m m1 : Machine) (th0 rs0 c1 th1 rs1 c2 th2 rs2 : List ℕ) (d2 : Bool)
+    → HStab m m1 → Grow m th0 rs0 c1 th1 rs1 false → Grow m1 th1 rs1 c2 th2 rs2 d2 → Grow m th0 rs0 (c1 ++ c2) th2 rs2 d2
+grow-trans (C x) (C y) th0 rs0 c1 th1 rs1 c2 th2 rs2 d2 hs g1 g2 =
+    let x1 : g1.3.0 ≡ [] = g1.3.2 refl in
+    let rsq : rs0 ++ (c1 ++ c2) ≡ rcvof (g1.0 ++ g2.0) ++ rs2 =
+      sym (append_assoc rs0 c1 c2) ∙ ap (λ l. l ++ c2) g1.2 ∙ append_assoc (rcvof g1.0) rs1 c2
+      ∙ ap (λ l. rcvof g1.0 ++ l) g2.2 ∙ sym (append_assoc (rcvof g1.0) (rcvof g2.0) rs2)
+      ∙ ap (λ l. l ++ rs2) (sym (rcvof-app g1.0 g2.0)) in
+    (g1.0 ++ g2.0,
+     grind (g1.1, g2.1, allof-app g1.0 g2.0, append_assoc),
+     rsq,
+     (g2.3.0, grind (g1.3.1, x1, g2.3.1, allof-app g1.0 g2.0, rcvof-app g1.0 g2.0, append-nil, append_assoc), g2.3.2))
+grow-trans (C x) (S y) th0 rs0 c1 th1 rs1 c2 th2 rs2 d2 hs g1 g2 = absurd hs
+grow-trans (S x) (C y) th0 rs0 c1 th1 rs1 c2 th2 rs2 d2 hs g1 g2 = absurd hs
+grow-trans (S x) (S y) th0 rs0 c1 th1 rs1 c2 th2 rs2 d2 hs g1 g2 =
+    let rsq : rs0 ++ (c1 ++ c2) ≡ rcvof (g1.0 ++ g2.0) ++ rs2 =
+      sym (append_assoc rs0 c1 c2) ∙ ap (λ l. l ++ c2) g1.2 ∙ append_assoc (rcvof g1.0) rs1 c2
+      ∙ ap (λ l. rcvof g1.0 ++ l) g2.2 ∙ sym (append_assoc (rcvof g1.0) (rcvof g2.0) rs2)
+      ∙ ap (λ l. l ++ rs2) (sym (rcvof-app g1.0 g2.0)) in
+    (g1.0 ++ g2.0, grind (g1.1, g2.1, allof-app g1.0 g2.0, append_assoc), rsq, tt)
+
+-- Nothing taken: the state as it was.
+pub hsw-refl : (m : Machine) (r : Option State) (rs : List ℕ) (d : Bool) → (mphase m ≡ Connected → d ≡ true)
+    → HsW m r rs [] m r rs d
+hsw-refl m r rs d cn = (inl refl, grow-hold m rs [] rs d (append-nil rs), hstab-refl m, cn)
+
+pub msgw-refl : (m : Machine) (r : Option State) (d : Bool) → (mphase m ≡ Connected → d ≡ true) → MsgW m m r r d []
+msgw-refl m r d cn = (grow-hold m [] [] [] d refl, inl refl, hstab-refl m, cn)
+
+-- The reassembler's step: the message it completed, if any, followed by what it holds after,
+-- are what it held before followed by what it took.
+pub dbytes-bytes : (o : Option Message) → bytes_of (completed o) ≡ dbytes o
+dbytes-bytes None = refl
+dbytes-bytes (Some d) = append-nil d.1
+
+-- Stage 2 within one record: after content c1 (not complete), one more stretch c2 that the
+-- reassembler took and that completed the message b, if any, handled by one message step.
+pub hsw-msg : (m0 mi mj : Machine) (r0 ri rj : Option State) (rs0 rsi rsj c1 c2 b : List ℕ) (dj : Bool)
+    → HsW m0 r0 rs0 c1 mi ri rsi false → rsi ++ c2 ≡ b ++ rsj → MsgW mi mj ri rj dj b
+    → HsW m0 r0 rs0 (c1 ++ c2) mj rj rsj dj
+hsw-msg m0 mi mj r0 ri rj rs0 rsi rsj c1 c2 b dj w e g =
+    (elim g.1 [
+       inl q ↦ elim w.0 [ inl q0 ↦ inl (q ∙ q0) | inr t ↦ inr (subst (λ x. ResetOk mj x) (sym q) (resetok-stab mi mj ri g.2 t)) ]
+     | inr t ↦ inr t
+     ],
+     grow-trans m0 mi (mth m0) rs0 c1 (mth mi) rsi c2 (mth mj) rsj dj w.2 w.1 (grow-shift mi (mth mi) b (mth mj) rsi c2 rsj dj g.0 e),
+     hstab-trans m0 mi mj w.2 g.2,
+     g.3)
+
+-- The same, with the content as a prefix of a record's content f.
+pub hsw-take : (m0 mi mj : Machine) (r0 ri rj : Option State) (rs0 rsi rsj f b : List ℕ) (i k : ℕ) (dj : Bool)
+    → HsW m0 r0 rs0 (take i f) mi ri rsi false → b ++ rsj ≡ rsi ++ take k (drop i f) → MsgW mi mj ri rj dj b
+    → HsW m0 r0 rs0 (take (i + k) f) mj rj rsj dj
+hsw-take m0 mi mj r0 ri rj rs0 rsi rsj f b i k dj w e g =
+    subst (λ l. HsW m0 r0 rs0 l mj rj rsj dj) (sym (take-add i k f))
+      (hsw-msg m0 mi mj r0 ri rj rs0 rsi rsj (take i f) (take k (drop i f)) b dj w (sym e) g)
+
+-- One record in `input`'s loop: the records so far (rr, read in turn into epoch rp, content
+-- hc), then the record x = hd ++ body through stage 1 (into epoch ro and item it) and stage 2
+-- (HsW over its handshake content).
+pub wire-rec : (m0 mi mj : Machine) (r0 ri ro rj : Option State) (rs0 rsi rsj : List ℕ) (dj : Bool)
+    (rr : List (List ℕ)) (rp : Option State) (hc : List ℕ)
+    (x hd body : List ℕ) (w p : Bool) (it : RItem)
+    → HsReads mi r0 rr rp hc → ri ≡ rp → Grow m0 (mth m0) rs0 hc (mth mi) rsi false → HStab m0 mi
+    → x ≡ hd ++ body → length hd ≡ 5 → (ro, it) ≡ open_record ri hd body w false p
+    → HsW mi ro rsi (hscontent it) mj rj rsj dj
+    → HsReads mj r0 (rr ++ (x ∷ [])) rj (hc ++ hscontent it) × Grow m0 (mth m0) rs0 (hc ++ hscontent it) (mth mj) rsj dj
+      × HStab m0 mj
+wire-rec m0 mi mj r0 ri ro rj rs0 rsi rsj dj rr rp hc x hd body w p it h rq g hs ex lh op d =
+    let o0 : ro ≡ (open_record rp hd body w false p).0 = ap (λ q. q.0) op ∙ ap (λ q. (open_record q hd body w false p).0) rq in
+    let o1 : it ≡ (open_record rp hd body w false p).1 = ap (λ q. q.1) op ∙ ap (λ q. (open_record q hd body w false p).1) rq in
+    let hr : HsReads mj r0 (rr ++ (x ∷ [])) rj (hc ++ hscontent (open_record rp hd body w false p).1) =
+      hsreads-snoc mj r0 rr rp hc x hd body w p rj (hsreads-stab mi mj r0 rr rp hc d.2 h) ex lh
+        (elim d.0 [ inl q ↦ inl (q ∙ o0) | inr t ↦ inr t ]) in
+    (subst (λ i2. HsReads mj r0 (rr ++ (x ∷ [])) rj (hc ++ hscontent i2)) (sym o1) hr,
+     grow-trans m0 mi (mth m0) rs0 hc (mth mi) rsi (hscontent it) (mth mj) rsj dj hs g d.1,
+     hstab-trans m0 mi mj hs d.2)
+
+-- Our close_notify queued: a connection still running has its write side closed.
+pub queue_close-shut : (c : Conn) (acts : List Action) → running (queue_close c acts).0 ≡ true
+    → write_open (queue_close c acts).0 ≡ false
+queue_close-shut c acts h =
+    grind (h, accept_alert-status c 1 0, fail-stop (accept_alert c 1 0).0 80 false acts,
+           fail-idle (accept_alert c 1 0).0 80 false acts)
+
+-- Both exits from the records loop after dispatch (continue or complete)
+-- account for the record just opened. In particular it was opened outside
+-- Connected, and its content includes the last message on completion.
+pub wire-dispatch : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (co : Conn) (mo : Machine) (rso : List ℕ)
+    (cj : Conn) (mj : Machine) (rsj b : List ℕ) (i j : ℕ) (x : List ℕ) (it : RItem)
+    → Wire c0 m0 rs0 ci mi rsi i b → ci.complete ≡ c0.complete → running ci ≡ true
+    → take j b ≡ take i b ++ x → mo ≡ mi → co.complete ≡ ci.complete
+    → (rso ≡ rsi) × (co.wside ≡ ci.wside) → Opened mi ci.read x co.read it
+    → (running cj ≡ true → write_open cj ≡ true → write_open co ≡ true)
+    → (co.complete ≡ false → (mphase mo ≡ Connected → ⊥) → running cj ≡ true → write_open cj ≡ true
+       → HsW mo co.read rso (hscontent it) mj cj.read rsj cj.complete)
+    → Wire c0 m0 rs0 cj mj rsj j b
+wire-dispatch c0 m0 rs0 ci mi rsi co mo rso cj mj rsj b i j x it prev same live took em ec keep T mono dispatch =
+    λ arun acn aph run2 wo2.
+    let wo1 : write_open ci ≡ true = grind (mono run2 wo2, keep.1) in
+    let W = prev arun acn aph live wo1 in
+    let cp : ci.complete ≡ false = same ∙ acn in
+    let pci : mphase mi ≡ Connected → ⊥ = λ e. absurd (grind (W.8 e, cp)) in
+    let pho : mphase mo ≡ Connected → ⊥ = λ e. pci (subst (λ z. mphase z ≡ Connected) em e) in
+    let notcn : T.5 ≡ true → ⊥ = λ e. pci (T.8 e) in
+    let cn : T.5 ≡ false = grind (notcn) in
+    let dw : HsW mi co.read rsi (hscontent it) mj cj.read rsj cj.complete =
+      rw (← em, ← keep.0) (dispatch (ec ∙ cp) pho run2 wo2) in
+    let g0 : Grow m0 (mth m0) rs0 W.2 (mth mi) rsi false =
+      subst (λ d. Grow m0 (mth m0) rs0 W.2 (mth mi) rsi d) cp W.6 in
+    let R = wire-rec m0 mi mj c0.read ci.read co.read cj.read rs0 rsi rsj cj.complete
+              W.0 W.1 W.2 x T.0 T.1 T.4 T.6 it W.4 W.5 g0 W.7 T.2 T.3 (subst (λ z. (co.read, it) ≡ open_record ci.read T.0 T.1 T.4 z T.6) cn T.7) dw in
+    (W.0 ++ (x ∷ []), cj.read, W.2 ++ hscontent it,
+     grind (cat-snoc W.0 x, W.3, took), R.0, refl, R.1, R.2, dw.3)
+
+-- Joining two batches of records preserves the read epoch between them.
+pub hsreads-app : (m : Machine) (r0 ri rj : Option State) (xs ys : List (List ℕ)) (a b : List ℕ)
+    → HsReads m r0 xs ri a → HsReads m ri ys rj b → HsReads m r0 (xs ++ ys) rj (a ++ b)
+hsreads-app m r0 ri rj [] ys a b ha hb = grind (ha.0, ha.1, hb)
+hsreads-app m r0 ri rj (x ∷ xs) ys a b ha hb =
+    (ha.0, ha.1, ha.2, ha.3, ha.4, ha.5, ha.6, ha.7, ha.8 ++ b,
+     grind (ha.9, append_assoc), ha.10, ha.11,
+     hsreads-app m ha.7 ri rj xs ys ha.8 b ha.12 hb)
+
+-- One stream also across a step boundary. The machine may have established
+-- more secrets, but they still justify exactly the same earlier key changes.
+pub wire-app : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ)
+    (ci : Conn) (mi : Machine) (rsi : List ℕ) (cj : Conn) (mj : Machine) (rsj a b : List ℕ)
+    → WireBytes c0 m0 rs0 ci mi rsi a → ci.complete ≡ false → WireBytes ci mi rsi cj mj rsj b
+    → WireBytes c0 m0 rs0 cj mj rsj (a ++ b)
+wire-app c0 m0 rs0 ci mi rsi cj mj rsj a b p cp q =
+    let g : Grow m0 (mth m0) rs0 p.2 (mth mi) rsi false =
+      subst (λ d. Grow m0 (mth m0) rs0 p.2 (mth mi) rsi d) cp p.6 in
+    let reads = hsreads-stab mi mj c0.read p.0 p.1 p.2 q.7 p.4 in
+    (p.0 ++ q.0, q.1, p.2 ++ q.2, grind (cat-app p.0 q.0, p.3, q.3),
+     hsreads-app mj c0.read p.1 q.1 p.0 q.0 p.2 q.2 reads (rw (← p.5) q.4), q.5,
+     grow-trans m0 mi (mth m0) rs0 p.2 (mth mi) rsi q.2 (mth mj) rsj cj.complete p.7 g q.6,
+     hstab-trans m0 mi mj p.7 q.7, q.8)
+
+-- A prefix up to and including the completing step, if reached. A step
+-- contributes its event, consumption and resulting connection, machine and
+-- held bytes. The engine is still running and writing after every step.
+abbrev pub WireRun : Type 0
+WireRun = List (Event × ℕ × Conn × Machine × List ℕ)
+
+abbrev pub WireSteps : Conn → Machine → List ℕ → WireRun → Conn → Machine → List ℕ → Type 0
+WireSteps c m rs [] cf mf rsf = (cf ≡ c) × (mf ≡ m) × (rsf ≡ rs)
+WireSteps c m rs (s ∷ ss) cf mf rsf =
+    EvWire s.0 c m rs s.2 s.3 s.4 s.1 × (c.complete ≡ false) × (running s.2 ≡ true) × (write_open s.2 ≡ true)
+    × WireSteps s.2 s.3 s.4 ss cf mf rsf
+
+abbrev pub consumed-wire : WireRun → List ℕ
+consumed-wire [] = []
+consumed-wire (s ∷ ss) = take s.1 (evbytes s.0) ++ consumed-wire ss
+
+wire-extend : (c0 : Conn) (m0 : Machine) (rs0 : List ℕ) (c : Conn) (m : Machine) (rs : List ℕ)
+    (ss : WireRun) (cf : Conn) (mf : Machine) (rsf bytes : List ℕ)
+    → WireBytes c0 m0 rs0 c m rs bytes → running c ≡ true → WireSteps c m rs ss cf mf rsf
+    → WireBytes c0 m0 rs0 cf mf rsf (bytes ++ consumed-wire ss)
+wire-extend c0 m0 rs0 c m rs [] cf mf rsf bytes p run h = rw (h.0, h.1, h.2, append-nil) p
+wire-extend c0 m0 rs0 c m rs (s ∷ ss) cf mf rsf bytes p run h =
+    let nc : mphase m ≡ Connected → ⊥ = λ e. absurd (grind (p.8 e, h.1)) in
+    let q = h.0 run h.1 nc h.2 h.3 in
+    let a = take s.1 (evbytes s.0) in
+    let link = wire-app c0 m0 rs0 c m rs s.2 s.3 s.4 bytes a p h.1 q in
+    subst (λ xs. WireBytes c0 m0 rs0 cf mf rsf xs) (append_assoc bytes a (consumed-wire ss))
+      (wire-extend c0 m0 rs0 s.2 s.3 s.4 ss cf mf rsf (bytes ++ a) link h.2 h.4)
+
+-- For either role, the entire prefix has one read history, transcript
+-- extension and reassembly balance. In particular no intermediate held
+-- bytes or unconsumed suffixes are counted a second time.
+pub wire-run : (c : Conn) (m : Machine) (rs : List ℕ) (ss : WireRun) (cf : Conn) (mf : Machine) (rsf : List ℕ)
+    → WireSteps c m rs ss cf mf rsf → running c ≡ true → (mphase m ≡ Connected → ⊥)
+    → WireBytes c m rs cf mf rsf (consumed-wire ss)
+wire-run c m rs ss cf mf rsf h run nc =
+    wire-extend c m rs c m rs ss cf mf rsf []
+      ([], c.read, [], refl, (refl, refl), refl, grow-hold m rs [] rs c.complete (append-nil rs),
+       hstab-refl m, λ e. absurd (nc e)) run h

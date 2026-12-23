@@ -47,6 +47,8 @@
 //!   failing step (`clean`), the read epoch fresh under the peer's application key at completion
 //!   (`fresh`), the delivered stream the admitted plaintexts of the records consumed (`admitted`),
 //!   and an accepted `AppSend` sealed in order under the write epoch (`sends`).
+//!   From before completion to a running state with the write side open, `wire`
+//!   accounts for the consumed records, transcript growth and reassembly buffer.
 //!
 //! Source-level shape: no branch or index depends on secret data here; the branches are on
 //! public lengths, record and message types, the providers' verdicts and the log's length.
@@ -491,6 +493,8 @@ struct ClientState {
         specs.CHist phase th log cfg.anchor cfg.expected private hs app peer peer_key validated validated_at cv_index
           version suite group alpn cv_scheme cert_scheme
     },
+    ghost nohs: { phase ≡ acc.AwaitServerHello → hs ≡ None },
+    ghost noapp: { (phase ≡ acc.Connected) ⊎ (phase ≡ acc.AwaitClientHello) ⊎ (app ≡ None) },
 }
 
 #[derive(Drop)]
@@ -547,6 +551,8 @@ struct ServerState {
         specs.SHist phase th log log_start cfg.name cfg.key cfg.leaf cfg.intermediate secrets app sni session_id cv_index
           version suite group cv_scheme alpn
     },
+    ghost nohs: { phase ≡ acc.AwaitClientHello → secrets ≡ None },
+    ghost noapp: { (phase ≡ acc.AwaitClientFinished) ⊎ (phase ≡ acc.Connected) ⊎ (phase ≡ acc.AwaitServerHello) ⊎ (app ≡ None) },
 }
 
 #[derive(Drop)]
@@ -667,6 +673,7 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { sp.running self.new.conn ≡ true → specs.EvSends ev self.old.conn self.new.conn result.consumed }
+        ensures wire { specs.EvWire ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result.consumed }
     {
         let sending = is_send(&ev);
         let rx = self.rx;
@@ -694,6 +701,7 @@ impl Engine {
         ensures vkeep { specs.VKeep self.old.m self.new.m }
         ensures clean { (specs.fails result ≡ []) ⊎ (sp.running self.new.conn ≡ false) }
         ensures quietd { (specs.appdata result ≡ []) × (self.new.conn ≡ self.old.conn) × (self.new.m ≡ self.old.m) }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         let mut actions: Vec<TlsAction> = Vec::new();
         if self.report {
@@ -714,6 +722,7 @@ impl Engine {
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
         ensures quietd { sp.running self.new.conn ≡ true → self.new.m ≡ self.old.m }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         if !self.conn.running() {
             self.retire();
@@ -740,6 +749,7 @@ impl Engine {
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
         ensures sends { specs.EvSends ev self.old.conn self.new.conn result }
+        ensures wire { specs.EvWire ev self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result }
     {
         match ev {
             TlsEvent::NetInput(b) => return self.input(b, now, actions),
@@ -772,6 +782,7 @@ impl Engine {
         ensures same { self.new.conn ≡ self.old.conn }
         ensures acct { specs.Acct specs.Never self.old.failure self.new.failure self.old.m self.new.m [] [] }
         ensures vkeep { specs.VKeep self.old.m self.new.m }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         match &mut self.m {
             Machine::C(c) => retire_client(c),
@@ -795,6 +806,7 @@ impl Engine {
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
         ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         let was = self.conn.running();
         self.conn.completed(k, actions);
@@ -818,6 +830,7 @@ impl Engine {
         }
         ensures stays { sp.running self.old.conn ≡ false → (sp.running self.new.conn ≡ false) × (result ≡ 0) }
         ensures sends { result ≡ length b.now → 0 < length b.now → specs.Sealed self.old.conn b.now self.new.conn }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         let c = self.connected();
         let was = self.conn.running();
@@ -841,6 +854,8 @@ impl Engine {
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
         ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
+        ensures shut { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ false }
     {
         let was = self.conn.running();
         self.conn.queue_close(actions);
@@ -862,6 +877,8 @@ impl Engine {
             × (sp.running self.new.conn ≡ true → (self.new.conn.read ≡ self.old.conn.read) × (sp.running self.old.conn ≡ true))
         }
         ensures keepq { sp.running self.new.conn ≡ true → (self.new.conn.queue ≡ self.old.conn.queue) × (self.new.conn.write ≡ self.old.conn.write) }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
+        ensures wmono { (sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true) × (self.new.conn.complete ≡ self.old.conn.complete) }
     {
         self.conn.finish(actions);
     }
@@ -880,6 +897,8 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
+        ensures stop { sp.running self.new.conn ≡ false }
     {
         if self.conn.running() {
             self.failure = Some(Failure { origin, alert: code });
@@ -900,6 +919,8 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
         match v {
             Verdict::Go => {}
@@ -922,6 +943,7 @@ impl Engine {
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
         ensures stays { sp.running self.old.conn ≡ false → sp.running self.new.conn ≡ false }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
     {
         if !self.conn.running() {
             return;
@@ -961,6 +983,8 @@ impl Engine {
             (specs.appdata actions.new ≡ specs.appdata actions.old) × (self.new.m ≡ self.old.m)
             × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read)
         }
+        ensures keep { self.new.reasm ≡ self.old.reasm }
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
         if desc == 0 {
             self.conn.read_side = ReadSide::PeerClosed;
@@ -1003,6 +1027,15 @@ impl Engine {
                  → (self.new.conn.read ≡ self.old.conn.read) × (specs.mphase self.new.m ≡ acc.Connected))
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        // HIST, the wire link: before completion, a record's item grew the transcript by its
+        // handshake content's messages (`HsW`; none for an item that is not handshake content).
+        ensures wire {
+            self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
+            → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
+            → specs.HsW self.old.m self.old.conn.read self.old.reasm (specs.hscontent item) self.new.m self.new.conn.read
+                self.new.reasm self.new.conn.complete
+        }
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
         match item {
             Item::Handshake(f) => {
@@ -1059,6 +1092,9 @@ impl Engine {
             → (specs.appdata actions.new ≡ specs.appdata actions.old) × (result ≡ 0) × (sp.running self.new.conn ≡ false)
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        // HIST, R-TLS-HIST's wire link: before completion, the records consumed carried exactly
+        // the transcript's new handshake messages, in order.
+        ensures wire { specs.Wire self.old.conn self.old.m self.old.reasm self.new.conn self.new.m self.new.reasm result b.now }
     {
         // Consumption is whole records only: a record that the engine processed (the one that
         // failed or closed the read side included). Input that arrives after the connection
@@ -1110,6 +1146,10 @@ impl Engine {
             → (h : List ℕ) × (body : List ℕ) × (record.now ≡ h ++ body) × (length h ≡ 5) × (p : Bool)
               × ((self.new.conn.read, result) ≡ specs.open_record self.old.conn.read h body false true p)
         }
+        // HIST, the wire link: in any phase, exactly the twin's stage 1 on the record's header and
+        // body, under the CCS window, connected and partial flags in force.
+        ensures twin2 { specs.Opened self.old.m self.old.conn.read record.now self.new.conn.read result }
+        ensures keep { (self.new.reasm ≡ self.old.reasm) × (self.new.conn.wside ≡ self.old.conn.wside) }
     {
         if record.len() < 5 {
             return Item::Fail(Verdict::Silent(80));
@@ -1142,6 +1182,15 @@ impl Engine {
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        // HIST, the wire link: before completion, the record's handshake content f, after what the
+        // reassembler held, grew the transcript by its messages (`HsW`).
+        ensures wire {
+            self.old.conn.complete ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
+            → sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true
+            → specs.HsW self.old.m self.old.conn.read self.old.reasm f.now self.new.m self.new.conn.read self.new.reasm
+                self.new.conn.complete
+        }
+        ensures wmono { sp.running self.new.conn ≡ true → sp.write_open self.new.conn ≡ true → sp.write_open self.old.conn ≡ true }
     {
         // §4.8: once our write side has left Open before the handshake completed, the
         // handshake is abandoned in order: no further handshake output, and its messages are
@@ -1204,6 +1253,15 @@ impl Engine {
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        // HIST, the wire link: the message completed (if any) before Connected, handled.
+        ensures wire {
+            result ≡ false → (specs.mphase self.old.m ≡ acc.Connected → ⊥)
+            → specs.MsgW self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete (specs.dbytes done)
+        }
+        ensures keep { (self.new.reasm ≡ self.old.reasm) × (result ≡ false → self.new.conn.wside ≡ self.old.conn.wside) }
+        ensures stop { result ≡ true → sp.running self.new.conn ≡ false }
+        // A message that completes the handshake ends its record.
+        ensures atend { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → i ≡ length f.now }
     {
         match done {
             None => return false,
@@ -1249,6 +1307,13 @@ impl Engine {
                → (specs.mphase self.new.m ≡ acc.Connected) × (sp.running self.new.conn ≡ true → self.new.conn.read ≡ self.old.conn.read))
         }
         ensures fresh { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → sp.running self.new.conn ≡ true → specs.FreshRead self.new.conn self.new.m }
+        // HIST, the wire link: one handshake message before Connected, handled.
+        ensures wire {
+            (specs.mphase self.old.m ≡ acc.Connected → ⊥) → result ≡ Go
+            → specs.MsgW self.old.m self.new.m self.old.conn.read self.new.conn.read self.new.conn.complete msg.now
+        }
+        ensures keep { (self.new.reasm ≡ self.old.reasm) × (self.new.conn.wside ≡ self.old.conn.wside) }
+        ensures atend { self.old.conn.complete ≡ false → self.new.conn.complete ≡ true → at_end ≡ true }
     {
         if msg.len() < 4 {
             return Handled::Fatal(80);
@@ -1462,6 +1527,7 @@ fn accept_flight(conn: &mut Conn, ee: &[u8], cert: &[u8], cv: &[u8], fin: &[u8])
     ensures { conn.new.complete ≡ conn.old.complete }
     ensures status { conn.new.status ≡ conn.old.status }
     ensures read { conn.new.read ≡ conn.old.read }
+    ensures wside { conn.new.wside ≡ conn.old.wside }
 {
     if !conn.accept(22, 3, ee) {
         return false;
@@ -1602,6 +1668,12 @@ fn client_message(
         conn.old.complete ≡ false → conn.new.complete ≡ true
         → elim c.new.app [ None ↦ ⊥ | Some a ↦ conn.new.read ≡ Some (rec.fresh a.server_key a.server_iv) ]
     }
+    ensures wire {
+        (c.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
+        → specs.MsgW (C c.old) (C c.new) conn.old.read conn.new.read conn.new.complete msg.now
+    }
+    ensures wside { conn.new.wside ≡ conn.old.wside }
+    ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -1837,6 +1909,12 @@ fn server_message(
         conn.old.complete ≡ false → conn.new.complete ≡ true
         → elim s.new.app [ None ↦ ⊥ | Some a ↦ conn.new.read ≡ Some (rec.fresh a.client_key a.client_iv) ]
     }
+    ensures wire {
+        (s.old.phase ≡ acc.Connected → ⊥) → result ≡ Go
+        → specs.MsgW (S s.old) (S s.new) conn.old.read conn.new.read conn.new.complete msg.now
+    }
+    ensures wside { conn.new.wside ≡ conn.old.wside }
+    ensures atend { conn.old.complete ≡ false → conn.new.complete ≡ true → at_end ≡ true }
 {
     if msg.len() < 4 {
         return Handled::Fatal(80);
@@ -2003,6 +2081,9 @@ impl Client {
         ensures start {
             (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
         }
+        ensures wire_start {
+            (specs.mphase result.e.m ≡ acc.AwaitServerHello) × (result.e.reasm ≡ []) × (result.e.conn.read ≡ None)
+        }
         ensures fresh {
             (result.e.failure ≡ None) × (result.e.rx ≡ 0) × (result.e.tx ≡ 0) × (specs.mrefused result.e.m ≡ None)
         }
@@ -2101,6 +2182,10 @@ impl Client {
         // I3 (4), sending: an AppSend that consumed all of a non-empty b sealed exactly b, in
         // order, under the write epoch (whose key `EngOk` gives), onto the queue.
         ensures sends { sp.running self.new.e.conn ≡ true → specs.EvSends ev self.old.e.conn self.new.e.conn result.consumed }
+        // Before completion, account for the consumed records, transcript and held bytes.
+        ensures wire {
+            specs.EvWire ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm result.consumed
+        }
     {
         self.e.step(ev, now)
     }
@@ -2213,6 +2298,9 @@ impl Server {
         ensures start {
             (result.e.conn.complete ≡ false) × (specs.mlog_id result.e.m ≡ log.id) × (specs.mlog_start result.e.m ≡ length log.entries)
         }
+        ensures wire_start {
+            (specs.mphase result.e.m ≡ acc.AwaitClientHello) × (result.e.reasm ≡ []) × (result.e.conn.read ≡ None)
+        }
         ensures fresh {
             (result.e.failure ≡ None) × (result.e.rx ≡ 0) × (result.e.tx ≡ 0) × (specs.mrefused result.e.m ≡ None)
         }
@@ -2295,6 +2383,10 @@ impl Server {
         // I3 (4), sending: an AppSend that consumed all of a non-empty b sealed exactly b, in
         // order, under the write epoch (whose key `EngOk` gives), onto the queue.
         ensures sends { sp.running self.new.e.conn ≡ true → specs.EvSends ev self.old.e.conn self.new.e.conn result.consumed }
+        // Before completion, account for the consumed records, transcript and held bytes.
+        ensures wire {
+            specs.EvWire ev self.old.e.conn self.old.e.m self.old.e.reasm self.new.e.conn self.new.e.m self.new.e.reasm result.consumed
+        }
     {
         self.e.step(ev, now)
     }

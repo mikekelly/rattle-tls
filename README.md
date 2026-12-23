@@ -68,17 +68,22 @@ qualification.
 - **Proved, the server mirror (HIST).** Every server completion's facts over one decomposition of
   its transcript, its one signature entry over the transcript through its Certificate, its
   flight and the client Finished verified; over runs.
-- **Open.** An exact functional twin of `step`; the link from the consumed wire input to the
-  handshake messages of the transcript (it is proved for the records after the completion); the
-  outbound queue's correspondence for the handshake flights.
+- **Proved, handshake input (HIST).** Before completion, each step that leaves the engine
+  running with its write side open accounts for the consumed record bytes. Their handshake
+  content, together with the bytes already held, equals the received part of the transcript
+  extension followed by the bytes still held. `wire-run` gives one such equation over the
+  whole prefix through the completing step.
+- **Open.** An exact functional twin of `step`, the identification of those received bytes
+  with the individual messages in the completion facts, and the outbound queue's
+  correspondence for the handshake flights.
 - **Reviewed.** That the twins say what the standards say
   ([docs/SPEC-REVIEW.md](docs/SPEC-REVIEW.md)), and that the matrix twin says what the plan says.
   Independent reviews by Astra 6.3 (GPT-6.3) and their dispositions are in
   [docs/REVIEWS.md](docs/REVIEWS.md).
 - **Tested only.** The handshakes, refusals and event sequences on the executable, including
   interoperation with OpenSSL 3.5.5 in both directions (`openssl s_client` and `s_server`;
-  `tests/handshakes.py` has three positive pairings and nine must-fail rows, 12 of 12); that the delivered application stream is the admitted plaintexts
-  in order; and the test driver's own request handling.
+  `tests/handshakes.py` has three positive pairings and nine must-fail rows, 12 of 12),
+  and the test driver's own request handling.
 - **Not claimed / Not done.** Constant time (AES's S-box lookups are indexed by secret bytes),
   and wiping of secrets.
 

@@ -34,6 +34,7 @@ from Rattle.rfc9846record.specs.Record use Exhausted, OpenAlert, OpenClosed, Ope
 from Rattle.rfc9846record.specs.Protect use open_step
 from Rattle.tls_engine_spec.specs.Conn use Conn, SRunning, VFatal, VSilent, Verdict, keys_of
 from Rattle.tls_engine_spec.specs.Conn use running as sp_running
+from Rattle.tls_engine_spec.specs.Conn use write_open as sp_write_open
 from Rattle.tls_engine_spec.specs.Conn use seal_all, MAX_FRAGMENT
 from Rattle.rfc9846record.specs.Record use fragments
 from RattleGenerated.Prelude use ◌<◌
@@ -1082,3 +1083,132 @@ EvSends ENetEof c c' k = ⊤
 EvSends (ENetWriteCompleted _) c c' k = ⊤
 EvSends (EAppSend b) c c' k = k ≡ length b → 0 < length b → Sealed c b c'
 EvSends EAppClose c c' k = ⊤
+
+
+-- ── HIST, the wire link: the handshake messages are what the consumed records carried ────
+
+-- A part that a transcript grew by: received (true) or the engine's own (false).
+abbrev pub Seg : Type 0
+Seg = Bool × List ℕ
+
+abbrev pub allof : List Seg → List ℕ
+allof [] = []
+allof (s ∷ r) = s.1 ++ allof r
+
+abbrev pub rcvof : List Seg → List ℕ
+rcvof [] = []
+rcvof (s ∷ r) = cond s.0 s.1 [] ++ rcvof r
+
+-- The machine's transcript.
+abbrev pub mth : Machine → List ℕ
+mth m = elim m [ C c ↦ c.th | S s ↦ s.th ]
+
+-- Over a stretch of handshake content c, a transcript th with the reassembler holding rs became
+-- th' with rs' held: th grew by parts sg whose received ones, in order, followed by rs', are
+-- exactly rs followed by c. A client's own part comes only last (its Finished), and only in the
+-- stretch that completed (done).
+abbrev pub Grow : Machine → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Bool → Type 0
+Grow m th rs c th' rs' done =
+    (sg : List Seg) × (th' ≡ th ++ allof sg) × (rs ++ c ≡ rcvof sg ++ rs')
+    × elim m [ C _ ↦ (x : List ℕ) × (allof sg ≡ rcvof sg ++ x) × (done ≡ false → x ≡ []) | S _ ↦ ⊤ ]
+
+-- What a record's item carries to stage 2: a handshake record's content.
+abbrev pub hscontent : RItem → List ℕ
+hscontent (RHandshake f) = f
+hscontent (RAlert _) = []
+hscontent (RAppData _) = []
+hscontent RNothing = []
+hscontent (RFail _) = []
+
+-- A read epoch that a key change installs: fresh (sequence number 0) under the peer's
+-- handshake or application traffic key and IV of m's secrets.
+abbrev pub ResetOk : Machine → Option State → Type 0
+ResetOk m rn =
+    elim m [
+      C x ↦ (elim x.hs [ None ↦ ⊥ | Some h ↦ rn ≡ Some (fresh h.server_key h.server_iv) ])
+            ⊎ (elim x.app [ None ↦ ⊥ | Some a ↦ rn ≡ Some (fresh a.server_key a.server_iv) ])
+    | S x ↦ (elim x.secrets [ None ↦ ⊥ | Some h ↦ rn ≡ Some (fresh h.client_key h.client_iv) ])
+            ⊎ (elim x.app [ None ↦ ⊥ | Some a ↦ rn ≡ Some (fresh a.client_key a.client_iv) ])
+    ]
+
+-- Secrets, once set, stay.
+abbrev pub HStab : Machine → Machine → Type 0
+HStab (C x) (C y) =
+    ((h : HandshakeSecrets) → x.hs ≡ Some h → y.hs ≡ Some h) × ((a : AppSecrets) → x.app ≡ Some a → y.app ≡ Some a)
+HStab (C x) (S y) = ⊥
+HStab (S x) (C y) = ⊥
+HStab (S x) (S y) =
+    ((h : HandshakeSecrets) → x.secrets ≡ Some h → y.secrets ≡ Some h) × ((a : AppSecrets) → x.app ≡ Some a → y.app ≡ Some a)
+
+-- Stage 1 exposes its flags. The connected flag can be true only in Connected.
+abbrev pub Opened : Machine → Option State → List ℕ → Option State → RItem → Type 0
+Opened m r x ro it =
+    (h : List ℕ) × (body : List ℕ) × (x ≡ h ++ body) × (length h ≡ 5) × (w : Bool) × (cn : Bool) × (p : Bool)
+    × ((ro, it) ≡ open_record r h body w cn p) × (cn ≡ true → mphase m ≡ Connected)
+
+-- Records read in turn from the epoch r before the completion: each its 5-byte header and its
+-- body through stage 1 (before Connected, with CCS and partial flags), its
+-- handshake content collected in order; after each record the epoch is D1's threaded one, or,
+-- where a key changed at that record's end, fresh under the keys of m's secrets.
+abbrev pub HsReads : Machine → Option State → List (List ℕ) → Option State → List ℕ → Type 0
+HsReads m r [] r' c = (r' ≡ r) × (c ≡ [])
+HsReads m r (x ∷ xs) r' c =
+    (h : List ℕ) × (body : List ℕ) × (x ≡ h ++ body) × (length h ≡ 5) × (w : Bool) × (cn : Bool) × (p : Bool)
+    × (rn : Option State) × (c2 : List ℕ)
+    × (c ≡ hscontent (open_record r h body w cn p).1 ++ c2)
+    × ((rn ≡ (open_record r h body w cn p).0) ⊎ ResetOk m rn)
+    × (cn ≡ false) × HsReads m rn xs r' c2
+
+-- One stretch of handshake content c (a record's, or part of one) taken from m holding rs, read
+-- epoch r, to m' holding rs', read epoch r': the epoch stayed or a key change installed a fresh
+-- one (ResetOk), the transcript grew by c's messages (Grow), secrets once set stayed, and m'
+-- is Connected only once complete.
+abbrev pub HsW : Machine → Option State → List ℕ → List ℕ → Machine → Option State → List ℕ → Bool → Type 0
+HsW m r rs c m' r' rs' done =
+    ((r' ≡ r) ⊎ ResetOk m' r') × Grow m (mth m) rs c (mth m') rs' done × HStab m m' × (mphase m' ≡ Connected → done ≡ true)
+
+-- The consumed byte stream, record by record, and how its handshake content
+-- changed the transcript and the reassembly buffer.
+abbrev pub WireBytes : Conn → Machine → List ℕ → Conn → Machine → List ℕ → List ℕ → Type 0
+WireBytes c m rs c' m' rs' bytes =
+    (rr : List (List ℕ)) × (r' : Option State) × (hc : List ℕ)
+    × (cat rr ≡ bytes) × HsReads m' c.read rr r' hc × (c'.read ≡ r')
+    × Grow m (mth m) rs hc (mth m') rs' c'.complete × HStab m m' × (mphase m' ≡ Connected → c'.complete ≡ true)
+
+-- R-TLS-HIST's wire link for one engine operation on NetInput b that consumed k bytes, from a
+-- running engine before completion (not complete, not Connected) holding rs in its
+-- reassembler, to one still running with its write side open holding rs': the bytes consumed
+-- are records read in turn (HsReads, ending at the engine's read epoch), and the transcript grew
+-- by exactly their handshake content (Grow), the engine's own parts aside; secrets once set
+-- stayed, and m' is Connected only once complete.
+abbrev pub Wire : Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → List ℕ → Type 0
+Wire c m rs c' m' rs' k b =
+    sp_running c ≡ true → c.complete ≡ false → (mphase m ≡ Connected → ⊥) → sp_running c' ≡ true → sp_write_open c' ≡ true
+    → WireBytes c m rs c' m' rs' (take k b)
+
+-- One handshake message msg handled with result Go: the transcript grew by it (and, for a
+-- client completing, its own Finished after it), the read epoch stayed or was reset to a
+-- fresh one under the new secrets, secrets once set stayed, and m' is Connected only once
+-- complete.
+abbrev pub MsgW : Machine → Machine → Option State → Option State → Bool → List ℕ → Type 0
+MsgW m m' r r' done msg =
+    Grow m (mth m) [] msg (mth m') [] done × ((r' ≡ r) ⊎ ResetOk m' r') × HStab m m' × (mphase m' ≡ Connected → done ≡ true)
+
+-- The bytes of the message that a reassembler step completed, if any.
+abbrev pub dbytes : Option (ℕ × List ℕ) → List ℕ
+dbytes None = []
+dbytes (Some d) = d.1
+
+-- The network bytes an event offers: NetInput's, none for any other.
+abbrev pub evbytes : Event → List ℕ
+evbytes (ENetInput b) = b
+evbytes ENetEof = []
+evbytes (ENetWriteCompleted _) = []
+evbytes (EAppSend _) = []
+evbytes EAppClose = []
+
+-- R-TLS-HIST's wire link for one step on its event, which consumed k bytes: `Wire` over the
+-- bytes the event offers (none for an event other than NetInput, so that such a step before
+-- completion leaves the transcript, the held bytes and the read epoch as they were).
+abbrev pub EvWire : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ → ℕ → Type 0
+EvWire ev c m rs c' m' rs' k = Wire c m rs c' m' rs' k (evbytes ev)

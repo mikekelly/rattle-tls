@@ -401,3 +401,21 @@ implementation refinements"). Done additively on top of `roadmap-m6` (no review 
   handshake phases (`AwaitServerHello`).
 - Still open: the functional step twin; the wire link for the handshake messages; the flights'
   queue correspondence (CLAIMS.md).
+
+## 22. Roadmap item 9 (HIST), handshake input, 23 December 2026
+
+This change builds on §21. It has had no independent review yet.
+
+- Both constructors export `wire_start`. Both public steps export `wire` (`EvWire`).
+  The return that completes the handshake and the loop that continues reading records use
+  the same `wire-dispatch` proof. A successful record accounted for here was opened outside
+  `Connected`. An epoch installed at a record boundary can use the peer's handshake or
+  application secrets. The `nohs` and `noapp` invariants help show that subsequent handshake
+  messages preserve previously established secrets.
+- The reassembly loop relates its prefix to the transcript using `step-bytes` from
+  `tls/rec/spec/lemmas/Stream.antt`. The held bytes after one step are the held bytes before
+  the next. `wire-run` combines the read histories and transcript extensions for a prefix
+  through completion while the connection stays running with the write side open.
+- Open work includes identifying the segments in that byte equation with the individual
+  fields of the completion witnesses, the flight queue correspondence and the exact step
+  twin. [CLAIMS.md](CLAIMS.md) gives the limits of the record and transcript relations.
